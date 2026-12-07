@@ -488,23 +488,28 @@ function harmonics_batch_pool_restore!(snapshot::Dict{UInt, Vector{Vector{Harmon
     return nothing
 end
 
-# Fetch the batch pool from a per-solve cached ref to avoid the global Dict lookup
-# on every RHS call. Falls through to _get_harmonics_batch_pool on first use or resize.
+# Fetch the solve's batch pool. The pools live in the solve's own `pool_ref`
+# (a list of shapes, same fit and eviction rules as the process-wide map above),
+# never in the shared map: concurrent solves that share one gravity model would
+# otherwise hand the same scratch workspaces to workers of different solves, which
+# write them at the same time. That corrupted forces and hung concurrent flat
+# runs. Workspaces are scratch and the kernel loops over the slice it is given, so
+# which pool serves a request cannot change a result.
 function _get_harmonics_batch_pool_cached!(
     pool_ref::Base.RefValue{Any},
     model::GravitationalHarmonicsModel,
     n_workers::Int,
     batch_size::Int,
 )::Vector{HarmonicsBatchWorkspace}
-    cached = pool_ref[]
-    if cached isa Vector{HarmonicsBatchWorkspace} &&
-       length(cached) >= n_workers &&
-       _harmonics_pool_fits(cached, n_workers, batch_size)
-        return cached
-    end
-    fresh = _get_harmonics_batch_pool(model, n_workers, batch_size)
-    pool_ref[] = fresh
-    return fresh
+    shapes = pool_ref[]
+    hit = _find_harmonics_pool(shapes, n_workers, batch_size)
+    hit === nothing || return hit
+    pool = [_make_harmonics_batch_workspace(model, batch_size) for _ in 1:n_workers]
+    updated = shapes === nothing ? [pool] : vcat(shapes, [pool])
+    length(updated) > HARMONICS_BATCH_POOL_MAX_SHAPES &&
+        (updated = updated[(end - HARMONICS_BATCH_POOL_MAX_SHAPES + 1):end])
+    pool_ref[] = updated
+    return pool
 end
 
 # Batched harmonics kernel: processes satellites item_start..item_end together.

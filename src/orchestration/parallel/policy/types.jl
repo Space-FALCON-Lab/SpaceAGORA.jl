@@ -215,3 +215,7 @@ end
 
 const _spin_barrier_pools = Dict{Tuple{UInt, Symbol}, _SpinBarrierPool}()
 const _spin_barrier_lock  = ReentrantLock()
+# Solves (with_policy_context scopes) running in this process right now. The spin
+# barrier pins a spinner on every thread but its creator's, so it is only safe
+# while one solve owns the process: see spin_barrier_allowed.
+const _solves_in_flight = Threads.Atomic{Int}(0)

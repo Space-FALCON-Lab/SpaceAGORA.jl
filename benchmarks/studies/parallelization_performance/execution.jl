@@ -108,9 +108,36 @@ end
     return string(sol.retcode) == "Success"
 end
 
+# Every final-state entry of every spacecraft (position, velocity, attitude,
+# rates, mass, wheel momenta: the whole ComponentArray), as raw Float64 bytes,
+# plus the final time. Equal digests mean the two final states are identical
+# to the last bit; compare them across modes of one point (review 3, C67).
+function ppc_state_sha256(sol)::String
+    isempty(sol.u) && return ""
+    io = IOBuffer()
+    write(io, Float64(sol.t[end]))
+    write(io, Float64[x for x in sol.u[end]])
+    return bytes2hex(sha256(take!(io)))
+end
+
+# Peak resident set of this process so far, MiB (C12). VmHWM, not Sys.maxrss:
+# Linux carries ru_maxrss across exec, so a pool worker started by a large
+# coordinator would report the coordinator's peak. Sys.maxrss off Linux.
+function ppc_peak_rss_mb()::Float64
+    try
+        for line in eachline("/proc/self/status")
+            startswith(line, "VmHWM:") && return parse(Float64, split(line)[2]) / 1024
+        end
+    catch
+    end
+    return Sys.maxrss() / 2^20
+end
+
+const PPC_NO_TERMINAL = (terminal_time_s=missing, pos_norm_m=missing, vel_norm_mps=missing, mass_kg=missing, state_sha256="")
+
 function ppc_terminal_metrics(sol)
     if isempty(sol.u)
-        return (terminal_time_s=missing, pos_norm_m=missing, vel_norm_mps=missing, mass_kg=missing)
+        return PPC_NO_TERMINAL
     end
     sc = sol.u[end].sc[1]
     pos = _ppc_vec3(sc, :pos)
@@ -120,7 +147,8 @@ function ppc_terminal_metrics(sol)
         terminal_time_s=isempty(sol.t) ? missing : Float64(sol.t[end]),
         pos_norm_m=pos === nothing ? missing : norm(pos),
         vel_norm_mps=vel === nothing ? missing : norm(vel),
-        mass_kg=mass
+        mass_kg=mass,
+        state_sha256=ppc_state_sha256(sol)
     )
 end
 
@@ -160,6 +188,8 @@ function ppc_run_sample_once(case_name::String, cfg::PPCConfig, sample_idx::Int,
             error_type="",
             error_message="",
             inner_thread_budget=inner_budget,
+            peak_rss_mb=ppc_peak_rss_mb(),
+            sample_pid=getpid(),
             # Taken from the solve's own return value rather than by calling
             # policy_telemetry_snapshot() out here. _active_policy_context()
             # resolves through task-local storage first, and the engine runs the
@@ -179,10 +209,12 @@ function ppc_run_sample_once(case_name::String, cfg::PPCConfig, sample_idx::Int,
         wall_time_s=Float64(timed.time),
         gc_time_s=Float64(timed.gctime),
         alloc_bytes=Int(timed.bytes),
-        terminal=(terminal_time_s=missing, pos_norm_m=missing, vel_norm_mps=missing, mass_kg=missing),
+        terminal=PPC_NO_TERMINAL,
         error_type=retcode,
         error_message=errmsg,
         inner_thread_budget=inner_budget,
+            peak_rss_mb=ppc_peak_rss_mb(),
+            sample_pid=getpid(),
         policy=nothing
     )
 end
@@ -939,6 +971,11 @@ function ppc_run_worker_performance(cfg::PPCConfig)
         first(join(unique(String(get(r, :error_message, "")) for r in sample_results
                           if !r.success && !isempty(get(r, :error_message, ""))), " | "), 2000)
     final_terminal = final_result.terminal
+    # One digest for the whole point: the sample digests in sample order (results
+    # are indexed by sample), hashed again when there is more than one sample.
+    sample_digests = [String(get(r.terminal, :state_sha256, "")) for r in sample_results]
+    final_state_sha256 = any(isempty, sample_digests) ? "" :
+        length(sample_digests) == 1 ? only(sample_digests) : bytes2hex(sha256(join(sample_digests, "\n")))
     throughput = samples / max(batch.batch_wall_time_s, eps(Float64))
 
     push!(rows, (
@@ -999,6 +1036,10 @@ function ppc_run_worker_performance(cfg::PPCConfig)
         final_primary_pos_norm_m=final_terminal.pos_norm_m,
         final_primary_vel_norm_mps=final_terminal.vel_norm_mps,
         final_primary_mass_kg=final_terminal.mass_kg,
+        final_state_sha256=final_state_sha256,
+        peak_rss_mb=ppc_peak_rss_mb(),
+        sample_peak_rss_mb_max=maximum(Float64(get(r, :peak_rss_mb, 0.0)) for r in sample_results; init=0.0),
+        sample_processes=length(unique(get(r, :sample_pid, 0) for r in sample_results)),
         effective_env=env_string,
         ppc_policy_tail(batch.policy)...,
         get(batch, :warmup, PPC_NO_WARMUP)...

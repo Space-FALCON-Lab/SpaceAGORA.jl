@@ -1402,6 +1402,19 @@ end
 
 # Advance the tuner by one timed RHS call.
 function _spin_barrier_observe!(p, t::SimulationModel.SpinBarrierTuner, elapsed_ns::Int64)::Nothing
+    # Solves overlap in this process: the barrier cannot run (see
+    # spin_barrier_allowed), so never probe or keep that arm. Channel pool instead.
+    if !SimulationModel.ParallelPolicy.spin_barrier_allowed()
+        t.on && _spin_barrier_set_arm!(p, t, false)
+        if t.probing || t.incumbent
+            @debug "Spin barrier disabled: several solves are running in this process; using the channel pool."
+            t.incumbent = false
+            t.probing = false
+            t.calls = 0
+            empty!(t.samples)
+        end
+        return nothing
+    end
     if !t.probing
         t.calls += 1
         if t.calls >= t.period

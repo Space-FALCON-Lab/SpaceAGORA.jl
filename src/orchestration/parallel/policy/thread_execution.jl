@@ -242,10 +242,18 @@ function threaded_foreach_worker_spin(
         end
         return nothing
     end
+    # Forced on with several solves in flight cannot run safely (see
+    # spin_barrier_allowed). `auto` never reaches here in that state.
+    spin_barrier_allowed() || error(
+        "SPACEAGORA_HARMONICS_BATCH_SPIN_BARRIER is forced on, but $(_solves_in_flight[]) " *
+        "solves are running in this process. The spin barrier pins a spinner on nearly " *
+        "every thread and hangs when solves overlap. Set it to `auto` or `off`.")
     # A pool released between the lookup and the dispatch (release_spin_barrier_pool!)
     # refuses the round; take the fresh one.
     while true
         pool = _spin_barrier_pool_for(source)
+        # Another scope's pool is alive: channel pool, same slices.
+        pool === nothing && return threaded_foreach_worker_persistent(source, num_items, allotment, f; scheduler=scheduler, chunk=chunk)
         _spin_barrier_dispatch!(pool, num_items, workers, f) && return nothing
     end
 end

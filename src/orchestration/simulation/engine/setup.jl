@@ -1137,6 +1137,7 @@ end
     mode = env.harmonics_batch_spin_barrier
     mode === :on && return true
     mode === :auto || return false
+    SimulationModel.ParallelPolicy.spin_barrier_allowed() || return false
     sb = _effector_shared_buffers(p)
     (sb !== nothing && hasproperty(sb, :spin_barrier_tuner)) || return false
     return sb.spin_barrier_tuner.on

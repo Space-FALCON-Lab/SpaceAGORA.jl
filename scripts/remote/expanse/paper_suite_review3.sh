@@ -272,7 +272,7 @@ dry_job() {
 
 # ---- the job -----------------------------------------------------------------------------------------------------------
 run_job() {
-  local j=$1 OUT="$PWD/results/expanse_policy/${JOB}_paperR3_$1" plan
+  local j=$1 OUT="$PWD/results/expanse_policy/${JOB}_paperR3_$1${OUT_SUFFIX:-}" plan
   plan=$(job_plan "$j")
   [ -n "$plan" ] || { say "ERROR: empty plan for $j (ROWS filter?)"; exit 2; }
   export JULIA_NUM_THREADS="" SPACEAGORA_PERF_PROCS="" SPACEAGORA_PPB_WORKLOAD=0

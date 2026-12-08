@@ -1407,7 +1407,7 @@ function _spin_barrier_observe!(p, t::SimulationModel.SpinBarrierTuner, elapsed_
     if !SimulationModel.ParallelPolicy.spin_barrier_allowed()
         t.on && _spin_barrier_set_arm!(p, t, false)
         if t.probing || t.incumbent
-            @info "Spin barrier disabled: several solves are running in this process; using the channel pool." maxlog=1
+            @debug "Spin barrier disabled: several solves are running in this process; using the channel pool."
             t.incumbent = false
             t.probing = false
             t.calls = 0

@@ -166,8 +166,21 @@ function get_orbit_end_callback(num_sats::Int)
         end
     end
 
+    # A burn discontinuity at apoapsis can make the root finder report one crossing
+    # twice (Venus Express PLM2: counter 41 -> 43). A real apoapsis is half a period
+    # after the last counted one at the earliest, so a closer upcrossing is ignored.
+    last_apo_t = fill(-Inf, num_sats)
     function affect!(integrator, idx::Int64)
         p = integrator.p
+        t = Float64(integrator.t)
+        pos = CallbackServices._state_position_ii(integrator.u, idx)
+        vel = CallbackServices._state_velocity_ii(integrator.u, idx)
+        mu = p.args.environment_model.planet.μ
+        energy = 0.5 * dot(vel, vel) - mu / norm(pos)
+        if energy < 0 && abs(t - last_apo_t[idx]) < π * mu / (-2 * energy)^1.5  # half the osculating period
+            return nothing
+        end
+        last_apo_t[idx] = t
 
         p.orbit_counter[idx] += 1 # Increment the orbit counter in the shared buffers
         completed_orbits = p.orbit_counter[idx] - 1

@@ -551,6 +551,29 @@ function ppc_single_config(case_name::String, cfg::PPCConfig; seed::Int=cfg.seed
             density_model=NoAtmosphereModel(),
             dt_max_orbit=20.0
         )
+    elseif occursin(r"^gravity_[0-9]+sat_l50_vacuum_process_[0-9]+s$", case_name)
+        # Review 3, C66: the gravity_<N>sat_l50_vacuum_<S>s rung as N independent
+        # one-spacecraft samples. Sample k is member k of that rung's
+        # constellation (ppc_constellation, same N) flown alone with the same
+        # physics, tolerances and mission, so the two cases are the same N
+        # spacecraft-missions, one solve against N. Indices past N (warm-up
+        # samples) wrap around the constellation.
+        n = parse(Int, match(r"^gravity_([0-9]+)sat", case_name).captures[1])
+        mission_s = parse(Float64, match(r"_([0-9]+)s$", case_name).captures[1])
+        member = mod1(mc_index, n)
+        ra_alt_m, rp_alt_m = ppc_constellation_member_alts_m(member)
+        return ppc_build_config(
+            planet=planet,
+            spacecraft=[ppc_spacecraft(planet; id=1, ra_alt_m=ra_alt_m, rp_alt_m=rp_alt_m,
+                                       nu_deg=120.0 + 240.0 * (member - 1) / max(1, n))],
+            mission_time_s=ppc_mission_time(
+                cfg.profile; test=10.0, smoke=min(300.0, mission_s), full=mission_s
+            ),
+            orientation_sim=false,
+            dynamic_effectors=(ppc_harmonics_model(planet, 50),),
+            density_model=NoAtmosphereModel(),
+            dt_max_orbit=20.0
+        )
     elseif occursin(r"^gravity_[0-9]+sat_l50_vacuum_[0-9]+s$", case_name)
         # Same physics as the _1hr ladder above, with the simulated mission
         # length carried in the case name instead of fixed at an hour.
@@ -1721,6 +1744,13 @@ function ppc_case_catalog()::Dict{String, PPCCaseSpec}
     for (n, mission_s) in PPC_L50_ISO_MISSION_S
         add!("gravity_$(n)sat_l50_vacuum_$(mission_s)s", "gravity_only",
              "$(n) spacecraft, L50 harmonics, no atmosphere, $(mission_s) s mission (iso-work ladder)")
+    end
+    # C66: the 4096 rung (and a 16 smoke entry) as one-spacecraft samples.
+    for (n, mission_s) in ((16, 514000), (4096, 5800))
+        add!("gravity_$(n)sat_l50_vacuum_process_$(mission_s)s", "gravity_only",
+             "$(n) single-spacecraft samples, sample k = member k of the " *
+             "gravity_$(n)sat_l50_vacuum_$(mission_s)s constellation flown alone",
+             montecarlo=true, default_samples=n)
     end
     # Ad hoc spacecraft-count x thread-count sweep, L50 harmonics, 1hr mission.
     for n in (1, 2, 4, 8, 16, 32, 64, 128, 256, 512, 1024, 2048, 4096)

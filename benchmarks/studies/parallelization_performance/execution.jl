@@ -97,10 +97,16 @@ function _ppc_dump_state(case_name::String, sample_idx::Int, sample_seed::Int, s
     isempty(dir) && return nothing
     mkpath(dir)
     call = Threads.atomic_add!(_PPC_DUMP_STATE_CALLS, 1) + 1
-    open(joinpath(dir, "state_$(case_name)_i$(sample_idx)_s$(sample_seed)_c$(call).bin"), "w") do io
+    base = joinpath(dir, "state_$(case_name)_i$(sample_idx)_s$(sample_seed)_c$(call)")
+    open(base * ".bin", "w") do io
         write(io, Float64.(sol.t))
         isempty(sol.u) || write(io, Float64[x for x in sol.u[end]])
     end
+    # Layout of the .bin, so a reader can split the final state per spacecraft.
+    nsc = isempty(sol.u) || !hasproperty(sol.u[end], :sc) ? 0 : length(sol.u[end].sc)
+    nstate = isempty(sol.u) ? 0 : length(sol.u[end])
+    write(base * ".shape", "n_t=$(length(sol.t))\nn_state=$(nstate)\nn_spacecraft=$(nsc)\n" *
+          "per_spacecraft=$(nsc == 0 ? 0 : length(sol.u[end].sc[1]))\n")
     return nothing
 end
 

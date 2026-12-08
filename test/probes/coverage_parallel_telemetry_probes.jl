@@ -1118,6 +1118,42 @@ end
     rho_far, _, _ = SimulationModel.getDensity(m3, 400.0e3, 0.0, 0.0, 10.0, false)
     @test rho_far < rho_top * exp(-(400.0e3 - 120.0e3) / 12000.0) * 1.0001
     @test rho_far < 1e-17
+
+    # Pass-keyed selection: simulated pass c uses flight pass c + offset (nearest
+    # pass number across a gap, lower on a tie), the leg follows the caller's
+    # radial-velocity sign, and no clock enters. Flight passes 19, 20 and 22
+    # (21 missing from the archive); offset 18 maps counter 1 to P19.
+    EnvModels = SpaceAGORA.SimulationModel.EnvironmentModels
+    alts3 = [100.0e3, 110.0e3, 120.0e3]
+    lg(c) = ([log(c * 1e-7), log(c * 1e-8), log(c * 1e-9)], [log(2c * 1e-7), log(2c * 1e-8), log(2c * 1e-9)])
+    mkd = SimulationModel.TabulatedFlightAtmosphereModel(
+        [0.0, 100.0, 300.0],
+        [(alts3, alts3) for _ in 1:3],
+        [lg(1.0), lg(10.0), lg(100.0)],
+        [([0.1, 0.1, 0.1], [0.1, 0.1, 0.1]) for _ in 1:3],
+        0.0, 3.4, 188.92, [19, 20, 22], 18, :radial_velocity)
+    @test EnvModels.tabulated_flight_pass_index(mkd, 1) == 1      # P19
+    @test EnvModels.tabulated_flight_pass_index(mkd, 2) == 2      # P20
+    @test EnvModels.tabulated_flight_pass_index(mkd, 3) == 2      # P21 missing: tie, lower pass
+    @test EnvModels.tabulated_flight_pass_index(mkd, 4) == 3      # P22
+    @test EnvModels.tabulated_flight_pass_index(mkd, 99) == 3     # clamped to the table
+    rin_k, _, _ = EnvModels.tabulated_flight_density_pass_keyed(mkd, 105.0e3, 2, false)
+    rout_k, _, _ = EnvModels.tabulated_flight_density_pass_keyed(mkd, 105.0e3, 2, true)
+    @test isapprox(rin_k, 10.0 * sqrt(1e-7 * 1e-8); rtol=1e-10)
+    @test isapprox(rout_k / rin_k, 2.0; rtol=1e-10)
+    # The flight-clock rule switches pass at the midpoint between flown
+    # periapses, so a 0.2 s shift changes the profile; the pass-keyed call takes
+    # no time argument and answers the same for any timing.
+    r_a, _, _ = SimulationModel.getDensity(mkd, 105.0e3, 0.0, 0.0, 199.9, false)
+    r_b, _, _ = SimulationModel.getDensity(mkd, 105.0e3, 0.0, 0.0, 200.1, false)
+    @test !isapprox(r_a, r_b; rtol=0.5)
+    @test isnan(EnvModels.tabulated_flight_density_pass_keyed(mkd, NaN, 2, true)[1])
+    tf(rule) = Dict("atmosphere_truth" => Dict(
+        "atmosphere_model" => "tabulated_flight", "atmosphere_dataset" => "d",
+        "space_weather_model" => "s", "solar_flux_model" => "f",
+        "tabulated_flight_file" => "x.feather", "tabulated_flight_pass_rule" => rule))
+    @test TV._parse_atmosphere_truth_config(tf("pass_keyed"), "ctx").tabulated_flight_pass_rule == "pass_keyed"
+    @test_throws ArgumentError TV._parse_atmosphere_truth_config(tf("bogus"), "ctx")
 end
 
 @testset "Diagnostic replay scaling (flight apoapsis ratio)" begin

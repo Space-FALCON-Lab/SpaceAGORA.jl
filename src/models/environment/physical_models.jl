@@ -9,7 +9,7 @@ module EnvironmentModels
     export NRLMSISE00AtmosphereModel, init_nrlmsise_space_indices!
     export GRAMAtmosphereModel, GRAMAtmosphereModelSurrogate, GRAMGridAtmosphereModel, GRAMNearSurfaceAtmosphereModel, CombinedAtmosphereModel, ConstantDensityModel
     export with_density_model_epoch
-    export getDensity, tabulated_flight_density_pass_keyed, getDensityBatch!, precompute_gram_static_grids!, clear_gram_static_grid_cache!
+    export getDensity, getDensityBatch!, precompute_gram_static_grids!, clear_gram_static_grid_cache!
     export density_altitude_derivative
 
     include(joinpath(@__DIR__, "..", "environment", "atmosphere", "density_models.jl"))

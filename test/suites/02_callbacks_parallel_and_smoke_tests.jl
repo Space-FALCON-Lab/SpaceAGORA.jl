@@ -111,6 +111,10 @@
     orbit_count_before = p_orbit.orbit_counter[1]
     orbit_cb.affect!(integrator_orbit, Int8[1])
     @test p_orbit.orbit_counter[1] == orbit_count_before + 1
+    # A burn discontinuity can report one apoapsis crossing twice; a second event
+    # within half a period of the last counted one must not count again.
+    orbit_cb.affect!(integrator_orbit, Int8[1])
+    @test p_orbit.orbit_counter[1] == orbit_count_before + 1
 
     args_impact = build_config_multi(
         spacecraft=[
@@ -850,6 +854,7 @@ end
     orbit_cb_multi.affect!(orbit_integrator, Int8[1, 0])
     @test orbit_integrator.terminated == false
     p_orbit_multi.orbit_counter .= [2, 2]
+    orbit_integrator.t = 1.0e5   # later than half an orbital period, so the crossing counts
     orbit_cb_multi.affect!(orbit_integrator, Int8[1, 0])
     @test orbit_integrator.terminated == true
 end

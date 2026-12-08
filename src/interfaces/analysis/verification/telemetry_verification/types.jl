@@ -31,6 +31,12 @@ Base.@kwdef struct AtmosphereTruthConfig
     # atmosphere_model column, so rows are never ambiguous about their mode.
     tabulated_flight_file::String = ""
     tabulated_flight_sigma::Float64 = 0.0
+    # Pass and leg selection of the tabulated_flight replay: "time" (nearest
+    # flown periapsis in elapsed time, leg by the flown clock) or "pass_keyed"
+    # (the simulated pass via the scenario's epoch_orbit_offset, leg by the
+    # sign of the simulated radial velocity). "flown_clock_leg" keys the pass
+    # but takes the leg from the flown clock (diagnostic).
+    tabulated_flight_pass_rule::String = "time"
     # Time-tabulated atmosphere mode: atmosphere_model = "tabulated_time" flies
     # the sim on an externally supplied rho(t) table in scenario elapsed time
     # (see TimeTabulatedAtmosphereModel) — the orbital-arc counterpart of

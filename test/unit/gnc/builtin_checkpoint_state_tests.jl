@@ -189,6 +189,11 @@ end
         manager = SM.ControlHooks.MagneticMomentumManagerModel(h_wheels_0=SVector(0.05, -0.02, 0.01),
             commanded_torque=(t, r, v, q, w) -> SVector(1.0e-5, -2.0e-5, 5.0e-6), b_field_ii=(t, r) -> SVector(2.0e-5, 1.0e-5, -3.0e-5))
         cases = Any[(:control_model, manager, C.conformance_fixture(control=(manager,)).configuration)]
+        # The quaternion attitude controller, whose integrators and wheel momentum change every tick.
+        pid = SM.ControlHooks.QuaternionPIDAttitudeControlModel(inertia=SMatrix{3, 3, Float64, 9}(diagm([2.0, 3.0, 4.0])),
+            kw=fill(-2.0, 3), kq=fill(-1.0, 3), ki=fill(-0.01, 3), h_wheels_0=SVector(0.01, -0.01, 0.02), k_mm=0.02,
+            b_field_body=(t, r, q) -> SVector(2.0e-5, 1.0e-5, -3.0e-5))
+        push!(cases, (:control_model, pid, C.conformance_fixture(control=(pid,)).configuration))
         # A burn that is on at the halfway checkpoint.
         burn = SM.ThrusterModels.BaseThrusterModel(thrust=[0.5], direction=[0.0], Δv=[0.1], start_burn_time=[25.0],
             stop_burn_time=[40.0], Isp=[300.0])

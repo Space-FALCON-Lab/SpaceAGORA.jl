@@ -170,6 +170,9 @@ function gnc_instances()
         static(:guidance_model, SpaceAGORA.AerobrakingEnergyDepletionGuidanceModel(edg, edg_state()), edg_reason),
         static(:guidance_model, SpaceAGORA.ApolloDescentGuidanceModel(apollo, SpaceAGORA.ApolloDescentState(1)), apollo_reason),
         full(:control_model, SM.ControlHooks.MagneticMomentumManagerModel()),
+        full(:control_model, SM.ControlHooks.QuaternionPIDAttitudeControlModel(inertia=[2.0 0.0 0.0; 0.0 3.0 0.0; 0.0 0.0 4.0],
+            kw=[-2.0, -2.0, -2.0], kq=[-1.0, -1.0, -1.0], ki=[-0.01, -0.01, -0.01], h_wheels_0=SVector(0.01, -0.01, 0.02),
+            k_mm=0.02, b_field_body=(t, r, q) -> SVector(2.0e-5, 1.0e-5, -3.0e-5))),
         # Its declared control period matches the fixture's 1 s control rate.
         full(:control_model, SM.ControlHooks.RobotArmControlEffector(control_dt_s=1.0)),
         full(:control_model, mpc; fixture=conformance_fixture(control=(mpc,), spacecraft_count=2)),

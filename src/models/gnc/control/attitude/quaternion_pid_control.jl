@@ -177,7 +177,7 @@ function update_control!(m::QuaternionPIDAttitudeControlModel, u, p, t::Float64,
     pid = m.kw .* w_rel + m.kq .* (qv * qs) + m.ki .* m.ierr
     tau = pid + cross(w, m.inertia * w + m.h_wheels)
     rod = zero(SVector{3, Float64})
-    dipole = rod
+    dipole = zero(SVector{3, Float64})
     if m.k_mm > 0.0
         b_body = SVector{3, Float64}(m.b_field_body(t, pos, q_ib))
         rod, dipole = _unloading_rod_torque(m.k_mm, m.h_wheels, m.h_bias, b_body, m.m_max_am2)

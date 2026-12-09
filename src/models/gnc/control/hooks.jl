@@ -44,7 +44,7 @@ module ControlHooks
     export ApolloDescentControlConfig, ApolloDescentControlModel, ApolloDescentControlState, attitude_error_vector
     export RpoLQMPCController, init_rpo_lqmpc, rpo_lqmpc_control
     export RPOControlCommandLog, RPOHeldActuation, RPOMPCControlModel
-    export MagneticMomentumManagerModel
+    export MagneticMomentumManagerModel, QuaternionPIDAttitudeControlModel
     export RobotArmHeldActuation, RobotArmJointMPCController, RobotArmControlEffector
     export init_robot_arm_joint_mpc, robot_arm_joint_mpc_reference_preview
     export robot_arm_joint_mpc_control, robot_arm_measured_joint_state
@@ -228,6 +228,7 @@ module ControlHooks
     include(joinpath(@__DIR__, "rpo", "rpo_mpc_control_model.jl"))
     include(joinpath(@__DIR__, "robot_arm", "robot_arm_control.jl"))
     include(joinpath(@__DIR__, "attitude", "momentum_manager.jl"))
+    include(joinpath(@__DIR__, "attitude", "quaternion_pid_control.jl"))
     include(joinpath(@__DIR__, "landing", "apollo_descent_control.jl"))
 
     # Per-spacecraft GNC binding (see SimulationLifecycle.bind_spacecraft).
@@ -236,6 +237,13 @@ module ControlHooks
         b = SimulationLifecycle._shallow_copy(m)
         b.spacecraft_index = sat_idx
         b.mounted_levels = Float64[]          # its own buffer, not the template's
+        return b
+    end
+    function SimulationLifecycle.bind_spacecraft(m::QuaternionPIDAttitudeControlModel, sat_idx::Int)
+        m.spacecraft_index == sat_idx && return m
+        b = SimulationLifecycle._shallow_copy(m)
+        b.spacecraft_index = sat_idx
+        b.log_t, b.log_h_wheels, b.log_tau, b.log_tau_wheels = Float64[], SVector{3, Float64}[], SVector{3, Float64}[], SVector{3, Float64}[]
         return b
     end
     function SimulationLifecycle.bind_spacecraft(m::RobotArmControlEffector, sat_idx::Int)
@@ -280,6 +288,12 @@ module ControlHooks
     GNCRuntime.held_command(m::MagneticMomentumManagerModel, spacecraft_index) =
         spacecraft_index == m.spacecraft_index ? (torque_body=m.held_torque_body, dipole_am2=m.held_dipole_am2) : nothing
     GNCRuntime.held_command_time(m::MagneticMomentumManagerModel, spacecraft_index) =
+        spacecraft_index == m.spacecraft_index ? m.last_update_s : NaN
+
+    GNCRuntime.spacecraft_scope(m::QuaternionPIDAttitudeControlModel) = BoundSpacecraft((m.spacecraft_index,))
+    GNCRuntime.held_command(m::QuaternionPIDAttitudeControlModel, spacecraft_index) =
+        spacecraft_index == m.spacecraft_index ? (torque_body=m.held_torque_body, dipole_am2=m.held_dipole_am2) : nothing
+    GNCRuntime.held_command_time(m::QuaternionPIDAttitudeControlModel, spacecraft_index) =
         spacecraft_index == m.spacecraft_index ? m.last_update_s : NaN
 
     GNCRuntime.spacecraft_scope(m::ApolloDescentControlModel) = BoundSpacecraft(m.spacecraft_indices)

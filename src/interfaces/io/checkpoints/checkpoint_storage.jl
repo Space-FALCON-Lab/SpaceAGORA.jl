@@ -25,6 +25,11 @@ function _atomic_write_file(path::String, writer::Function; force::Bool=true)
     return path
 end
 
+# Atomically write `dict` as TOML to `path`.
+function _atomic_write_toml(path::String, dict)
+    return _atomic_write_file(path, tmp -> open(io -> TOML.print(io, dict), tmp, "w"))
+end
+
 function _sha256_hex(path::String)::String
     open(path, "r") do io
         return bytes2hex(SHA.sha256(read(io)))
@@ -56,9 +61,7 @@ function _write_checkpoint!(args, t::Float64, u_state, checkpoint_schema_version
         "data_size_bytes" => filesize(paths.data),
         "data_sha256" => _sha256_hex(paths.data)
     )
-    _atomic_write_file(paths.manifest, tmp -> open(tmp, "w") do io
-        TOML.print(io, manifest)
-    end)
+    _atomic_write_toml(paths.manifest, manifest)
     return nothing
 end
 

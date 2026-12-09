@@ -3,18 +3,6 @@ using SpecialFunctions
 const sqrt_π = sqrt(π)
 const inv_sqrt_π = 1 / sqrt(π)
 
-# Historical bindings remain aliases to the neutral parallel-policy owner.
-const _parse_bool_env = ParallelPolicy._parse_bool_env
-const _MULTIBODY_MODE_CACHE = ParallelPolicy._MULTIBODY_MODE_CACHE
-const refresh_multibody_parallel_mode! = ParallelPolicy.refresh_multibody_parallel_mode!
-const _multibody_parallel_mode = ParallelPolicy._multibody_parallel_mode
-const _multibody_thread_threshold = ParallelPolicy._multibody_thread_threshold
-const _multibody_max_threads = ParallelPolicy._multibody_max_threads
-const _threadid_capacity = ParallelPolicy._threadid_capacity
-const _multibody_outer_parallel_hint = ParallelPolicy._multibody_outer_parallel_hint
-const _multibody_use_threads = ParallelPolicy._multibody_use_threads
-const _multibody_thread_decision = ParallelPolicy._multibody_thread_decision
-
 # Aerodynamic models
 @kwdef struct AerodynamicCoefficientConstant <: AbstractForceTorqueModel
 

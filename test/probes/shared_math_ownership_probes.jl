@@ -44,10 +44,9 @@ _same_result(a, b) = typeof(a) === typeof(b) && _bits(a) == _bits(b)
         :_spice_body_fixed_frame, :_body_fixed_state_xform,
         :_j2000_to_body_fixed_state, :_body_fixed_to_j2000_state,
         :_planet_flattening, :orbitalelemtorv, :_wrap_2pi, :_safe_acos,
-        :_rvtoorbitalelement_core, :rvtoorbitalelement, :rtoalfadeltar,
-        :alfadeltartor, :latlongtor, :latlongtoOE, :rtolatlong,
+        :_rvtoorbitalelement_core, :rvtoorbitalelement, :rtolatlong,
         :rtolatlongrad, :latlongtoNED, :orbital_elements_to_lvlh_quaternion,
-        :rotate_vector_by_quaternion, :rtn_dcm_from_inertial, :_rtn_rate_rad_s,
+        :rtn_dcm_from_inertial, :_rtn_rate_rad_s,
         :inertial_to_rtn_relative_state, :rtn_to_inertial_relative_state,
         :rtn_accel_to_inertial,
     )
@@ -95,9 +94,8 @@ end
     @test QM.hat(v) * w ≈ cross(v, w)
     qz = SVector(0.0, 0.0, sin(pi / 4), cos(pi / 4))
     x = SVector(1.0, 0.0, 0.0)
-    # rot is passive (inertial to body); the vector helper is active.
+    # rot is passive (inertial to body).
     @test QM.rot(qz) * x ≈ SVector(0.0, -1.0, 0.0) atol=1e-15
-    @test FT.rotate_vector_by_quaternion(collect(x), collect(qz)) ≈ [0.0, 1.0, 0.0] atol=1e-15
     @test QM.rot(QM.dcm_to_quaternion(QM.rot(qz))) ≈ QM.rot(qz) atol=1e-15
 end
 
@@ -124,7 +122,6 @@ end
             (:r_intor_p!, (r, v, planet)),
             (:r_intor_p!, (r, v, planet, 4321.0, ephemerides)),
             (:r_pintor_i, (r, v, planet)),
-            (:rtoalfadeltar, (r,)),
             (:rtolatlong, (r, planet)),
             (:rtolatlongrad, (r, planet)),
             (:rtn_dcm_from_inertial, (r, v)),
@@ -138,12 +135,14 @@ end
     end
     for latitude in (-pi / 2, -pi / 4, 0.0, pi / 4, pi / 2)
         for (name, arguments) in (
-            (:latlongtor, (SVector(latitude, 0.4, 125000.0), planet, 0.0, 0.0, 0.0)),
             (:latlongtoNED, (SVector(125000.0, latitude, 0.4),)),
         )
             @test _same_result(getfield(FT, name)(arguments...), getfield(RawFrameSandbox, name)(arguments...))
         end
-        r = SVector{3, Float64}(FT.latlongtor(SVector(latitude, 0.4, 125000.0), planet, 0.0, 0.0, 0.0))
+        e = sqrt(1 - planet.Rp_p^2 / planet.Rp_e^2)
+        N = planet.Rp_e / sqrt(1 - e^2 * sin(latitude)^2)
+        r = SVector{3, Float64}((N + 125000.0) * cos(latitude) * cos(0.4),
+            (N + 125000.0) * cos(latitude) * sin(0.4), ((1 - e^2) * N + 125000.0) * sin(latitude))
         @test _same_result(FT.rtolatlong(r, planet), RawFrameSandbox.rtolatlong(r, planet))
     end
     @test_throws ArgumentError FT.rtn_dcm_from_inertial(zeros(3), zeros(3))

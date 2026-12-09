@@ -150,8 +150,8 @@ export _spice_body_fixed_frame, _body_fixed_state_xform
 export _j2000_to_body_fixed_state, _body_fixed_to_j2000_state, _planet_flattening
 export orbital_elements_to_cartesian, planet_fixed_to_geodetic
 export orbitalelemtorv, _wrap_2pi, _safe_acos, _rvtoorbitalelement_core, rvtoorbitalelement
-export rtoalfadeltar, alfadeltartor, latlongtor, latlongtoOE, rtolatlong, rtolatlongrad
-export latlongtoNED, orbital_elements_to_lvlh_quaternion, rotate_vector_by_quaternion
+export rtolatlong, rtolatlongrad
+export latlongtoNED, orbital_elements_to_lvlh_quaternion
 export rtn_dcm_from_inertial, _rtn_rate_rad_s, inertial_to_rtn_relative_state
 export rtn_to_inertial_relative_state, rtn_accel_to_inertial
 end

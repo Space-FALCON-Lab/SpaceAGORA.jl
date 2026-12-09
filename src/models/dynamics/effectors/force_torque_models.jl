@@ -3,6 +3,11 @@
 """
 module DynamicEffectors
     using ..EffectorSampling: wrench, wrench_caching!, environment_requirements, solver_partition
+    using ..QuaternionMath: rot
+    using LinearAlgebra, StaticArrays
+
+    # The facet loop shared by the facet SRP and facet drag wrenches.
+    include(joinpath(@__DIR__, "facet_wrench.jl"))
 
     include(joinpath(@__DIR__, "force_torque_models", "gravity_effectors.jl"))
     include(joinpath(@__DIR__, "force_torque_models", "aerodynamic_effectors.jl"))

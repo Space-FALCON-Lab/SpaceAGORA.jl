@@ -109,7 +109,7 @@ end
 end
 
 @inline _gram_density_perturbation_pass_reseed()::Bool =
-    _parse_bool_env("SPACEAGORA_GRAM_DENSITY_PERTURBATION_PASS_RESEED", false)
+    ParallelPolicy.parse_bool_env("SPACEAGORA_GRAM_DENSITY_PERTURBATION_PASS_RESEED", false)
 
 # Deterministic per-pass seed inside GRAM's documented seed range (1 .. 2^24-1).
 @inline _gram_pass_seed(base::Int, pass::Int)::Int =

@@ -5,28 +5,6 @@ const _QuatPIDRunState = NamedTuple{(:h_wheels, :ierr, :held_torque_body, :held_
         Float64, Bool, Int}}
 
 """
-Rotation-matrix to shortest-rotation quaternion (scalar last, scalar part >= 0), all four
-branches, for the error rotation `R_e` of an attitude loop.
-"""
-function _dcm_error_quaternion(R_e::SMatrix{3, 3, Float64, 9})::SVector{4, Float64}
-    tr_e = R_e[1, 1] + R_e[2, 2] + R_e[3, 3]
-    q = if tr_e > 0.0
-        s = sqrt(tr_e + 1.0) * 2
-        SVector{4, Float64}((R_e[2, 3] - R_e[3, 2]) / s, (R_e[3, 1] - R_e[1, 3]) / s, (R_e[1, 2] - R_e[2, 1]) / s, s / 4)
-    elseif R_e[1, 1] > R_e[2, 2] && R_e[1, 1] > R_e[3, 3]
-        s = sqrt(1.0 + R_e[1, 1] - R_e[2, 2] - R_e[3, 3]) * 2
-        SVector{4, Float64}(s / 4, (R_e[1, 2] + R_e[2, 1]) / s, (R_e[1, 3] + R_e[3, 1]) / s, (R_e[2, 3] - R_e[3, 2]) / s)
-    elseif R_e[2, 2] > R_e[3, 3]
-        s = sqrt(1.0 + R_e[2, 2] - R_e[1, 1] - R_e[3, 3]) * 2
-        SVector{4, Float64}((R_e[1, 2] + R_e[2, 1]) / s, s / 4, (R_e[2, 3] + R_e[3, 2]) / s, (R_e[3, 1] - R_e[1, 3]) / s)
-    else
-        s = sqrt(1.0 + R_e[3, 3] - R_e[1, 1] - R_e[2, 2]) * 2
-        SVector{4, Float64}((R_e[1, 3] + R_e[3, 1]) / s, (R_e[2, 3] + R_e[3, 2]) / s, s / 4, (R_e[1, 2] - R_e[2, 1]) / s)
-    end
-    return q[4] < 0.0 ? -q : q
-end
-
-"""
     _unloading_rod_torque(k_mm, h, h_bias, b_body, m_max_am2) -> (torque_body, dipole_am2)
 
 The rod torque of the momentum-management law `tau_mm = k_mm (h_bias - h)` projected
@@ -85,7 +63,14 @@ frame in tesla. The same cross-product law, without bias or the eq. 20 coupling,
 last) as a step schedule: the quaternion of the last time not after `t` holds (the
 first before it begins). `h_wheels_0` and `ierr_0` start the integrators. With
 `record_history=true` each tick appends `(t, h_w, tau, tau - rod)` to the `log_*`
-vectors, for post-processing (the history is not part of a checkpoint).
+vectors, for post-processing (the history is not part of a checkpoint, and it grows by one
+entry per tick for the whole run, so leave it off for long runs).
+
+The LVLH angular rate in the rate error is the orbit-normal part `h/r^2` only; out-of-plane
+rotation of the LVLH frame is neglected, which is exact for a circular orbit. Unlike
+[`MagneticMomentumManagerModel`](@ref), whose `b_field_ii(t, r)` is the inertial field,
+`b_field_body(t, r_ii, q_ib)` returns the field in the body frame: flight software
+unloads against the magnetometer reading, so the two models are not interchangeable.
 """
 mutable struct QuaternionPIDAttitudeControlModel <: AbstractControlEffectorModel
     spacecraft_index::Int
@@ -175,22 +160,16 @@ function update_control!(m::QuaternionPIDAttitudeControlModel, u, p, t::Float64,
     q_ib = SVector{4, Float64}(u.sc[sat_idx].q)
     q_ib = q_ib / norm(q_ib)
     w = SVector{3, Float64}(u.sc[sat_idx].ω)
-    r2 = dot(pos, pos)
-    h_ii = cross(pos, vel)
-    (r2 > 0.0 && dot(h_ii, h_ii) > 0.0) || return nothing          # degenerate orbit: keep the held command
+    # Error rotation, body relative to the LVLH-relative target (shared with the LVLH cascade).
+    err = lvlh_error_quaternion(pos, vel, q_ib, _target_at(m, t))
+    err === nothing && return nothing                               # degenerate orbit: keep the held command
+    q_e, R_bi, h_ii, r2 = err
 
     m.ticks += 1
     dt = m.initialized && isfinite(m.last_update_s) ? t - m.last_update_s : 0.0
     if dt > 0.0
         m.h_wheels = m.h_wheels - m.held_wheel_torque_body * dt
     end
-    # Error rotation, body relative to the LVLH-relative target (the LVLH triad is +Z nadir, +Y = nadir x velocity).
-    z_l = -pos / sqrt(r2)
-    y_l = normalize(cross(z_l, vel))
-    x_l = cross(y_l, z_l)
-    R_li = SMatrix{3, 3, Float64, 9}(x_l[1], y_l[1], z_l[1], x_l[2], y_l[2], z_l[2], x_l[3], y_l[3], z_l[3])
-    R_bi = rot(q_ib)
-    q_e = _dcm_error_quaternion(R_bi * R_li' * rot(_target_at(m, t))')
     qv = SVector{3, Float64}(q_e[1], q_e[2], q_e[3])
     qs = q_e[4]
     w_rel = w - R_bi * (h_ii / r2)

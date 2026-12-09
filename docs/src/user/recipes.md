@@ -108,6 +108,30 @@ End the run when, for example, the altitude crosses a limit, and keep the
 saved samples up to that point. The complete script, which needs no external
 data, is in [Stopping on a Condition](stop_conditions.md).
 
+## Hold an LVLH-relative attitude with wheels and momentum unloading
+
+`QuaternionPIDAttitudeControlModel` is a discrete controller: at each control tick it
+evaluates a PID law on the error between the body and a target attitude relative to the
+LVLH frame, adds the gyroscopic term, and holds the resulting torque until the next tick.
+It also tracks the wheel momentum and, with `k_mm > 0`, unloads it with magnetorquers
+(the rod torque is the part of `k_mm (h_bias - h)` perpendicular to the field). The field
+is given in the body frame, as a magnetometer would report it. In this fragment, `J`,
+`B_body_fn` (`(t, r_ii, q_ib) -> B_body` in tesla) and `root` are your inertia matrix,
+field function and root `Link`:
+
+```julia
+const SM = SpaceAGORA.SimulationModel
+ctl = SM.ControlHooks.QuaternionPIDAttitudeControlModel(
+    inertia=J, kw=[-2.0, -2.0, -2.0], kq=[-1.0, -1.0, -1.0], ki=[-0.01, -0.01, -0.01],
+    target_times_s=[0.0], target_q_lb=[[0.0, 0.0, 0.0, 1.0]],   # LVLH-to-body, scalar last
+    k_mm=0.02, m_max_am2=1.0, b_field_body=B_body_fn)
+control = SM.ControlModel(control_effectors=(ctl,), control_rates=[0.25])   # a 4 Hz tick
+```
+
+The gains are negative in the engine's sign convention; the signed torque and the closed
+loop are checked in `test/unit/gnc/quaternion_pid_control_tests.jl`. The run must propagate
+attitude.
+
 ## Attach guidance, navigation or control to one spacecraft
 
 Declare the effector on the spacecraft instead of in the configuration-level

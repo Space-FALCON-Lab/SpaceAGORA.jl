@@ -7,6 +7,7 @@ using Test, LinearAlgebra, StaticArrays, Serialization, SpaceAGORA
 const SM = SpaceAGORA.SimulationModel
 const C = SpaceAGORA.Conformance
 const CH = SM.ControlHooks
+const PE = SM.DynamicEffectors.PerturbationEffectors
 const L = SpaceAGORA.SimulationLifecycle
 const Z3 = SVector(0.0, 0.0, 0.0)
 const J = SMatrix{3, 3, Float64, 9}(diagm([2.0, 3.0, 4.0]))
@@ -20,7 +21,7 @@ const W_LVLH = cross(POS, VEL) / dot(POS, POS)                                  
 # State tuple the engine hands update_control!; the attitude is the LVLH-aligned one rotated by `theta` about body x.
 function state(; theta=0.0, w_extra=Z3)
     R = SMatrix{3, 3, Float64, 9}(1.0, 0.0, 0.0, 0.0, cos(theta), -sin(theta), 0.0, sin(theta), cos(theta))' * R_LI
-    q = CH._dcm_error_quaternion(R)
+    q = SM.dcm_to_quaternion(R)
     @assert SM.rot(q) ≈ R
     return (sc=[(pos=POS, vel=VEL, q=q, ω=R * W_LVLH + w_extra)],), R
 end
@@ -32,11 +33,14 @@ model(; kwargs...) = CH.QuaternionPIDAttitudeControlModel(; inertia=J, kw=[-2.0,
     @testset "error quaternion: all four branches give the shortest rotation" begin
         for axis in ([1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], normalize([1.0, 2.0, -1.0])), ang in (0.3, 2.0, 3.0, -2.5)
             a = SVector{3, Float64}(axis); K = [0 -a[3] a[2]; a[3] 0 -a[1]; -a[2] a[1] 0]
-            R = SMatrix{3, 3, Float64, 9}(I + sin(ang) * K + (1 - cos(ang)) * K * K)
-            q = CH._dcm_error_quaternion(R)
+            R_e = SMatrix{3, 3, Float64, 9}(I + sin(ang) * K + (1 - cos(ang)) * K * K)
+            # identity command: the error rotation is R_bi R_li', so R_bi = R_e R_li
+            q_ib = SVector{4, Float64}(SM.dcm_to_quaternion(R_e * R_LI))
+            q, = PE.lvlh_error_quaternion(POS, VEL, q_ib, SVector(0.0, 0.0, 0.0, 1.0))
             @test q[4] >= 0.0 && norm(q) ≈ 1.0
-            @test SM.rot(q) ≈ R atol=1e-12
+            @test SM.rot(q) ≈ R_e atol=1e-12
         end
+        @test PE.lvlh_error_quaternion(Z3, VEL, SVector(0.0, 0.0, 0.0, 1.0), SVector(0.0, 0.0, 0.0, 1.0)) === nothing
     end
 
     @testset "aligned, zero relative rate: the held torque is w x J w; the wheel torque adds w x h" begin
@@ -57,16 +61,19 @@ model(; kwargs...) = CH.QuaternionPIDAttitudeControlModel(; inertia=J, kw=[-2.0,
         u, _ = state(theta=theta, w_extra=SVector(0.01, 0.0, 0.0))
         w = u.sc[1].ω
         CH.update_control!(m, u, nothing, 5.0, 1)
-        qv_x = abs(sin(theta / 2)); qs = cos(theta / 2)
+        # In the engine's convention this state is the body rotated by -theta about x, so qv_x = -sin(theta/2)
+        # and the negative gain kq gives a restoring torque along +x.
+        qv_x = -sin(theta / 2); qs = cos(theta / 2)
         pid1 = m.held_torque_body - cross(w, J * w)
-        # x: kw wrel + kq qv qs, with wrel = (0.01, 0, 0) and qv = -+sin(theta/2); other axes untouched
-        @test abs(pid1[1] + 2.0 * 0.01) ≈ abs(1.0 * qv_x * qs) atol=1e-9      # |kq qv qs| after removing the kw term
+        # x: kw wrel + kq qv qs, with wrel = (0.01, 0, 0); other axes untouched
+        @test pid1[1] ≈ -2.0 * 0.01 + (-1.0) * qv_x * qs atol=1e-9           # kw wrel + kq qv qs, signed
+        @test pid1[1] + 2.0 * 0.01 > 0.0                                      # the attitude term restores (opposes the error)
         @test abs(pid1[2]) < 1e-9 && abs(pid1[3]) < 1e-9
         @test m.ierr == m.ierr_0                       # the first tick has no dt
         tw1 = m.held_wheel_torque_body
         CH.update_control!(m, u, nothing, 7.0, 1)      # same state, 2 s later
         @test m.h_wheels ≈ m.h_wheels_0 - tw1 * 2.0 atol=1e-15
-        @test isapprox(abs(m.ierr[1]), qv_x * 2.0; atol=1e-9)
+        @test isapprox(m.ierr[1], qv_x * 2.0; atol=1e-9)                      # ierr integrates qv, with its sign
         @test isapprox(m.ierr[2:3], [0.0, 0.0]; atol=1e-9)
         @test m.ticks == 2 && length(m.log_t) == 2 && m.log_h_wheels[2] == m.h_wheels
     end
@@ -143,9 +150,8 @@ model(; kwargs...) = CH.QuaternionPIDAttitudeControlModel(; inertia=J, kw=[-2.0,
         sol = SpaceAGORA.run_simulation(cfg; return_solution=true, isolate_state=false)
         function err_deg(s)
             pos, vel, q = SVector{3}(s.sc[1].pos), SVector{3}(s.sc[1].vel), SVector{4}(s.sc[1].q)
-            z = -pos / norm(pos); y = normalize(cross(z, vel)); x = cross(y, z)
-            R = SM.rot(q / norm(q)) * SMatrix{3, 3, Float64, 9}(x[1], y[1], z[1], x[2], y[2], z[2], x[3], y[3], z[3])'
-            return 2 * rad2deg(acos(clamp(CH._dcm_error_quaternion(R)[4], -1, 1)))
+            q_e = PE.lvlh_error_quaternion(pos, vel, SVector{4, Float64}(q / norm(q)), SVector(0.0, 0.0, 0.0, 1.0))[1]
+            return 2 * rad2deg(acos(clamp(q_e[4], -1, 1)))
         end
         @test err_deg(sol(0.0)) > 10.0
         @test err_deg(sol(200.0)) < 0.01

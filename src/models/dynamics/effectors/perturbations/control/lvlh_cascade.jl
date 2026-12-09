@@ -66,23 +66,27 @@ struct LVLHCascadeAttitudeControlModel <: AbstractForceTorqueModel
 end
 
 """
-    _lvlh_cascade_torque(model, pos_ii, vel_ii, q_ib, w_body)
+    lvlh_error_quaternion(pos_ii, vel_ii, q_ib, q_cmd_lb) -> nothing | (q_e, R_bi, h_ii, r2)
 
-Body-frame control torque of [`LVLHCascadeAttitudeControlModel`](@ref) for the
-given inertial position/velocity and attitude state. Returns zero for
-degenerate orbits (near-zero radius or angular momentum).
+The attitude error of a body (inertial-to-body quaternion `q_ib`, scalar last) against a commanded
+attitude relative to the LVLH frame (`q_cmd_lb`; +Z nadir, +Y = nadir x velocity, so +Y is the
+orbit-normal direction opposite the angular momentum). `q_e` is the shortest-rotation quaternion
+(scalar part >= 0, scalar last) of the error rotation in body coordinates; `R_bi` is the
+inertial-to-body DCM, `h_ii = pos x vel` and `r2 = |pos|^2`, which a caller needs for the LVLH rate
+(`R_bi * h_ii / r2`; the out-of-plane LVLH rotation is neglected). Returns `nothing` for a
+degenerate orbit (near-zero radius or angular momentum). Shared by the LVLH cascade and the
+quaternion PID controller, so the frame conventions live in one place.
 """
-@inline function _lvlh_cascade_torque(
-    model::LVLHCascadeAttitudeControlModel,
+@inline function lvlh_error_quaternion(
     pos_ii::SVector{3, Float64},
     vel_ii::SVector{3, Float64},
     q_ib::SVector{4, Float64},
-    w_body::SVector{3, Float64},
-)::SVector{3, Float64}
+    q_cmd_lb::SVector{4, Float64},
+)
     r2 = dot(pos_ii, pos_ii)
     h_ii = cross(pos_ii, vel_ii)
     if !(r2 > 0.0) || !(dot(h_ii, h_ii) > 0.0)
-        return SVector{3, Float64}(0.0, 0.0, 0.0)
+        return nothing
     end
     z_l = -pos_ii / sqrt(r2)
     y_l = cross(z_l, vel_ii)
@@ -95,7 +99,7 @@ degenerate orbits (near-zero radius or angular momentum).
     )                                    # inertial -> LVLH (rows = triad)
     R_bi = rot(q_ib)                     # inertial -> body
     R_bl = R_bi * R_li'                  # LVLH -> body
-    R_e = R_bl * rot(model.q_cmd_lb)'    # commanded -> current, body coords
+    R_e = R_bl * rot(q_cmd_lb)'          # commanded -> current, body coords
     # Rotation-log error extraction. The plain vee-map (0.5*(R_e[2,3]-R_e[3,2]),
     # ...) returns sin(theta)*axis, which vanishes at a half-turn — an
     # undesired zero-command equilibrium at 180 deg and weak authority near it
@@ -124,6 +128,26 @@ degenerate orbits (near-zero radius or angular momentum).
                             s / 4, (R_e[1, 2] - R_e[2, 1]) / s)
     end
     q_e = q_e[4] < 0.0 ? -q_e : q_e      # shortest rotation (qs >= 0)
+    return q_e, R_bi, h_ii, r2
+end
+
+"""
+    _lvlh_cascade_torque(model, pos_ii, vel_ii, q_ib, w_body)
+
+Body-frame control torque of [`LVLHCascadeAttitudeControlModel`](@ref) for the
+given inertial position/velocity and attitude state. Returns zero for
+degenerate orbits (near-zero radius or angular momentum).
+"""
+@inline function _lvlh_cascade_torque(
+    model::LVLHCascadeAttitudeControlModel,
+    pos_ii::SVector{3, Float64},
+    vel_ii::SVector{3, Float64},
+    q_ib::SVector{4, Float64},
+    w_body::SVector{3, Float64},
+)::SVector{3, Float64}
+    err = lvlh_error_quaternion(pos_ii, vel_ii, q_ib, model.q_cmd_lb)
+    err === nothing && return SVector{3, Float64}(0.0, 0.0, 0.0)
+    q_e, R_bi, h_ii, r2 = err
     qv = SVector{3, Float64}(q_e[1], q_e[2], q_e[3])
     sv = norm(qv)
     theta_err = sv > 1e-12 ? (2.0 * atan(sv, q_e[4]) / sv) * qv : 2.0 * qv

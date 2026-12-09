@@ -19,6 +19,7 @@ module ControlHooks
     using ..GuidanceModels: RPOPlan, RPOPlanBuffer
     using ..GravityEffectors: aerobraking_gravity_force_ii
     using ..AerodynamicEffectors: aerodynamic_coefficient_fM
+    using ..DynamicEffectors.PerturbationEffectors: lvlh_error_quaternion
     import ..GuidanceHooks: _accepted_campaign_request
     using ..GuidanceHooks: AerobrakingEnergyDepletionConfig, AerobrakingEnergyDepletionState, AerobrakingEnergyDepletionGuidanceModel
     using ..GuidanceHooks: ApolloDescentConfig, ApolloDescentState, _validate_descent_config, _descent_indices

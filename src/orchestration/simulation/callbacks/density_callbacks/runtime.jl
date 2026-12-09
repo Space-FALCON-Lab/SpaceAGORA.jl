@@ -56,9 +56,8 @@ end
 end
 
 @inline function _stage_environment_kinematics(x, p, t::Float64)
-    engine = CallbackServices
     pos_ii, vel_ii = _extract_pos_vel(x)
-    planet_frame = engine.sample_planet_frame(x, p, 1, t)
+    planet_frame = CallbackServices.sample_planet_frame(x, p, 1, t)
     return (
         l_pi=planet_frame.l_pi,
         pos_ii=pos_ii,

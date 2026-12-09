@@ -3,8 +3,6 @@
 # events that mark the battery full or empty and the step-end update of its
 # shedding; and the power result columns.
 
-const _NO_SUN = SVector{3, Float64}(NaN, NaN, NaN)
-
 # Generation, load and net power of spacecraft `sat_idx` in state `sc_view` at
 # time `t`: the arrays lit by the Sun of the run's ephemerides (none when they
 # cannot place it), the power beams it receives (from the run state `state`,
@@ -213,7 +211,7 @@ function power_save_fields(args::SimulationConfiguration)
     any(has_power_parts, args.dynamics_model.spacecraft) || return SaveField[]
     num_sats = length(args.dynamics_model.spacecraft)
     names = (:battery_wh, :battery_soc, :power_generated_w, :power_load_w, :power_shed_w, :power_net_w)
-    model = hasproperty(args, :interlink_model) ? args.interlink_model : nothing
+    model = args.interlink_model
     if model !== nothing && any(link -> link isa PowerBeamLink, model.graph.edge_properties)
         names = (names..., :power_received_w, :power_beamed_w)
     end

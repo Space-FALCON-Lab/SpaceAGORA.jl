@@ -224,13 +224,12 @@ call-site form of [`tracked_lock`](@ref); prefer it over `lock(SPICE_LOCK)` in
 end
 
 """
-    native_lock_stats_enabled() -> Bool
     set_native_lock_stats!(on) -> Bool
 
-Whether occupancy is being recorded. `SPACEAGORA_NATIVE_LOCK_STATS=0` disables
-it at startup; the setter exists for tests and for the overhead A/B.
+Turn occupancy recording on or off, returning the previous setting.
+`SPACEAGORA_NATIVE_LOCK_STATS=0` disables it at startup; the setter exists for
+tests and for the overhead A/B.
 """
-@inline native_lock_stats_enabled()::Bool = _NATIVE_LOCK_STATS_ENABLED[]
 
 function set_native_lock_stats!(on::Bool)::Bool
     previous = _NATIVE_LOCK_STATS_ENABLED[]

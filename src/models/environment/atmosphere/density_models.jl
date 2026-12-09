@@ -471,6 +471,15 @@ other planet needs nothing. Without it a Mars run keeps the process-wide lock.
 """
 @inline _gram_concurrent_instances_safe(::Any)::Bool = true
 
+@inline function _gram_concurrent_instances_safe(model::GRAMAtmosphereModel)::Bool
+    core = model.core
+    hasproperty(core, :planet_name) || return true
+    lowercase(String(getproperty(core, :planet_name))) == "mars" || return true
+    return lowercase(strip(get(ENV, "SPACEAGORA_GRAM_MARS_THREAD_SAFE_LIB", "0"))) in ("1", "true", "yes", "on")
+end
+@inline _gram_concurrent_instances_safe(model::GRAMAtmosphereModelSurrogate)::Bool =
+    _gram_concurrent_instances_safe(model.base_model)
+
 """
     _gram_pool_worker_models(template, n) -> Vector
 
@@ -481,14 +490,6 @@ re-reading the planet's data files for every worker; any other model is
 deep-copied.
 """
 _gram_pool_worker_models(template, n::Int) = [deepcopy(template) for _ in 1:n]
-@inline function _gram_concurrent_instances_safe(model::GRAMAtmosphereModel)::Bool
-    core = model.core
-    hasproperty(core, :planet_name) || return true
-    lowercase(String(getproperty(core, :planet_name))) == "mars" || return true
-    return lowercase(strip(get(ENV, "SPACEAGORA_GRAM_MARS_THREAD_SAFE_LIB", "0"))) in ("1", "true", "yes", "on")
-end
-@inline _gram_concurrent_instances_safe(model::GRAMAtmosphereModelSurrogate)::Bool =
-    _gram_concurrent_instances_safe(model.base_model)
 
 # These Refs are set by SpaceAGORAGRAMSuiteExt when GRAMSuite is loaded.
 const _GRAM_USE_GLOBAL_LOCK_FN = Ref{Function}(() -> false)

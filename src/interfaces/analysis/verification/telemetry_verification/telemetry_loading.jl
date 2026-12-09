@@ -38,27 +38,23 @@ function _transform_state(from_frame::String, to_frame::String, et::Float64, r_m
     return SVector{3, Float64}(state[1], state[2], state[3]), SVector{3, Float64}(state[4], state[5], state[6])
 end
 
-@inline function _planet_fixed_to_j2000_state(planet_name::String, et::Float64, r_m::SVector{3, Float64}, v_mps::SVector{3, Float64})
-    from_frame = _planet_fixed_frame_name(planet_name)
+# `transform(frame)` with the planet's body-fixed frame, or its fallback frame when that one fails.
+function _with_planet_fixed_frame(transform, planet_name::String)
+    frame = _planet_fixed_frame_name(planet_name)
     fallback = _planet_fixed_frame_fallback_name(planet_name)
     try
-        return _transform_state(from_frame, "J2000", et, r_m, v_mps)
+        return transform(frame)
     catch
         fallback === nothing && rethrow()
-        return _transform_state(fallback, "J2000", et, r_m, v_mps)
+        return transform(fallback)
     end
 end
 
-@inline function _j2000_to_planet_fixed_state(planet_name::String, et::Float64, r_m::SVector{3, Float64}, v_mps::SVector{3, Float64})
-    to_frame = _planet_fixed_frame_name(planet_name)
-    fallback = _planet_fixed_frame_fallback_name(planet_name)
-    try
-        return _transform_state("J2000", to_frame, et, r_m, v_mps)
-    catch
-        fallback === nothing && rethrow()
-        return _transform_state("J2000", fallback, et, r_m, v_mps)
-    end
-end
+_planet_fixed_to_j2000_state(planet_name::String, et::Float64, r_m::SVector{3, Float64}, v_mps::SVector{3, Float64}) =
+    _with_planet_fixed_frame(frame -> _transform_state(frame, "J2000", et, r_m, v_mps), planet_name)
+
+_j2000_to_planet_fixed_state(planet_name::String, et::Float64, r_m::SVector{3, Float64}, v_mps::SVector{3, Float64}) =
+    _with_planet_fixed_frame(frame -> _transform_state("J2000", frame, et, r_m, v_mps), planet_name)
 
 @inline function _require_column(df::DataFrame, candidates::Vector{String}, context::String)::Vector{Float64}
     for col in candidates

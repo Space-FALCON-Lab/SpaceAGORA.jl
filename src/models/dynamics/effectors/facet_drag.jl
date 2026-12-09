@@ -54,6 +54,8 @@ FacetDragModel(; drag_coefficient::Real=2.2) = FacetDragModel(drag_coefficient)
     v = norm(v_rel_ii)
     v > 0.0 || return zero3, zero3
     u_ii = v_rel_ii / v
-    q_dyn = 0.5 * rho * v * v * model.drag_coefficient
-    return facet_wrench_sum((facet, n_ii, cosθ) -> -q_dyn * facet.area * cosθ * u_ii, spacecraft, x.q_ib, u_ii)
+    q_dyn = 0.5 * rho * v^2                 # dynamic pressure
+    return facet_wrench_sum(spacecraft, x.q_ib, u_ii) do facet, n_ii, cosθ
+        -q_dyn * model.drag_coefficient * facet.area * cosθ * u_ii
+    end
 end

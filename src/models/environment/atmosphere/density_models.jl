@@ -470,6 +470,17 @@ it lives in the GRAM C++ source, not in this repository. Mars therefore needs
 other planet needs nothing. Without it a Mars run keeps the process-wide lock.
 """
 @inline _gram_concurrent_instances_safe(::Any)::Bool = true
+
+"""
+    _gram_pool_worker_models(template, n) -> Vector
+
+`n` independent models in the state a fresh construction from `template`'s
+recipe would have, for the isolated worker pool. The GRAMSuite extension builds
+one fresh model and clones its native atmosphere `n - 1` times, which skips
+re-reading the planet's data files for every worker; any other model is
+deep-copied.
+"""
+_gram_pool_worker_models(template, n::Int) = [deepcopy(template) for _ in 1:n]
 @inline function _gram_concurrent_instances_safe(model::GRAMAtmosphereModel)::Bool
     core = model.core
     hasproperty(core, :planet_name) || return true

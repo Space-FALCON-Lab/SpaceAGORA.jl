@@ -154,8 +154,7 @@ function _ensure_gram_isolated_pool!(
         empty!(locks)
         sizehint!(models, workers)
         sizehint!(locks, workers)
-        @inbounds for _ in 1:workers
-            model = deepcopy(template_model)
+        for model in EnvironmentModels._gram_pool_worker_models(template_model, workers)
             _warm_gram_pool_model!(model, template_model)
             push!(models, model)
             push!(locks, ReentrantLock())

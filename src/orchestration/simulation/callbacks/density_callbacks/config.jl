@@ -30,11 +30,6 @@ end
     return _parse_bool_env("SPACEAGORA_DENSITY_FREEZE_PER_STEP", false) ? :on : :off
 end
 
-# Resolution without a run to inspect: `auto` means off.
-@inline function _density_freeze_per_step_enabled()::Bool
-    return _density_freeze_per_step_mode() === :on
-end
-
 @inline function _density_freeze_per_step_enabled(history_dependent::Bool)::Bool
     mode = _density_freeze_per_step_mode()
     return mode === :on || (mode === :auto && history_dependent)
@@ -95,16 +90,6 @@ end
 
 @inline function _density_batch_threshold()::Int
     return ParallelPolicy.parse_thread_threshold_env("SPACEAGORA_DENSITY_BATCH_THRESHOLD", 2)
-end
-
-@inline function _density_batch_enabled(num_sats::Int)::Bool
-    mode = _density_batch_mode()
-    if mode == :off
-        return false
-    elseif mode == :on
-        return num_sats > 0
-    end
-    return num_sats >= _density_batch_threshold()
 end
 
 """
@@ -478,18 +463,10 @@ end
     return (use_threads=policy.use_threads, allotment=policy.allotment, mode=mode, policy_applied=true)
 end
 
-@inline function _density_callback_use_threads(args::SimulationConfiguration, num_sats::Int)::Bool
-    return _density_callback_thread_decision(args, num_sats).use_threads
-end
-
 # Extend this for custom user control models as needed:
 # SimulationModel.SimulationCallbacks.control_model_threadsafe(::MyControlModel) = true
 @inline control_model_threadsafe(::Any)::Bool = false
 @inline control_model_threadsafe(::BaseThrusterModel)::Bool = true
-
-@inline function _control_callback_thread_decision(control_model, num_sats::Int)
-    return _control_callback_thread_decision(nothing, control_model, num_sats)
-end
 
 @inline function _control_callback_thread_decision(p, control_model, num_sats::Int)
     env = _callback_env_config(p)
@@ -514,10 +491,6 @@ end
     return (use_threads=policy.use_threads, allotment=policy.allotment, mode=mode, policy_applied=true)
 end
 
-@inline function _control_callback_use_threads(control_model, num_sats::Int)::Bool
-    return _control_callback_thread_decision(control_model, num_sats).use_threads
-end
-
 # `heavy_work` is a keyword with the same contract as the density version, and
 # for the same reason: the thermal callback's per-satellite body reads its
 # density from `shared_buffers` rather than evaluating a model
@@ -535,10 +508,6 @@ end
 # src/orchestration/simulation/callbacks/thermal_callbacks.jl:82, in a file this change does
 # not own. The default stays `true` so that call site's behavior is unchanged
 # until someone measures what link count makes the dispatch worth paying for.
-@inline function _thermal_callback_thread_decision(num_sats::Int; heavy_work::Bool=true)
-    return _thermal_callback_thread_decision(nothing, num_sats; heavy_work=heavy_work)
-end
-
 @inline function _thermal_callback_thread_decision(p, num_sats::Int; heavy_work::Bool=true)
     env = _callback_env_config(p)
     penv = _policy_env_config(p)

@@ -312,8 +312,8 @@
     requires_orbit_end = SimulationModel.SimulationCallbacks._requires_orbit_end_callback
     requires_drag_state = SimulationModel.SimulationCallbacks._requires_drag_state_callback
     requires_quat_projection = SimulationModel.SimulationCallbacks._requires_quaternion_projection_callback
-    density_use_threads = SimulationModel.SimulationCallbacks._density_callback_use_threads
-    control_use_threads = SimulationModel.SimulationCallbacks._control_callback_use_threads
+    density_use_threads(args, n) = SimulationModel.SimulationCallbacks._density_callback_thread_decision(args, n).use_threads
+    control_use_threads(control_model, n) = SimulationModel.SimulationCallbacks._control_callback_thread_decision(nothing, control_model, n).use_threads
 
     @test requires_density((InverseSquaredGravityModel(),), args_base) == false
     @test requires_density((InverseSquaredGravityModel(), AerodynamicCoefficientfM()), args_base) == true

@@ -121,7 +121,7 @@ end
     if Threads.nthreads() < 2
         @test_skip "needs julia --threads>=2 to exercise the threaded dispatch"
     else
-        light = CB._thermal_callback_thread_decision(N_SATS; heavy_work=false)
+        light = CB._thermal_callback_thread_decision(nothing, N_SATS; heavy_work=false)
         # The guard: a single-link vehicle (pre-fix, this always threaded).
         @test light.use_threads == false
         @test light.allotment == 1
@@ -132,7 +132,7 @@ end
         # regardless of heavy_work, and the assertion below would fail for a
         # reason unrelated to the guard.
         withenv(WIDE_ENV...) do
-            heavy = CB._thermal_callback_thread_decision(N_SATS; heavy_work=true)
+            heavy = CB._thermal_callback_thread_decision(nothing, N_SATS; heavy_work=true)
             @test heavy.use_threads == true
             @test heavy.allotment > 1
         end

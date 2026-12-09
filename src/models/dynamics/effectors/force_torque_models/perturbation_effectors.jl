@@ -22,7 +22,7 @@ module PerturbationEffectors
     export srp, srp_cannonball_accel, planetary_albedo_accel, planetary_ir_accel
     export MagneticTorqueRodModel, get_magnetic_field_dipole, calculate_magnetic_torque, rod_field_body
     export EddyCurrentDampingModel, eddy_damping_torque
-    export LVLHCascadeAttitudeControlModel, lvlh_error_quaternion
+    export LVLHCascadeAttitudeControlModel
 
     # Read once at module load; avoids a syscall + string allocation on every harmonics call.
     const _DEBUG_COMPARE_J2 = Ref{Bool}(

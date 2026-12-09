@@ -7,7 +7,6 @@ using Test, LinearAlgebra, StaticArrays, Serialization, SpaceAGORA
 const SM = SpaceAGORA.SimulationModel
 const C = SpaceAGORA.Conformance
 const CH = SM.ControlHooks
-const PE = SM.DynamicEffectors.PerturbationEffectors
 const L = SpaceAGORA.SimulationLifecycle
 const Z3 = SVector(0.0, 0.0, 0.0)
 const J = SMatrix{3, 3, Float64, 9}(diagm([2.0, 3.0, 4.0]))
@@ -36,11 +35,11 @@ model(; kwargs...) = CH.QuaternionPIDAttitudeControlModel(; inertia=J, kw=[-2.0,
             R_e = SMatrix{3, 3, Float64, 9}(I + sin(ang) * K + (1 - cos(ang)) * K * K)
             # identity command: the error rotation is R_bi R_li', so R_bi = R_e R_li
             q_ib = SVector{4, Float64}(SM.dcm_to_quaternion(R_e * R_LI))
-            q, = PE.lvlh_error_quaternion(POS, VEL, q_ib, SVector(0.0, 0.0, 0.0, 1.0))
+            q, = SM.QuaternionMath.lvlh_error_quaternion(POS, VEL, q_ib, SVector(0.0, 0.0, 0.0, 1.0))
             @test q[4] >= 0.0 && norm(q) ≈ 1.0
             @test SM.rot(q) ≈ R_e atol=1e-12
         end
-        @test PE.lvlh_error_quaternion(Z3, VEL, SVector(0.0, 0.0, 0.0, 1.0), SVector(0.0, 0.0, 0.0, 1.0)) === nothing
+        @test SM.QuaternionMath.lvlh_error_quaternion(Z3, VEL, SVector(0.0, 0.0, 0.0, 1.0), SVector(0.0, 0.0, 0.0, 1.0)) === nothing
     end
 
     @testset "aligned, zero relative rate: the held torque is w x J w; the wheel torque adds w x h" begin
@@ -150,7 +149,7 @@ model(; kwargs...) = CH.QuaternionPIDAttitudeControlModel(; inertia=J, kw=[-2.0,
         sol = SpaceAGORA.run_simulation(cfg; return_solution=true, isolate_state=false)
         function err_deg(s)
             pos, vel, q = SVector{3}(s.sc[1].pos), SVector{3}(s.sc[1].vel), SVector{4}(s.sc[1].q)
-            q_e = PE.lvlh_error_quaternion(pos, vel, SVector{4, Float64}(q / norm(q)), SVector(0.0, 0.0, 0.0, 1.0))[1]
+            q_e = SM.QuaternionMath.lvlh_error_quaternion(pos, vel, SVector{4, Float64}(q / norm(q)), SVector(0.0, 0.0, 0.0, 1.0))[1]
             return 2 * rad2deg(acos(clamp(q_e[4], -1, 1)))
         end
         @test err_deg(sol(0.0)) > 10.0

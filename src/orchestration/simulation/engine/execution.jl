@@ -1140,8 +1140,7 @@ function run_simulation(
     # its construction into the branch that needs it changes no observable
     # behavior.
     if p.shared_buffers.debug_initial_derivative[] && solver_mode != :gravity_backbone_split
-        prob_debug_state = solver_mode == :gravity_backbone_split ? initial_conditions : u_start
-        prob_debug = ODEProblem(spacecraft_dynamics!, prob_debug_state, (t_start, mission_end), p, callback=callbacks)
+        prob_debug = ODEProblem(spacecraft_dynamics!, u_start, (t_start, mission_end), p, callback=callbacks)
         # 1. Manually evaluate the derivative at the start
         du_test = copy(prob_debug.u0)
         try

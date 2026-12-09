@@ -139,19 +139,6 @@ end
     return workspace
 end
 
-@inline function _simulation_model_module_for_aero()
-    mod = @__MODULE__
-    while true
-        if isdefined(mod, :ephemerides_frame_lpi)
-            return mod
-        end
-        parent = parentmodule(mod)
-        parent === mod && break
-        mod = parent
-    end
-    error("SimulationModel.ephemerides_frame_lpi not found in module ancestry for aerodynamic_wrench_models.jl")
-end
-
 # Guards the lazy-growth path below, and nothing else.
 #
 # Not on the hot path: `_initialize_save_cache_buffers!` (engine/setup.jl) sizes
@@ -802,21 +789,6 @@ end
     p::ODEParams, sat_idx::Int, drag_ii, lift_ii, cross_ii) = _store_aero_caches!(p, sat_idx, drag_ii, lift_ii, cross_ii)
 
 
-function aerodynamic_coefficient_constant(α, body, T, S, args, montecarlo=false)
-    """
-
-    """
-
-    CL_body = 0.0
-    CD_body = 2 * (2.2 - 0.8)/pi * args.α + 0.8
-
-    if montecarlo == true
-        CL_body, CD_body = monte_carlo_aerodynamics(CL_body, CD_body, args)
-    end
-
-    return CL_body, CD_body
-end
-
 function aerodynamic_coefficient_fM(body, T::Float64, S::Float64)
     return aerodynamic_coefficient_fM(body, T, S, body.α, body.β, body.θ)
 end
@@ -892,31 +864,4 @@ function aerodynamic_coefficient_fM(
     CS = -cosα*sinβ*CA + cosβ*CS - sinα*sinβ*CN
 
     return CL, CD, CS, 0.0, 0.0, 0.0
-end
-
-function aerodynamic_coefficient_no_ballistic_flight(α, body, args, T=0, S=0, a=0, montecarlo=false)
-    """
-
-    """
-
-    # Newtonian flow
-    NoseRadius = body.nose_radius
-    BaseRadius = body.base_radius
-
-    k = NoseRadius / BaseRadius
-
-    Cp_max = 2
-    δ = body.δ
-
-    CA_body = (1 - sin(δ)^4)*k^2 + (2*sin(δ)^2*cos(α)^2 + cos(δ)^2*sin(α)^2) * (1 - (k*cos(δ))^2)
-    CN_body = (1 - (k*cos(δ))^2) * cos(δ^2) *sin(2*α)
-    
-    CD_body = CA_body*cos(α) + CN_body*sin(α) - 0.15
-    CL_body = CN_body*cos(α) - CA_body*sin(α)
-
-    if montecarlo == true
-        CL_body, CD_body = monte_carlo_aerodynamics(CL_body, CD_body, args)
-    end
-
-    return CL_body, CD_body
 end

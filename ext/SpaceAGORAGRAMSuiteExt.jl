@@ -40,7 +40,7 @@ include(joinpath("SpaceAGORAGRAMSuiteExt", "gram_near_surface_atmosphere.jl"))
 # per-instance duty cycle, which needs its own counters if that mode is ever
 # measured rather than merely offered.
 @inline function _gram_call_lock(model::EM.GRAMAtmosphereModel)
-    return EM._gram_lock_scope() === :model ? model.instance_lock : _tl(:gram_density)
+    return (EM._gram_lock_scope() === :model && EM._gram_concurrent_instances_safe(model)) ? model.instance_lock : _tl(:gram_density)
 end
 
 function __init__()
@@ -701,6 +701,20 @@ function EM._gram_walk_sample(
         GRAMSuite._gram_density_state_native(model.core, max(h, -30.0), lat, lon, el_time, false)
         _gram_density_state_tuple(model.core)
     end
+end
+
+function EM._gram_walk_wind_delta(model::EM.GRAMAtmosphereModel)::SVector{3, Float64}
+    core = model.core
+    Base.invokelatest(isdefined, core.gram, :get_winds_state) || return SVector{3, Float64}(0.0, 0.0, 0.0)
+    ws = GRAMSuite._with_gram_lock(_gram_call_lock(model)) do
+        Base.invokelatest(Base.invokelatest(getproperty, core.gram, :get_winds_state), core.gram_atmosphere)
+    end
+    fin(x) = isfinite(x) ? Float64(x) : 0.0
+    return SVector{3, Float64}(
+        fin(ws.perturbedEWWind - ws.ewWind),
+        fin(ws.perturbedNSWind - ws.nsWind),
+        fin(ws.perturbedVerticalWind - ws.verticalWind),
+    )
 end
 
 function EM._gram_walk_reseed!(model::EM.GRAMAtmosphereModel, seed::Int)::Nothing

@@ -601,6 +601,8 @@ export RhsEffectorDecision, RhsExecutionPlan
         t0::Float64                           # time of the solve that started this state
         last_t::Float64                       # last accepted-step time processed
         walk_fresh::Vector{Bool}              # the walk's next update is its first after a clone or a reseed
+        held_dw::Vector{SVector{3, Float64}}  # A, wind_on: (perturbed - mean) wind (E, N, Up) held since the last accepted step
+        wind_on::Bool                         # A: also disperse the wind, with the same hold
     end
 
     # Per-link results of the multibody aerodynamic wrench; summed in link order.

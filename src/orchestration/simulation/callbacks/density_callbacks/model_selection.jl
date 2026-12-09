@@ -312,6 +312,7 @@ function _gram_isolated_pool_batch_eval!(
     n = length(hs)
     env = _callback_env_config(p)
     _gram_isolated_pool_enabled(env, n) || return false
+    EnvironmentModels._gram_concurrent_instances_safe(density_model) || return false
     # Separate instances advance separate wind histories. Under automatic
     # routing, decline before constructing/warming clones or writing outputs.
     # Both the accepted-step and look-ahead callers then use the locked batch.

@@ -31,6 +31,8 @@ function EM._gram_walk_sample(w::StubWalk, h::Float64, lat::Float64, lon::Float6
     return (1.0e-9 * (1.0 + 0.1 * w.calls), 1.0e-9, 0.05, 0.25)
 end
 EM._gram_walk_reseed!(w::StubWalk, seed::Int) = (w.seed = seed; nothing)
+# The k-th draw's wind dispersion is (k, -k, 0.5k) m/s.
+EM._gram_walk_wind_delta(w::StubWalk) = SVector(1.0 * w.calls, -1.0 * w.calls, 0.5 * w.calls)
 
 const N_SATS = 2
 
@@ -278,6 +280,39 @@ end
 
         cb.finalize(cb, u, 3.0, integrator)
         @test length(readlines(joinpath(dir, "step.csv"))) == 7
+    end
+end
+
+@testset "step mode with wind dispersion: wind held between accepted steps, zero outside" begin
+    mktempdir() do dir
+        args = perturbation_config(dir)
+        u = SE.build_initial_conditions(args)
+        cb = withenv(MODE_ENV => "step", "SPACEAGORA_GRAM_WIND_PERTURBATION" => "1") do
+            CB.get_gram_density_perturbation_callback(N_SATS, args)
+        end
+        p = perturbation_params(args)
+        integrator = (p=p, u=u, t=3.0)
+        st = install_stub_state!(cb, p, :step, joinpath(dir, "w.csv"))
+        st.wind_on = true
+        base = SVector(10.0, 20.0, 30.0)
+        cb.affect!(integrator)
+        @test st.held_dw[1] == SVector(1.0, -1.0, 0.5)
+        # Re-evaluating the same state any number of times is a pure function of (state, held input).
+        w1 = CB._apply_gram_density_perturbation(p, 1, 3.0, 100e3, 2.0, 200.0, base)[3]
+        for _ in 1:5
+            @test CB._apply_gram_density_perturbation(p, 1, 3.0, 100e3, 2.0, 200.0, base)[3] == w1
+        end
+        @test w1 == base + SVector(1.0, -1.0, 0.5)
+        @test st.walk_calls == [1, 1]                  # RHS reads never advance the walk
+        cb.affect!(integrator)
+        @test st.held_dw[2] == SVector(2.0, -2.0, 1.0)
+        st.ei_m = 0.0                                   # leave the atmosphere
+        cb.affect!(integrator)
+        @test st.held_dw[1] == SVector(0.0, 0.0, 0.0)
+        # The mode needs the density step walk.
+        @test_throws ArgumentError withenv(MODE_ENV => "pass", "SPACEAGORA_GRAM_WIND_PERTURBATION" => "1") do
+            CB.get_gram_density_perturbation_callback(N_SATS, args)
+        end
     end
 end
 

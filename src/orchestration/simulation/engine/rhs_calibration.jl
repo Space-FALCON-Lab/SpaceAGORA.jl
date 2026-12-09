@@ -845,30 +845,6 @@ function _rhs_calib_heuristic_votes(sig::String)::Int
     end
 end
 
-# How many consecutive heuristic verdicts count as a reproduced verdict for
-# this signature (V2 only).
-#
-# This threshold used to decide whether a long solve honored the cached
-# heuristic verdict at all, and a verdict that reached it was then honored
-# permanently. The permanence was a measured defect (see
-# _rhs_calib_cached_verdict) and is gone: every cached verdict on a long solve
-# is now honored on the amortized re-verification budget instead, so the count
-# is a record of how often the sweep has agreed with itself, not an exemption
-# from re-testing. The count itself is still written, carried through a pin and
-# read back (_rhs_calib_heuristic_votes); this THRESHOLD, and with it
-# SPACEAGORA_RHS_CALIBRATE_HEURISTIC_VOTES, no longer changes any routing
-# decision and is left in place only because the calibration probes read it.
-# Delete both when a use for a reproduction threshold either returns or does
-# not.
-@inline function _rhs_calibrate_heuristic_votes_needed()::Int
-    n = try
-        parse(Int, strip(_engine_env_get("SPACEAGORA_RHS_CALIBRATE_HEURISTIC_VOTES", "3")))
-    catch
-        3
-    end
-    return max(1, n)
-end
-
 function _rhs_calib_store!(sig::String, plan, elapsed_mean_ns::Float64; sweep_ns::Float64 = 0.0,
                            timings = nothing, seeded::Bool = false)::Nothing
     # Settle the lazy one-time disk load first: otherwise a later first lookup

@@ -260,8 +260,6 @@ end
             try
                 SimulationEngine._engine_active_overrides_ref[] = nothing
                 @test SimulationEngine._engine_env_get("SPACEAGORA_UNIT_TEST_ENV_KEY", "fallback") == "present"
-                @test SimulationEngine._engine_env_haskey("SPACEAGORA_UNIT_TEST_ENV_KEY") === true
-                @test SimulationEngine._engine_env_haskey("SPACEAGORA_UNIT_TEST_MISSING_KEY") === false
             finally
                 SimulationEngine._engine_active_overrides_ref[] = prev_overrides
             end

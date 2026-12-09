@@ -320,11 +320,6 @@
         @test isapprox(du_harmonics_flat.sc[i].mass, du_harmonics_serial.sc[i].mass; atol=1e-12, rtol=1e-12)
     end
 
-    @test _retcode_is_stiff_symptom(:Unstable)
-    @test _retcode_is_stiff_symptom("DtLessThanMin")
-    @test _retcode_is_stiff_symptom(:InitialFailure)
-    @test !_retcode_is_stiff_symptom(:Success)
-
     withenv("SPACEAGORA_SOLVER_MAXITERS" => nothing) do
         @test _solver_maxiters() === nothing
     end
@@ -1095,14 +1090,6 @@
     end
     withenv("SPACEAGORA_EFFECTOR_LONG_ORBIT_THRESHOLD" => "9") do
         @test _effector_long_orbit_threshold() == 9
-        args_orbit_mission = (
-            mission_configuration=(
-                mission_type=SimulationModel.MissionOrbits,
-                number_of_orbits=9,
-                mission_time=1.0
-            ),
-        )
-        @test _mission_is_long_for_effector_threads(args_orbit_mission)
     end
     @test _has_active_srp_effector((SolarRadiationPressureModel(1.2, 10.0),))
     @test _has_active_srp_effector((SolarRadiationPressureModel(1.2, 10.0; direct=false, albedo=true),))

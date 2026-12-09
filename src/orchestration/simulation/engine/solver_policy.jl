@@ -72,17 +72,6 @@ end
 @inline _run_solver_config(args)::SolverConfig =
     isnothing(args.solver_config) ? _solver_config_from_env() : args.solver_config
 
-@inline function _retcode_is_stiff_symptom(retcode)::Bool
-    # Convert once to Symbol (zero-allocation for Symbol/ReturnCode inputs,
-    # one allocation for String inputs — but String inputs are test-only).
-    # This avoids the heap String allocation of `string(retcode) in (...)`.
-    sym = Symbol(retcode)
-    return sym === :Unstable     ||
-           sym === :DtLessThanMin ||
-           sym === :MaxIters      ||
-           sym === :InitialFailure
-end
-
 @inline function _auto_stiff_switched(sol)::Bool
     hasproperty(sol, :alg_choice) || return false
     choices = getproperty(sol, :alg_choice)

@@ -93,7 +93,7 @@ ShannonBudget(; bandwidth_hz::Real, frequency_hz::Real, implementation_efficienc
 const BOLTZMANN_J_K = 1.380649e-23
 
 function budget_rate_bps(budget::ShannonBudget, link, transmitter::RadioTerminal, receiver::RadioTerminal, distance_m)
-    wavelength = SPEED_OF_LIGHT_MPS / budget.frequency_hz
+    wavelength = _SPEED_OF_LIGHT_MPS / budget.frequency_hz
     gains = exp10((transmitter.gain_dbi + receiver.gain_dbi) / 10)
     received_w = link.transmit_power_w * gains * (wavelength / (4pi * Float64(distance_m)))^2
     noise_w = BOLTZMANN_J_K * receiver.noise_temperature_k * budget.bandwidth_hz

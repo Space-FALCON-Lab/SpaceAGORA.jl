@@ -699,8 +699,7 @@ end
 
     @test isdefined(precompile_probe, :_run_spaceagora_precompile_workload)
     @test isdefined(precompile_probe, :_spaceagora_precompile_args)
-    @test isdefined(precompile_probe, :_warm_predictive_campaign)
-    @test isdefined(precompile_probe, :_warm_mixed_dispatch_campaign)
+    @test isdefined(precompile_probe, :_warm_campaign)
     @test !campaigns._CAMPAIGN_ROUTE_STATE_LOADED[]
     @test !campaigns._PREDICTIVE_CONSTANTS_LOADED[]
     @test campaigns._PREDICTIVE_CONSTANTS[] === nothing

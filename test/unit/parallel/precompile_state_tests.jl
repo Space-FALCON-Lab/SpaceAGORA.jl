@@ -60,8 +60,8 @@ topology_at_load = SpaceAGORA.ParallelProfiles._TOPOLOGY_CACHE[]
 
 # The workload, exactly as the precompile block runs it, then its reset.
 SpaceAGORA._run_spaceagora_precompile_workload()
-SpaceAGORA._warm_predictive_campaign()
-SpaceAGORA._warm_mixed_dispatch_campaign()
+SpaceAGORA._warm_campaign("SPACEAGORA_CAMPAIGN_PLANNER" => "predictive")
+SpaceAGORA._warm_campaign()
 SpaceAGORA.SimulationCampaigns._warm_campaign_dispatchers()
 filled = SpaceAGORA.ParallelProfiles._TOPOLOGY_CACHE[] !== nothing
 SpaceAGORA.SimulationModel.Planets._reset_furnished_kernels!()

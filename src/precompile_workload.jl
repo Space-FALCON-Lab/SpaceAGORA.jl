@@ -105,24 +105,11 @@ const _SPACEAGORA_PRECOMPILE_ROUTE_ENV = Dict(
     "SPACEAGORA_PARALLEL_POLICY_STATE_PERSIST" => "0",
 )
 
-function _warm_predictive_campaign()::Nothing
+# One two-seed campaign under the precompile route environment plus `extra_env`.
+function _warm_campaign(extra_env::Pair...)::Nothing
     sample = seed -> seed * 2
     seeds = collect(1:2)
-    withenv(_SPACEAGORA_PRECOMPILE_ROUTE_ENV..., "SPACEAGORA_CAMPAIGN_PLANNER" => "predictive") do
-        run_monte_carlo(
-            sample, seeds;
-            threads=:auto,
-            route_state=ParallelProfiles.OuterRouteState(),
-            route_tuning=ParallelProfiles.OuterRouteTuning(process_max_workers=1),
-        )
-    end
-    return nothing
-end
-
-function _warm_mixed_dispatch_campaign()::Nothing
-    sample = seed -> seed * 2
-    seeds = collect(1:2)
-    withenv(_SPACEAGORA_PRECOMPILE_ROUTE_ENV...) do
+    withenv(_SPACEAGORA_PRECOMPILE_ROUTE_ENV..., extra_env...) do
         run_monte_carlo(
             sample, seeds;
             threads=:auto,
@@ -210,8 +197,8 @@ end
 @setup_workload begin
     @compile_workload begin
         _run_spaceagora_precompile_workload()
-        _warm_predictive_campaign()
-        _warm_mixed_dispatch_campaign()
+        _warm_campaign("SPACEAGORA_CAMPAIGN_PLANNER" => "predictive")
+        _warm_campaign()
         # The Monte Carlo dispatchers compile on their first campaign in a
         # process: the job channel, the feeders and local consumers of the mixed
         # dispatcher, the sample wrapper, the steady-cost estimator. Measured on

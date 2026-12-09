@@ -254,7 +254,7 @@ function _beam_forces(link::LaserBeamLink, terminal_a, terminal_b, a, b)
     _, _, separation = _beam_geometry(link, terminal_a, terminal_b, a, b)
     distance = norm(separation)
     distance == 0 && return (zero(separation), zero(separation))
-    scale = link.magnification * link.power_w / SPEED_OF_LIGHT_MPS
+    scale = link.magnification * link.power_w / _SPEED_OF_LIGHT_MPS
     if link.beam !== nothing
         scale *= Float64(beam_force_factor(link.beam, link, terminal_a, terminal_b, distance))
         link.pointing === nothing || link.pointing.error_rad == 0 ||

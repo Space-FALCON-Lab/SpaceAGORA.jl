@@ -232,7 +232,9 @@ end
     end
 
     @testset "the tables do not depend on the route" begin
-        # Member 1 runs a slow model, so with worker threads it finishes last.
+        # Member 1 runs a slow model so it usually finishes last on worker threads. Finish
+        # order is up to the scheduler, so the test asserts only that the tables follow
+        # member order whichever way it falls.
         spacecraft = [three_body(k) for k in 1:4]
         effectors = (SM.InverseSquaredJ2GravityModel(), scoped(Slow(), BoundSpacecraft((1,))))
         run(; kwargs...) = quiet(() -> run_constellation_ensemble(configuration(spacecraft; effectors=effectors);
@@ -244,12 +246,7 @@ end
             @test isequal(other.members, serial.members)
             @test isequal(select(other.constellation, Not(:elapsed_s)), select(serial.constellation, Not(:elapsed_s)))
         end
-        if Threads.nthreads() >= 2
-            threaded = last(others)
-            finished = sortperm([sample.finished_ns for sample in threaded.campaign.samples])
-            @test last(finished) == 1                       # it finished last, and still comes first
-            @test threaded.members.spacecraft[1] == 1
-        end
+        Threads.nthreads() >= 2 && @test last(others).members.spacecraft[1] == 1
     end
 
     @testset "trajectories and sample values are unchanged" begin

@@ -132,12 +132,18 @@ end
     )
 end
 
-@inline function _persistent_hint_path()::String
-    override = strip(get(ENV, "SPACEAGORA_PARALLEL_POLICY_STATE_PATH", ""))
-    if isempty(override)
-        return normpath(_persistent_hint_default_path())
-    end
+# The absolute, normalized path an `*_PATH` override variable names (relative
+# to the working directory), or `nothing` when it is unset or empty. Shared by
+# the modules that load after this one.
+@inline function _env_path_override(name::AbstractString)::Union{Nothing, String}
+    override = strip(get(ENV, name, ""))
+    isempty(override) && return nothing
     return normpath(isabspath(override) ? override : joinpath(pwd(), override))
+end
+
+@inline function _persistent_hint_path()::String
+    override = _env_path_override("SPACEAGORA_PARALLEL_POLICY_STATE_PATH")
+    return override === nothing ? normpath(_persistent_hint_default_path()) : override
 end
 
 @inline outer_parallel_active()::Bool = parse_bool_env("SPACEAGORA_OUTER_PARALLEL_ACTIVE", false)

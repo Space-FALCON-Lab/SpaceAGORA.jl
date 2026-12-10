@@ -43,10 +43,8 @@ concerned, and replaying them would be worse than starting cold.
 `SPACEAGORA_OUTER_ROUTE_STATE_PATH` overrides.
 """
 function campaign_route_state_path()::String
-    override = strip(get(ENV, "SPACEAGORA_OUTER_ROUTE_STATE_PATH", ""))
-    if !isempty(override)
-        return normpath(isabspath(override) ? override : joinpath(pwd(), override))
-    end
+    override = ParallelPolicy._env_path_override("SPACEAGORA_OUTER_ROUTE_STATE_PATH")
+    override === nothing || return override
     profile = ParallelPolicy._safe_token(get(ENV, "SPACEAGORA_PARALLEL_PROFILE", "default"))
     machine = ParallelPolicy._safe_token(get(ENV, "SPACEAGORA_PERF_MACHINE_LABEL", "default"))
     return normpath(joinpath(
@@ -561,7 +559,7 @@ const _GC_DEBT = Base.Threads.Atomic{Bool}(false)
 # route plan, pool readiness, the dispatch itself, feedback. Read once per
 # campaign.
 @inline function _dispatch_trace_enabled()::Bool
-    return lowercase(strip(get(ENV, "SPACEAGORA_CAMPAIGN_DISPATCH_TRACE", "0"))) in ("1", "true", "yes", "on")
+    return ParallelProfiles._env_truthy("SPACEAGORA_CAMPAIGN_DISPATCH_TRACE", false)
 end
 
 # SPACEAGORA_POOL_DISPATCH_PROBE=1 runs the fixed-cost attribution once per

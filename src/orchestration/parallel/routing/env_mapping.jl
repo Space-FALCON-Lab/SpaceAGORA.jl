@@ -1,3 +1,12 @@
+# Lenient flag read: anything but 1/true/yes/on (case-insensitive) is false, and
+# a malformed value never throws. The strict twin is
+# `ParallelPolicy.parse_bool_env`, which sits in a module that loads after this
+# one.
+@inline function _env_truthy(name::AbstractString, default::Bool)::Bool
+    raw = lowercase(strip(get(ENV, name, default ? "1" : "0")))
+    return raw in ("1", "true", "yes", "on")
+end
+
 @inline function _coerce_env_bool(v::Bool)::String
     return v ? "1" : "0"
 end
@@ -243,6 +252,5 @@ machine calibration of its own.
 """
 function parallel_flag_nested()::Bool
     Distributed.myid() == 1 || return true
-    raw = lowercase(strip(get(ENV, "SPACEAGORA_OUTER_PARALLEL_ACTIVE", "")))
-    return raw in ("1", "true", "yes", "on")
+    return _env_truthy("SPACEAGORA_OUTER_PARALLEL_ACTIVE", false)
 end

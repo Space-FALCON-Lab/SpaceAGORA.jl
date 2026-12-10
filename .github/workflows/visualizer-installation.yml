@@ -27,6 +27,9 @@ on:
     - cron: "0 8 * * *"
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 concurrency:
   group: visualizer-installation-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
@@ -57,7 +60,6 @@ jobs:
       - name: Check immutable visualizer installation inputs
         run: julia --startup-file=no test/optional/visualizer/installation_plan_tests.jl
       - name: Prepare independent core and pinned renderer projects
-        id: prepare
         run: |
           set -euo pipefail
           julia --startup-file=no --project=. test/optional/visualizer/setup.jl "$RUNNER_TEMP/visualizer-installations"

@@ -152,7 +152,6 @@ class PlanTests(unittest.TestCase):
         wf = (ROOT / ".github/workflows/visualizer-installation.yml").read_text()
         job = re.search(r"^  optional-visualizer-installation:\n(.*?)(?=^  \S|\Z)", wf, re.S | re.M).group(1)
         preparation = re.search(r"^      - name: Prepare independent core and pinned renderer projects\n"
-                                r"        id: prepare\n"
                                 r"        run: \|\n((?:          [^\n]*\n)+)", job, re.M)
         self.assertIsNotNone(preparation)
         script = textwrap.dedent(preparation.group(1))
@@ -248,6 +247,7 @@ class PlanTests(unittest.TestCase):
         # It reuses the shared depot rather than caching a second one: measured
         # against a warm cache of its own, the run time was the same.
         self.assertNotIn("actions/cache", job)
+        self.assertIn("permissions:\n  contents: read\n", wf)
         # Triggers: the paths that can affect it, nightly, and by hand.
         on = wf.split("\njobs:", 1)[0]
         for path in ("ext/SpaceAGORAVisualizerExt.jl", "packages/VisualizerSource.toml", "Manifest.toml", "Project.toml",

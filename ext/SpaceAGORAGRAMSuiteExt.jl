@@ -209,6 +209,29 @@ const _GRAM_ET0_CACHE = Dict{String, Float64}()
 const _GRAM_NAIF_ID_CACHE = Dict{String, Int}()
 const _GRAM_EPHEM_GENERATION = Ref{UInt}(0)
 
+# Lock-free front of the epoch cache. Every density call on every thread asks for
+# the ephemeris, and all but the first of a constellation's queries at one epoch
+# hit. Answering a hit under the SPICE lock made that lock the bottleneck of
+# threaded GRAM: the native call alone scales to ~25x on 32 threads, the hook
+# alone saturates at ~77000 calls/s and falls to ~50000 beyond 8 threads
+# (data/raw/gram_multisat_20261209/timing_trx50 and profile). The entry is
+# immutable and replaced whole, so a reader sees either the previous epoch or the
+# new one, never a mixture; it records the kernel generation it was computed
+# under so a kernel change invalidates it without taking the lock.
+struct _GramEpochEntry
+    generation::UInt
+    start::NTuple{6, Float64}
+    el_time::Float64
+    values::NTuple{6, Float64}
+end
+mutable struct _GramEpochSlot
+    @atomic entry::Union{Nothing, _GramEpochEntry}
+end
+# Read-only after load, so concurrent lookups need no lock.
+const _GRAM_EPOCH_SLOTS = Dict{String, _GramEpochSlot}(
+    name => _GramEpochSlot(nothing) for name in keys(_GRAM_SECONDS_PER_SOL)
+)
+
 # Called only while holding the shared SPICE lock. Kernel changes can affect
 # every body, including a previously cached Earth epoch when Mars is loaded.
 # A generation comparison keeps cache hits free of additional SPICE calls.
@@ -244,6 +267,9 @@ function clear_gram_ephemeris_cache!()
         empty!(_GRAM_EPHEM_CACHE)
         empty!(_GRAM_ET0_CACHE)
         empty!(_GRAM_NAIF_ID_CACHE)
+        for slot in values(_GRAM_EPOCH_SLOTS)
+            @atomic slot.entry = nothing
+        end
         _GRAM_EPHEM_GENERATION[] = SpaceAGORA.SimulationModel.Planets._SPICE_KERNEL_POOL_GENERATION[]
     end
     return nothing
@@ -310,6 +336,31 @@ function _gram_body_ephemeris(naif_name::String, et::Float64)::NTuple{6, Float64
     end
 end
 
+# The epoch-level ephemeris of `naif_name` at `el_time` after `initial_time`.
+# The common case, the same epoch as the previous query under unchanged kernels,
+# is answered without a lock.
+function _gram_epoch_ephemeris(naif_name::String, initial_time, el_time::Float64)::NTuple{6, Float64}
+    if _gram_ephemeris_cache_enabled()
+        # Keyed by value, not by the InitialTime object: callers hand over either
+        # GRAMSuite's or SpaceAGORA's type, and a held mutable one could change.
+        start = (Float64(initial_time.year), Float64(initial_time.month), Float64(initial_time.day),
+                 Float64(initial_time.hour), Float64(initial_time.minute), Float64(initial_time.second))
+        slot = _GRAM_EPOCH_SLOTS[naif_name]
+        # Read before computing: a kernel change during the computation then
+        # leaves an entry that no later reader accepts.
+        generation = SpaceAGORA.SimulationModel.Planets._SPICE_KERNEL_POOL_GENERATION[]
+        entry = @atomic :acquire slot.entry
+        if entry !== nothing && entry.generation == generation && entry.el_time === el_time &&
+           entry.start === start
+            return entry.values
+        end
+        values = _gram_body_ephemeris(naif_name, _gram_et0(_gram_utc_string(initial_time)) + el_time)
+        @atomic :release slot.entry = _GramEpochEntry(generation, start, el_time, values)
+        return values
+    end
+    return _gram_body_ephemeris(naif_name, _gram_et0(_gram_utc_string(initial_time)) + el_time)
+end
+
 function _gram_spice_ephemeris_state(
     planet_name::String,
     initial_time,
@@ -320,11 +371,9 @@ function _gram_spice_ephemeris_state(
     naif_name = uppercase(planet_name)
     haskey(_GRAM_SECONDS_PER_SOL, naif_name) || return nothing
 
-    et = _gram_et0(_gram_utc_string(initial_time)) + el_time
-
     longitude_sun_deg, subsolar_lat_deg, subsolar_lon_deg,
         orbital_radius_au, one_way_light_time_min, seconds_per_sol =
-            _gram_body_ephemeris(naif_name, et)
+            _gram_epoch_ephemeris(naif_name, initial_time, el_time)
 
     # Local solar time & solar zenith angle from the subsolar point vs. the
     # query lat/lon (standard spherical-geometry relations; matches GRAM's

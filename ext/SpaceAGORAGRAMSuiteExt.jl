@@ -146,7 +146,6 @@ end
 # ---------------------------------------------------------------------------
 
 const _GRAM_AU_KM = 149_597_870.7
-const _GRAM_EARTH_NAIF_ID = 399
 
 # From NSSDCA Planetary Fact Sheet -- literal constants copied from
 # Ephemeris::updateSecondsPerSol() in the vendored C++ (they are treated as
@@ -180,8 +179,8 @@ end
 # subsolar point.
 #
 # Every satellite in a constellation is evaluated at the same `el_time` within
-# one right-hand-side call, so without a cache the five SPICE calls below
-# (utc2et, spkpos, lspcn, ltime, subslr) run once per satellite per stage and
+# one right-hand-side call, so without a cache the four SPICE calls below
+# (utc2et, spkpos, lspcn, subslr) run once per satellite per stage and
 # serialize on the SPICE lock. Caching the epoch-level result collapses that to
 # once per epoch -- the same "compute shared environment once, amortize across
 # the constellation" mechanism already used for the N-body/SRP prepass.
@@ -197,7 +196,7 @@ end
 # Locking: the cache is guarded by GRAM_LOCK, which is `const GRAM_LOCK =
 # SPICE_LOCK` (runtime_services.jl:15) -- the same object that serializes every
 # other CSPICE call in the process. That matters because the miss path calls
-# SPICE.jl (utc2et/spkpos/lspcn/ltime/subslr), and CSPICE is not thread-safe:
+# SPICE.jl (utc2et/spkpos/lspcn/subslr), and CSPICE is not thread-safe:
 # guarding with a private lock would serialize misses against each other but
 # not against SpaceAGORA's own SRP/N-body SPICE calls on another thread. Using
 # the one shared lock also removes any lock-ordering hazard, since it is
@@ -206,7 +205,6 @@ end
 
 const _GRAM_EPHEM_CACHE = Dict{String, Tuple{Float64, NTuple{6, Float64}}}()
 const _GRAM_ET0_CACHE = Dict{String, Float64}()
-const _GRAM_NAIF_ID_CACHE = Dict{String, Int}()
 const _GRAM_EPHEM_GENERATION = Ref{UInt}(0)
 
 # Lock-free front of the epoch cache. Every density call on every thread asks for
@@ -240,7 +238,6 @@ const _GRAM_EPOCH_SLOTS = Dict{String, _GramEpochSlot}(
     if _GRAM_EPHEM_GENERATION[] != generation
         empty!(_GRAM_EPHEM_CACHE)
         empty!(_GRAM_ET0_CACHE)
-        empty!(_GRAM_NAIF_ID_CACHE)
         _GRAM_EPHEM_GENERATION[] = generation
     end
     return nothing
@@ -258,7 +255,7 @@ end
 """
     clear_gram_ephemeris_cache!()
 
-Drop the cached epoch-level ephemeris, start-epoch and NAIF-id lookups. Managed
+Drop the cached epoch-level ephemeris and start-epoch lookups. Managed
 planet kernel changes invalidate them automatically. Call this after changing
 kernels directly through SPICE rather than the planet constructors.
 """
@@ -266,7 +263,6 @@ function clear_gram_ephemeris_cache!()
     lock(_tl(:gram_setup)) do
         empty!(_GRAM_EPHEM_CACHE)
         empty!(_GRAM_ET0_CACHE)
-        empty!(_GRAM_NAIF_ID_CACHE)
         for slot in values(_GRAM_EPOCH_SLOTS)
             @atomic slot.entry = nothing
         end
@@ -275,8 +271,8 @@ function clear_gram_ephemeris_cache!()
     return nothing
 end
 
-# Start epoch and NAIF id are fixed for the whole run; utc2et parses a string
-# and bodn2c does a name lookup, so neither belongs in a per-call path.
+# The start epoch is fixed for the whole run; utc2et parses a string, so it does not
+# belong in a per-call path.
 @inline function _gram_et0(utc::String)::Float64
     lock(_tl(:spice_body)) do
         _ensure_gram_ephemeris_cache_current!()
@@ -286,17 +282,15 @@ end
     end
 end
 
-@inline function _gram_naif_id(naif_name::String)::Int
-    lock(_tl(:spice_body)) do
-        _ensure_gram_ephemeris_cache_current!()
-        get!(_GRAM_NAIF_ID_CACHE, naif_name) do
-            Int(SPICE.bodn2c(naif_name))
-        end
-    end
-end
-
 # The epoch-only half: longitudeSun, subsolarLat, subsolarLon, orbitalRadius,
 # oneWayLightTime, secondsPerSol.
+#
+# oneWayLightTime is 0, GRAM's own default, and no ltime call is made. With a user-supplied
+# state GRAM skips every ephemeris update (Ephemeris::update, common/source/Ephemeris.cpp:111-119)
+# and never reads the field; only the profile printers do (common/source/ProfilePrinter.cpp).
+# The one other consumer, GramTime::getSpiceTime (common/source/GramTime.cpp:298-306), uses the
+# GramTime copy, which only Ephemeris::updateOneWayLightTime sets, and only matters in the
+# Earth-receive-time frame.
 function _gram_body_ephemeris_uncached(naif_name::String, et::Float64)::NTuple{6, Float64}
     frame = "IAU_" * naif_name
 
@@ -305,9 +299,6 @@ function _gram_body_ephemeris_uncached(naif_name::String, et::Float64)::NTuple{6
 
     longitude_sun_deg = mod(rad2deg(SPICE.lspcn(naif_name, et, "NONE")), 360.0)
 
-    _, howlng = SPICE.ltime(et, _gram_naif_id(naif_name), "->", _GRAM_EARTH_NAIF_ID)
-    one_way_light_time_min = howlng / 60.0
-
     spoint, _, _ = SPICE.subslr("NEAR POINT/ELLIPSOID", naif_name, et, frame, "NONE", naif_name)
     _, subsolar_lon, subsolar_lat = SPICE.reclat(spoint)
     subsolar_lon_deg = mod(rad2deg(subsolar_lon), 360.0)
@@ -315,7 +306,7 @@ function _gram_body_ephemeris_uncached(naif_name::String, et::Float64)::NTuple{6
 
     return (
         longitude_sun_deg, subsolar_lat_deg, subsolar_lon_deg,
-        orbital_radius_au, one_way_light_time_min, _GRAM_SECONDS_PER_SOL[naif_name]
+        orbital_radius_au, 0.0, _GRAM_SECONDS_PER_SOL[naif_name]
     )
 end
 

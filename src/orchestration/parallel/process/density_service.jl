@@ -172,18 +172,34 @@ function ensure_density_workers!(n::Int;
         deepcopy(Dict{Symbol, Any}(constructor_kwargs))
     _ensure_density_atexit!()
     workers_all = ensure_process_workers!(_DENSITY_PROCESS_POOL, n)
-    ready = Int[]
-    for w in workers_all
-        ok = try
-            remotecall_fetch(install_worker_density_model!, w, recipe)
-        catch err
-            @warn "Density service worker could not build its GRAM instance; excluding it from the pool." worker=w exception=(err, catch_backtrace())
-            false
+    return lock(_DENSITY_READY_LOCK) do
+        cached = _DENSITY_READY[]
+        # The coordinator calls this before every batch. Each install is a
+        # blocking round trip per worker, made one worker after another, so
+        # repeating them cost more than the batch itself. Workers re-check the
+        # recipe under their own lock on every batch (density_batch_remote), so
+        # skipping a repeat install cannot serve a batch from the wrong model.
+        if cached !== nothing && cached.workers_all == workers_all && isequal(cached.recipe, recipe)
+            return copy(cached.ready)
         end
-        ok && push!(ready, w)
+        ready = Int[]
+        for w in workers_all
+            ok = try
+                remotecall_fetch(install_worker_density_model!, w, recipe)
+            catch err
+                @warn "Density service worker could not build its GRAM instance; excluding it from the pool." worker=w exception=(err, catch_backtrace())
+                false
+            end
+            ok && push!(ready, w)
+        end
+        _DENSITY_READY[] = (; recipe, workers_all=copy(workers_all), ready=copy(ready))
+        return ready
     end
-    return ready
 end
+
+# The last recipe installed and which workers could build it.
+const _DENSITY_READY = Ref{Any}(nothing)
+const _DENSITY_READY_LOCK = ReentrantLock()
 
 # ---------------------------------------------------------------------------
 # Coordinator-side memo of recipes the service could not serve.
@@ -285,8 +301,10 @@ function shutdown_density_workers!()::Nothing
         # Teardown runs at process exit, where Distributed may already be tearing
         # down its own transport; a failure here must not mask the real exit.
     end
-    # A new pool is a new worker setup: forget what the old one could not serve.
+    # A new pool is a new worker setup: forget what the old one could and could
+    # not serve.
     clear_density_service_failures!()
+    lock(() -> (_DENSITY_READY[] = nothing), _DENSITY_READY_LOCK)
     return nothing
 end
 

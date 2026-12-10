@@ -115,7 +115,7 @@ end
         @test !isdefined(PC, name)
     end
     for name in (:calib_batch_kernel!, :calib_table, :calib_alloc_kernel!, :_calibrate_usl,
-                 :_speedup_ladder, :timing_noise_floor)
+                 :_speedup_ladder)
         @test isdefined(PC, name)
     end
 end

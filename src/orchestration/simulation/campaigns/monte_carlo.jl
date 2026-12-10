@@ -990,14 +990,11 @@ function _run_monte_carlo_keyword(f, seeds, threads, fail_fast, route_features, 
         threads === :auto || throw(ArgumentError(
             "run_monte_carlo threads must be a positive integer or :auto; got :$(threads)."
         ))
-        return _run_monte_carlo_adaptive(
-            f,
-            seeds;
-            fail_fast=fail_fast,
-            route_features=route_features,
-            route_state=route_state,
-            route_tuning=route_tuning
-        )
+        features = route_features === nothing ? campaign_route_features(samples=0) : route_features
+        state = route_state === nothing ? campaign_outer_route_state() : route_state
+        tuning = route_tuning === nothing ? _campaign_route_tuning() : route_tuning
+        return _run_campaign_adaptive(f, seeds; fail_fast=fail_fast, features=features,
+                                      state=state, tuning=tuning)
     end
     if !(route_features === nothing && route_state === nothing && route_tuning === nothing)
         throw(ArgumentError(

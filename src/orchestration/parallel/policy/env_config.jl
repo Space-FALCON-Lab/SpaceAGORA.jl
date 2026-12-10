@@ -143,11 +143,7 @@ end
 @inline outer_parallel_active()::Bool = parse_bool_env("SPACEAGORA_OUTER_PARALLEL_ACTIVE", false)
 
 @inline function _default_thread_pool_size()::Int
-    try
-        return Threads.nthreads()
-    catch
-        return Threads.nthreads()
-    end
+    return Threads.nthreads()
 end
 
 @inline function effective_inner_thread_budget()::Int

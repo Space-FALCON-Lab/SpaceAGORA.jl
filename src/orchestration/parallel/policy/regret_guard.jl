@@ -100,12 +100,3 @@ function regret_guard_observe!(signature::String, chosen_ns::Real, baseline_ns::
     end
     return fire
 end
-
-function regret_guard_snapshot()
-    ctx = _active_policy_context()
-    lock(ctx.lock) do
-        t = ctx.telemetry
-        (fired=t.regret_guard_fired, reason=String(t.regret_guard_reason),
-         margin=t.regret_guard_margin, count=t.regret_guard_count)
-    end
-end

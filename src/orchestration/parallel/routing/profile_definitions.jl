@@ -23,9 +23,6 @@ configure outer-routing and inner callback/RHS policy.
     R7
 end
 
-# Backward-compatible alias for historical profile naming.
-const R4_full_auto = R5
-
 """
     ParallelProfileConfig
 

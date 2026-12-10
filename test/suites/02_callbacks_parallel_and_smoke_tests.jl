@@ -937,12 +937,12 @@ end
         "SPACEAGORA_PARALLEL_POLICY_ADAPTIVE" => "1",
         "SPACEAGORA_INNER_THREAD_BUDGET" => "1"
     ) do
-        @test policy.use_threads_policy(
+        @test policy.thread_policy_decision(
             8;
             mode=:auto,
             threshold=1,
             source=:density_callback
-        ) == false
+        ).use_threads == false
 
         for (items, ns) in ((1, 10), (1, 11), (0, 12))
             policy.record_policy_observation!(
@@ -1061,7 +1061,7 @@ end
         "SPACEAGORA_PARALLEL_POLICY_ADAPTIVE" => "0",
         "SPACEAGORA_INNER_THREAD_BUDGET" => "1"
     ) do
-        @test policy.use_threads_policy(4; mode=:on, threshold=1, source=:other_source) == false
+        @test policy.thread_policy_decision(4; mode=:on, threshold=1, source=:other_source).use_threads == false
         policy.record_policy_observation!(
             :other_source;
             mode=:on,

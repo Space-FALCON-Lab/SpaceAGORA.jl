@@ -145,6 +145,50 @@ end
     end
 end
 
+# Nominal winds, but the mean density depends on the previous query, as Venus-GRAM's does.
+mutable struct PoolMeanCore
+    calls::Int
+end
+EM._gram_core_wind_is_history_dependent(::PoolMeanCore) = false
+EM._gram_core_mean_is_history_dependent(::PoolMeanCore) = true
+function EM._gram_core_density_state(core::PoolMeanCore, h::Float64, lat::Float64,
+        lon::Float64, t::Float64, wind::Bool, lk, temperature::Float64)
+    lock(lk) do
+        core.calls += 1
+        return 1.0e-8, 200.0, SVector{3,Float64}(7.0, 0.0, 0.0)
+    end
+end
+
+@testset "the pool never serves a history-dependent mean" begin
+    n = 8
+    hs, lats, lons = fill(150_000.0, n), zeros(n), zeros(n)
+    alloc() = (fill(-1.0, n), fill(-2.0, n), fill(SVector{3,Float64}(-3, -4, -5), n))
+    withenv("SPACEAGORA_GRAM_ISOLATED_POOL_THRESHOLD" => "1",
+            "SPACEAGORA_GRAM_ISOLATED_POOL_MAX_WORKERS" => "2") do
+        # Automatic routing keeps the locked route whether or not winds are requested.
+        withenv("SPACEAGORA_GRAM_ISOLATED_POOL" => "auto") do
+            for wind in (true, false)
+                model = EM.GRAMAtmosphereModel(PoolMeanCore(0))
+                p = wind_guard_params()
+                rhos, temps, winds = alloc()
+                @test !CB._gram_isolated_pool_batch_eval!(rhos, temps, winds, model,
+                    hs, lats, lons, 0.0, wind, p; allotment_hint=2)
+                @test rhos == fill(-1.0, n)
+                @test isempty(p.shared_buffers.gram_isolated_pool_models)
+            end
+        end
+        # An explicit request is refused instead of silently giving pool-width-dependent physics.
+        withenv("SPACEAGORA_GRAM_ISOLATED_POOL" => "on") do
+            model = EM.GRAMAtmosphereModel(PoolMeanCore(0))
+            p = wind_guard_params()
+            rhos, temps, winds = alloc()
+            @test_throws ArgumentError CB._gram_isolated_pool_batch_eval!(rhos, temps, winds, model,
+                hs, lats, lons, 0.0, false, p; allotment_hint=2)
+            @test isempty(p.shared_buffers.gram_isolated_pool_models)
+        end
+    end
+end
+
 @testset "isolated pool width is gated by the density callback's minimum budget" begin
     # A regression guard on an interlock that is easy to trip over and silent
     # when tripped. `_gram_isolated_pool_batch_eval!` takes its width from

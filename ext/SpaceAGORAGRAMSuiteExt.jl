@@ -657,6 +657,11 @@ end
 @inline EM._gram_core_wind_is_history_dependent(::GRAMSuite.GRAMAtmosphereModel)::Bool =
     GRAMSuite._gram_wind_mode() !== :nominal
 
+# Venus-GRAM's mean density depends on the previous query position; see
+# EM.density_model_mean_history_dependent.
+@inline EM._gram_core_mean_is_history_dependent(core::GRAMSuite.GRAMAtmosphereModel)::Bool =
+    lowercase(core.planet_name) == "venus"
+
 function EM._gram_core_density_state(
     core::GRAMSuite.GRAMAtmosphereModel,
     h::Float64,

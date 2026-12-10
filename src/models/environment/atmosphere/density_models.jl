@@ -548,7 +548,9 @@ Whether the values `model` returns depend on the order and number of earlier
 queries on the same instance, not only on the query itself. True for a native
 GRAM model whose requested winds are perturbed: GRAM advances a correlated
 random walk on every native update, so each query changes what the next one
-returns. Density and temperature come from the mean state and do not.
+returns, and for a model whose mean depends on the previous query position
+([`density_model_mean_history_dependent`](@ref)). For perturbed winds alone,
+density and temperature come from the mean state and do not depend on history.
 
 Callers that may issue queries in a scheduling-dependent order (threaded RHS
 evaluation or threaded callbacks) use this to fall back to a single, ordered
@@ -556,7 +558,8 @@ query stream. The default is `false`.
 """
 density_model_history_dependent(::Any)::Bool = false
 density_model_history_dependent(model::GRAMAtmosphereModel)::Bool =
-    _gram_core_wind_is_history_dependent(model.core)
+    _gram_core_wind_is_history_dependent(model.core) ||
+    _gram_core_mean_is_history_dependent(model.core)
 # A surrogate answers in-grid queries from its fixed table, with no native call.
 # It reaches its native base model routinely only below a configured
 # `point_fallback_below_m`, and it is history-dependent only then (and only if
@@ -568,6 +571,32 @@ density_model_history_dependent(model::GRAMAtmosphereModel)::Bool =
 density_model_history_dependent(model::GRAMAtmosphereModelSurrogate)::Bool =
     model.point_fallback_below_m !== nothing &&
     density_model_history_dependent(model.base_model)
+
+# Unknown raw cores are taken to have a pure mean; the GRAMSuite extension names
+# the planets whose mean is not.
+@inline _gram_core_mean_is_history_dependent(_core)::Bool = false
+
+"""
+    density_model_mean_history_dependent(model) -> Bool
+
+Whether the mean density and winds `model` returns depend on where it was
+queried before, even with nominal winds. True for native Venus-GRAM: its mean
+density at a point can differ by tens of percent depending on the previous
+query's horizontal position (measured 2026-12-09, up to 88% at 9 of 400 random
+states; `data/raw/gram_multisat_20261209/scripts/probe_hist.jl`). Unlike the
+wind walk this is not a seeded stream, so reseeding does not remove it.
+
+Such a model has no right-hand side that is a function of state unless the
+density is sampled once per step, and its instances cannot be pooled, because
+each instance keeps its own history. The default for the freeze policy and the
+routing of the isolated pool follow from this.
+"""
+density_model_mean_history_dependent(::Any)::Bool = false
+density_model_mean_history_dependent(model::GRAMAtmosphereModel)::Bool =
+    _gram_core_mean_is_history_dependent(model.core)
+density_model_mean_history_dependent(model::GRAMAtmosphereModelSurrogate)::Bool =
+    model.point_fallback_below_m !== nothing &&
+    density_model_mean_history_dependent(model.base_model)
 
 """
     reset_density_model_history!(model) -> Bool

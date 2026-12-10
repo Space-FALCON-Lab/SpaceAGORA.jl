@@ -189,6 +189,38 @@ end
     end
 end
 
+# The process pool keeps one native history per worker, so it takes the isolated
+# pool's rules, with its own switch named in the refusal.
+@testset "the process pool declines a history-dependent mean" begin
+    model = EM.GRAMAtmosphereModel(PoolMeanCore(0))
+    for wind in (true, false)
+        @test CB._gram_process_pool_declines(:auto, wind, model)
+        @test CB._gram_process_pool_declines(:off, wind, model)
+    end
+    err = try
+        CB._gram_process_pool_declines(:on, false, model)
+        nothing
+    catch e
+        e
+    end
+    @test err isa ArgumentError
+    @test occursin("SPACEAGORA_GRAM_PROCESS_POOL=on", err.msg)
+    @test !occursin("SPACEAGORA_GRAM_ISOLATED_POOL", err.msg)
+    # The isolated pool's refusal is unchanged.
+    err = try
+        CB._gram_pool_declines_history_dependent_mean(:on, model)
+        nothing
+    catch e
+        e
+    end
+    @test err isa ArgumentError
+    @test occursin("SPACEAGORA_GRAM_ISOLATED_POOL=on", err.msg)
+    @test !occursin("SPACEAGORA_GRAM_PROCESS_POOL", err.msg)
+    # A model whose mean does not depend on history stays eligible.
+    plain = EM.GRAMAtmosphereModel(PoolWindCore(false, 0))
+    @test !CB._gram_process_pool_declines(:on, false, plain)
+end
+
 @testset "isolated pool width is gated by the density callback's minimum budget" begin
     # A regression guard on an interlock that is easy to trip over and silent
     # when tripped. `_gram_isolated_pool_batch_eval!` takes its width from

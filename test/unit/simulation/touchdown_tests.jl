@@ -142,5 +142,9 @@ end
     end
     invalid_args, _ = configuration(second_altitude=500.0)
     @test_throws ArgumentError SpaceAGORA.run_simulation(invalid_args)
+    # The surface plus clearance is at 1005 m altitude (see the first testset): a start 1 m below it
+    # still throws, so the on-surface tolerance does not hide a real below-ground start.
+    below_args, _ = configuration(second_altitude=1_004.0)
+    @test_throws ArgumentError SpaceAGORA.run_simulation(below_args)
 end
 end # module TerrainTouchdownTests

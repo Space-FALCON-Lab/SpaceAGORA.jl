@@ -1,3 +1,11 @@
+# gravity_harmonics_source_metadata_v1
+# source_model: Titan gravity field, NASA GSFC PGDA product 91 (sha.titan_unnormalized), degree/order 5x5
+# reference_radius_m: 2575000.0
+# gm_m3s2: 8.97812691923897e12
+# normalization: fully_normalized
+# tide_system: zero-tide (the degree-2 Love number contribution is included, per the product page)
+# citation: Goossens, S., et al. (2024), "A low-density ocean inside Titan inferred from Cassini data," Nature Astronomy, doi:10.1038/s41550-024-02253-4; dataset doi:10.60903/GSFCPGDA-TITANK2.
+# origin: https://pgda.gsfc.nasa.gov/data/TitanK2/sha.titan_unnormalized (first line: GM = 8978126919238.97 m^3/s^2, radius = 2575000 m, degree 5, order 5); the coefficients here were converted from unnormalized to fully normalized.
 degree,order,C,S
 0,0,0.0,0.0
 1,0,0.0,0.0

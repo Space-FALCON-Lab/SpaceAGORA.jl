@@ -546,6 +546,8 @@ function write_gravity_harmonics_csv(
     max_order::Int
 )
     open(path, "w") do io
+        println(io, "# gm_m3s2: $(EARTH.μ)")
+        println(io, "# reference_radius_m: $(EARTH.Rp_e)")
         println(io, "degree,order,C,S")
         for l in 0:max_degree
             for m in 0:min(max_order, l)

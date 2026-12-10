@@ -43,6 +43,8 @@ const PE_TBR = SM_TBR.DynamicEffectors.PerturbationEffectors
 # magnitude, only on the effector's type.
 function tbr_write_degree2_coefficients(path::String)
     open(path, "w") do io
+        println(io, "# gm_m3s2: $(SM_TBR.Earth().μ)")
+        println(io, "# reference_radius_m: $(SM_TBR.Earth().Rp_e)")
         println(io, "degree,order,C,S")
         println(io, "0,0,1.0,0.0")
         println(io, "1,0,0.0,0.0")

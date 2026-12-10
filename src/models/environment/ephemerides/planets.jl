@@ -13,6 +13,10 @@ module Planets
     const _SPICE_BODY_LOCK =
         parentmodule(parentmodule(@__MODULE__)).RuntimeServices.tracked_lock(:spice_body)
     const MARS_MU_M3S2 = 0.4282837285418775e5 * 1e9
+    # Earth GM, JPL DE430: BODY399_GM = 398600.435436096 km^3/s^2 in NAIF gm_de431.tpc
+    # (DE430 and DE431 share GM values; the DE430 header header.430_572 gives the
+    # same number via GMB and EMRAT). Single home: the third-body table reads it too.
+    const EARTH_MU_M3S2 = 3.98600435436096e14
 
     # Planet constructors (Earth(), Mars(), ...) are called once per case setup, but
     # some callers (e.g. Monte Carlo sample loops that build a fresh mission config
@@ -96,8 +100,7 @@ module Planets
         p::Float64 = 101325.0 # Surface pressure in Pascals
         k::Float64 = 1.83e-4 # Chapman heating coefficient, kg^0.5/m
         ω::SVector{3, Float64} = SVector{3, Float64}(0.0, 0.0, 7.2921158553e-5) # Angular velocity vector in rad/s (IAU-82 GMST mean rate, matching the SimpleEphemeridesModel Earth frame propagation)
-        # μ::Float64 = 3.986004415e14 # Standard gravitational parameter in m^3/s^2, GMAT default value
-        μ::Float64 = 3.98600436233e14 # Standard gravitational parameter in m^3/s^2, DE421 value ends with 233 after 436
+        μ::Float64 = EARTH_MU_M3S2 # Standard gravitational parameter in m^3/s^2 (JPL DE430)
         J2::Float64 = 1.08263e-3 # J2 coefficient
         g_ref::Float64 = 9.80665 # Standard gravity in m/s^2
         ρ_ref::Float64 = 1.225 # Sea level atmospheric density in kg/m^3
@@ -303,6 +306,10 @@ module Planets
         )
         if planet_name == "Mars"
             kwargs[:μ] = MARS_MU_M3S2
+        elseif planet_name == "Earth"
+            # Pinned to DE430 whichever GM kernel is found (the bundled
+            # de_403_masses.tpc carries the DE403 value, gm_de440.tpc the DE440 one).
+            kwargs[:μ] = EARTH_MU_M3S2
         else
             try
                 kwargs[:μ] = _spice_body_gm_m3s2(planet_name)

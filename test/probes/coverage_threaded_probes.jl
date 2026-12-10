@@ -63,6 +63,7 @@ NativeProbeReporting.run_native_probes(; available=HAS_GRAMSUITE) do
     include(joinpath(@__DIR__, "gram_pool_worker_copy_probes.jl"))
     include(joinpath(@__DIR__, "gram_mars_concurrency_guard_probes.jl"))
     include(joinpath(@__DIR__, "gram_retrograde_solar_time_probes.jl"))
+    include(joinpath(@__DIR__, "gram_venus_mean_history_probes.jl"))
 end
 
 struct ProbeDensityModel <: SimulationModel.AbstractDensityModel

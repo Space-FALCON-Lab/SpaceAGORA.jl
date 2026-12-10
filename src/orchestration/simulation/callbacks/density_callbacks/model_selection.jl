@@ -279,6 +279,31 @@ call history, so pooled winds cannot reproduce the single locked instance's.
     return EnvironmentModels._gram_core_wind_is_history_dependent(density_model.core)
 end
 
+"""
+    _gram_pool_declines_history_dependent_mean(mode, density_model) -> Bool
+
+The in-process isolated pool cannot serve a model whose mean density depends on
+query history (`EnvironmentModels.density_model_mean_history_dependent`, native
+Venus-GRAM): each worker instance keeps its own previous position, so what a
+satellite is sampled with would depend on which worker it landed on, and the
+result on the pool width. Unlike perturbed winds this is not a stochastic stream
+a user can choose to accept.
+
+`:auto` declines and keeps the locked, ordered route. An explicit `:on` is an
+error, so a campaign does not silently get different physics than it asked for.
+"""
+@inline function _gram_pool_declines_history_dependent_mean(
+    mode::Symbol,
+    density_model::EnvironmentModels.GRAMAtmosphereModel,
+)::Bool
+    EnvironmentModels.density_model_mean_history_dependent(density_model) || return false
+    mode === :on && throw(ArgumentError(
+        "SPACEAGORA_GRAM_ISOLATED_POOL=on is not supported for Venus-GRAM: its mean density " *
+        "depends on the previous query position, which separate pool instances do not share. " *
+        "Use SPACEAGORA_GRAM_ISOLATED_POOL=auto or off (serial, threaded or process pool)."))
+    return true
+end
+
 @inline function _gram_isolated_pool_batch_eval!(
     rhos::AbstractVector{Float64},
     Ts::AbstractVector{Float64},
@@ -312,6 +337,7 @@ function _gram_isolated_pool_batch_eval!(
     env = _callback_env_config(p)
     _gram_isolated_pool_enabled(env, n) || return false
     EnvironmentModels._gram_concurrent_instances_safe(density_model) || return false
+    _gram_pool_declines_history_dependent_mean(env.gram_isolated_pool_mode, density_model) && return false
     # Separate instances advance separate wind histories. Under automatic
     # routing, decline before constructing/warming clones or writing outputs.
     # Both the accepted-step and look-ahead callers then use the locked batch.

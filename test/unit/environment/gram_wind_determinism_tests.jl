@@ -58,6 +58,12 @@ struct WindHistoryCore
 end
 EM._gram_core_wind_is_history_dependent(core::WindHistoryCore) = core.history
 
+# A core with nominal winds whose mean density depends on the previous query
+# position, as native Venus-GRAM's does.
+struct MeanHistoryCore end
+EM._gram_core_wind_is_history_dependent(::MeanHistoryCore) = false
+EM._gram_core_mean_is_history_dependent(::MeanHistoryCore) = true
+
 @testset "history dependence and freeze-per-step resolution" begin
     planet = SM.make_no_gram_planet(:earth)
     @test !EM.density_model_history_dependent(SM.NoAtmosphereModel())
@@ -67,16 +73,20 @@ EM._gram_core_wind_is_history_dependent(core::WindHistoryCore) = core.history
     # Nothing to reset without the extension's native implementation.
     @test !EM.reset_density_model_history!(SM.ExponentialAtmosphereModel(planet))
 
-    for (raw, mode) in ((nothing, :off), ("auto", :auto), ("", :off), ("  ", :off), ("1", :on),
-                        ("on", :on), ("0", :off), ("off", :off))
+    for (raw, mode) in ((nothing, :model_default), ("auto", :auto), ("", :model_default),
+                        ("  ", :model_default), ("1", :on), ("on", :on), ("0", :off), ("off", :off))
         withenv("SPACEAGORA_DENSITY_FREEZE_PER_STEP" => raw) do
             @test CB._density_freeze_per_step_mode() === mode
             # Without a run, auto keeps the historical default: no freeze.
             @test CB._density_freeze_per_step_enabled() == (mode === :on)
             @test CB._density_freeze_per_step_enabled(false) == (mode === :on)
-            @test CB._density_freeze_per_step_enabled(true) == (mode !== :off)
+            @test CB._density_freeze_per_step_enabled(true) == (mode in (:auto, :on))
+            # A history-dependent mean is frozen unless the user said `off`.
+            @test CB._density_freeze_per_step_enabled(false, true) == (mode in (:on, :model_default))
             cfg = CB._snapshot_callback_env_config(; history_dependent=true)
             @test cfg.density_history_dependent
+            @test cfg.density_freeze_per_step == (mode in (:auto, :on))
+            cfg = CB._snapshot_callback_env_config(; history_dependent=true, mean_history_dependent=true)
             @test cfg.density_freeze_per_step == (mode !== :off)
             cfg = CB._snapshot_callback_env_config()
             @test !cfg.density_history_dependent
@@ -85,6 +95,36 @@ EM._gram_core_wind_is_history_dependent(core::WindHistoryCore) = core.history
     end
     withenv("SPACEAGORA_DENSITY_FREEZE_PER_STEP" => "maybe") do
         @test_throws ArgumentError CB._density_freeze_per_step_mode()
+    end
+end
+
+@testset "a history-dependent mean is frozen by default and the user can opt out" begin
+    planet = SM.make_no_gram_planet(:earth)
+    venus_like = EM.GRAMAtmosphereModel(MeanHistoryCore())
+    @test EM.density_model_mean_history_dependent(venus_like)
+    @test EM.density_model_history_dependent(venus_like)
+    @test !EM.density_model_mean_history_dependent(EM.GRAMAtmosphereModel(WindHistoryCore(true)))
+    @test !EM.density_model_mean_history_dependent(SM.ExponentialAtmosphereModel(planet))
+    # Through a surrogate only when it can reach native GRAM, like the wind case.
+    @test !EM.density_model_mean_history_dependent(EM.GRAMAtmosphereModelSurrogate(venus_like, "", nothing))
+    @test EM.density_model_mean_history_dependent(EM.GRAMAtmosphereModelSurrogate(venus_like, "", 60.0e3))
+
+    env(model; wind) = SM.EnvironmentModel(planet=planet, EI=300.0, density_model=model,
+        thermal_model=SM.MaxwellianHeat(thermal_accomodation_factor=1.0, planet=planet),
+        topography=false, wind=wind, ephemerides_model=SM.SimpleEphemeridesModel())
+    for wind in (true, false)   # the mean depends on history whether or not winds are requested
+        args = (environment_model=env(venus_like; wind),)
+        @test CB._run_density_history_dependent(args)
+        for (raw, frozen) in ((nothing, true), ("", true), ("auto", true), ("on", true), ("off", false), ("0", false))
+            withenv("SPACEAGORA_DENSITY_FREEZE_PER_STEP" => raw) do
+                @test CB._snapshot_callback_env_config(args).density_freeze_per_step == frozen
+            end
+        end
+    end
+    # Other models keep per-stage sampling by default.
+    nominal = (environment_model=env(EM.GRAMAtmosphereModel(WindHistoryCore(false)); wind=true),)
+    withenv("SPACEAGORA_DENSITY_FREEZE_PER_STEP" => nothing) do
+        @test !CB._snapshot_callback_env_config(nominal).density_freeze_per_step
     end
 end
 

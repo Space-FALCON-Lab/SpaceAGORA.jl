@@ -18,13 +18,18 @@ end
 
 # See CallbackEnvConfig.density_freeze_per_step docstring for the rationale.
 #
-# Per-stage sampling is the default, except for a model whose mean density
-# depends on query history (`density_model_mean_history_dependent`, native
-# Venus-GRAM): per-stage queries there make the right-hand side depend on the
-# order they were issued in, so such a model is frozen unless the user opts out
-# with an explicit `off`. `auto` freezes only history-dependent models (native
-# GRAM with perturbed winds, or a history-dependent mean), while `on` freezes
-# every model. Frozen, ordered samples avoid thread-scheduling dependence in the
+# Native point GRAM is frozen by default; every other model keeps per-stage
+# sampling. A native query costs 15-170 us and the explicit solver evaluates
+# the RHS about seven times per step, so per-stage sampling made GRAM most of
+# the run; freezing cut native calls 6.0x on the full Odyssey MarsGRAM
+# reconstruction with apsis RMSE moving by 0.04 km or less, and moved LEO
+# constellation positions by at most 4 cm after 1200 s (record of 2026-12-10).
+# For Venus-GRAM, whose mean density depends on query history
+# (`density_model_mean_history_dependent`), per-stage queries would also make
+# the right-hand side depend on the order they were issued in. An explicit
+# `off` opts out. `auto` freezes only history-dependent models (native GRAM
+# with perturbed winds, or a history-dependent mean), while `on` freezes every
+# model. Frozen, ordered samples avoid thread-scheduling dependence in the
 # dynamics' native queries, but their accuracy must be checked against the
 # application's requirements.
 @inline function _density_freeze_per_step_mode()::Symbol
@@ -39,10 +44,11 @@ end
     return _density_freeze_per_step_mode() === :on
 end
 
-@inline function _density_freeze_per_step_enabled(history_dependent::Bool, mean_history_dependent::Bool=false)::Bool
+@inline function _density_freeze_per_step_enabled(history_dependent::Bool, mean_history_dependent::Bool=false,
+                                                  native_gram::Bool=false)::Bool
     mode = _density_freeze_per_step_mode()
     return mode === :on || (mode === :auto && history_dependent) ||
-           (mode === :model_default && mean_history_dependent)
+           (mode === :model_default && (mean_history_dependent || native_gram))
 end
 
 """
@@ -70,6 +76,11 @@ the mean density itself depends on the previous query.
 """
 @inline _run_density_mean_history_dependent(args)::Bool =
     EnvironmentModels.density_model_mean_history_dependent(args.environment_model.density_model)
+
+# Whether the run queries native point GRAM (per-satellite instances are copies
+# of the configured model). Grid surrogates answer from their grid and are not.
+@inline _run_density_native_gram(args)::Bool =
+    args.environment_model.density_model isa EnvironmentModels.GRAMAtmosphereModel
 
 @inline function _gram_entry_target_mode()::Symbol
     mode = lowercase(strip(get(ENV, "SPACEAGORA_GRAM_ENTRY_TARGET_MODE", "allen_eggers")))
@@ -321,13 +332,14 @@ RHS-side atmosphere sample) into a typed snapshot.  Built once at
 run_simulation setup; hot paths read plain struct fields via
 `_callback_env_config(p)` instead of re-parsing ENV.
 """
-function _snapshot_callback_env_config(; history_dependent::Bool=false, mean_history_dependent::Bool=false)::CallbackEnvConfig
+function _snapshot_callback_env_config(; history_dependent::Bool=false, mean_history_dependent::Bool=false,
+                                        native_gram::Bool=false)::CallbackEnvConfig
     return CallbackEnvConfig(
         _gram_track_cache_config(),
         _gram_runtime_stats_enabled(),
         _gram_track_cache_ignore_time_window(),
         _gram_track_cache_target_use_j2(),
-        _density_freeze_per_step_enabled(history_dependent, mean_history_dependent),
+        _density_freeze_per_step_enabled(history_dependent, mean_history_dependent, native_gram),
         _vacuum_gram_cache_enabled(),
         _vacuum_gram_cache_npoints(),
         _vacuum_gram_cache_horizon_s(),
@@ -358,6 +370,7 @@ function _snapshot_callback_env_config(args)::CallbackEnvConfig
     return _snapshot_callback_env_config(;
         history_dependent=_run_density_history_dependent(args),
         mean_history_dependent=_run_density_mean_history_dependent(args),
+        native_gram=_run_density_native_gram(args),
     )
 end
 

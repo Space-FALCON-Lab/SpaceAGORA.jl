@@ -26,7 +26,6 @@ function remotecall_fetch(f, worker::Int)
     push!(WARMED, worker)
     return task_local_storage(() -> f(), :warmup_routing_worker, worker)
 end
-_maybe_probe_pool_dispatch(args...) = nothing
 _dispatch_trace_enabled() = false
 _collect_on_workers(workers) = nothing
 function _run_monte_carlo_process(f, seeds, spec, workers; kwargs...)

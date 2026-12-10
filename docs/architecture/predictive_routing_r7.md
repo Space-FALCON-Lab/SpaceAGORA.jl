@@ -331,13 +331,10 @@ feasible, and an invalid key throws. A forced mixed plan still runs under the
 guard, but forced campaigns neither fold nor save corrections nor update the
 shape's last plan.
 
-`SPACEAGORA_POOL_DISPATCH_PROBE=1` attributes dispatch costs before the timed
-region. `SPACEAGORA_POOL_WORKER_GC` selects the collection workers run after a
+`SPACEAGORA_POOL_WORKER_GC` selects the collection workers run after a
 dispatch: `incremental` (default), `full` or `off`. An incremental collection
 does not prevent a later full collection from interrupting a campaign.
-`SPACEAGORA_POOL_DISPATCH_CACHE` is off by default; turning it on requires that
-the campaign function's captured state stays unchanged between reused
-dispatches. In the parallelization benchmark harness,
+In the parallelization benchmark harness,
 `SPACEAGORA_PPC_SAMPLE_FN_REUSE` defaults to `1`, and `0` rebuilds the sample
 closure for every batch. Measure these mechanisms separately from per-sample
 work.

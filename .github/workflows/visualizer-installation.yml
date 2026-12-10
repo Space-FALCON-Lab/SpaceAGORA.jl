@@ -1,0 +1,94 @@
+name: Visualizer installation
+
+# Qualifies the pinned SpaceAGORAVisualizer.jl against this checkout: core
+# without the renderer, both load orders, and the terrain Julia-to-JavaScript
+# contract. It runs when a visualizer-related path changes and nightly on main,
+# so a change elsewhere is still caught within a day. The renderer's own test
+# suite runs in its repository's CI, not here. It is not part of the `tests`
+# aggregate in Julia CI, which would otherwise have to wait for it.
+on:
+  pull_request:
+    paths: &paths
+      - "ext/SpaceAGORAVisualizerExt.jl"
+      - "packages/VisualizerSource.toml"
+      - "src/interfaces/analysis/visualization/**"
+      - "test/optional/visualizer/**"
+      - "test/unit/visualization/terrain_export_tests.jl"
+      - "test/unit/visualization/terrain_sampling_tests.mjs"
+      - "scripts/setup_visualizer.jl"
+      - ".github/actions/setup/**"
+      - "Project.toml"
+      - "Manifest.toml"
+      - ".github/workflows/visualizer-installation.yml"
+  push:
+    branches: ["main"]
+    paths: *paths
+  schedule:
+    - cron: "0 8 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: visualizer-installation-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  optional-visualizer-installation:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      JULIA_LOAD_PATH: "@:@stdlib"
+      JULIA_NUM_THREADS: "2"
+      JULIA_PKG_PRECOMPILE_AUTO: "0"
+      SPACEAGORA_VISUALIZER_PATH: ""
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      # The shared depot already holds the renderer's packages. The root
+      # precompile is skipped: this job loads SpaceAGORA from its own
+      # environments, and the root one took 14 minutes on a cold run.
+      - uses: ./.github/actions/setup
+        with:
+          gram: none
+          gramsuite-smoke: "false"
+          edg: "false"
+          precompile: "false"
+          token: ${{ github.token }}
+      - name: Check immutable visualizer installation inputs
+        run: julia --startup-file=no test/optional/visualizer/installation_plan_tests.jl
+      - name: Prepare independent core and pinned renderer projects
+        run: |
+          set -euo pipefail
+          julia --startup-file=no --project=. test/optional/visualizer/setup.jl "$RUNNER_TEMP/visualizer-installations"
+          printf 'SPACEAGORA_VISUALIZER_TEST_ENV=%s\n' "$RUNNER_TEMP/visualizer-installations/visualizer" >> "$GITHUB_ENV"
+      # The CLI child continues in the examples environment.
+      - name: Prepare examples environment
+        run: julia --startup-file=no examples/setup.jl
+      # Precompiled in its own step so the time shows up on its own line.
+      - name: Precompile the core and renderer environments
+        run: |
+          for environment in core visualizer; do
+            julia --startup-file=no --project="$RUNNER_TEMP/visualizer-installations/$environment" -e 'using Pkg; Pkg.precompile()'
+          done
+      - name: Core installation without a renderer
+        run: julia --startup-file=no --project="$RUNNER_TEMP/visualizer-installations/core" test/optional/visualizer/core.jl
+      - name: Core-first renderer integration
+        run: julia --startup-file=no --project="$RUNNER_TEMP/visualizer-installations/visualizer" test/optional/visualizer/optional.jl core-first
+      - name: Renderer-first integration
+        run: julia --startup-file=no --project="$RUNNER_TEMP/visualizer-installations/visualizer" test/optional/visualizer/optional.jl visualizer-first
+      - name: Locate the installed pinned renderer
+        run: julia --startup-file=no --project="$RUNNER_TEMP/visualizer-installations/visualizer" -e 'using SpaceAGORAVisualizer; println("SPACEAGORA_VISUALIZER_DIR=", SpaceAGORAVisualizer.viewer_directory())' >> "$GITHUB_ENV"
+      - name: Terrain exporter Julia-to-JavaScript regression
+        shell: bash
+        run: |
+          set -euo pipefail
+          terrain_fixture_dir="$(mktemp -d "$RUNNER_TEMP/spaceagora-terrain.XXXXXX")"
+          trap 'rm -rf "$terrain_fixture_dir"' EXIT
+          export SPACEAGORA_TERRAIN_TEST_FIXTURE_DIR="$terrain_fixture_dir"
+          julia --startup-file=no --depwarn=error --project="$RUNNER_TEMP/visualizer-installations/visualizer" test/unit/visualization/terrain_export_tests.jl
+          node test/unit/visualization/terrain_sampling_tests.mjs "$terrain_fixture_dir/fixtures.json" "$SPACEAGORA_VISUALIZER_DIR"
+      - name: Verify core installation inputs were not changed
+        run: git diff --exit-code

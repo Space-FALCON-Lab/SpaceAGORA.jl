@@ -10,7 +10,7 @@ below mirrors that ruleset.
 
 | Check | What it runs |
 | --- | --- |
-| `tests` | Collects the `tests (…)` shards of `test/runtests.jl` (run with `--project=test`) and checks that every shard ran every planned item exactly once (`.github/scripts/ci_shard_verify.py`). It also fails unless the optional companion installation jobs (`optional-hypr-installation`, `optional-mujoco-installation`, `optional-visualizer-installation`, `optional-edg-installation`, `optional-interlink-installation`) pass. |
+| `tests` | Collects the `tests (…)` shards of `test/runtests.jl` (run with `--project=test`) and checks that every shard ran every planned item exactly once (`.github/scripts/ci_shard_verify.py`). It also fails unless the optional companion installation jobs (`optional-hypr-installation`, `optional-mujoco-installation`, `optional-edg-installation`, `optional-interlink-installation`) pass. |
 | `coverage-quality-gate` | Merges the coverage shards (`test/runtests.jl` under `--code-coverage=user`) with the companion installation coverage and runs `test/gates/ci_coverage_quality_gate.jl`. See [Coverage floors](#coverage-floors). |
 | `p1-findings-gate` | The contract suite `test/contracts/pr_runtests.jl`, listed in the next section. |
 | `ai-review-artifact-gate` | `test/gates/ci_ai_review_artifact_gate.jl`, on pull requests only. See [Review record](#review-record). |

@@ -98,6 +98,6 @@ as hosted CI.
 ## Saved-output renderer coverage
 
 SpaceAGORA's CI installs the optional visualizer and loads it in both orders in
-the `optional-visualizer-installation` job, which the `tests` job requires. Keep
+the `visualizer-installation` workflow. It runs on changes to visualizer paths, `Project.toml` and `Manifest.toml`, and nightly on main; it is separate from the `tests` job. Keep
 that evidence separate from the checks of the renderer protocol and of payload
 schema compatibility.

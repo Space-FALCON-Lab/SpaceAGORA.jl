@@ -77,9 +77,9 @@ end
   instance, and GRAM's perturbed winds are a random walk over each instance's
   own calls, so workers cannot reproduce the single locked instance's winds.
   A batch that requests winds while
-  `EnvironmentModels._gram_core_wind_is_history_dependent(core)` holds (the
-  pinned wrapper's default `SPACEAGORA_GRAM_WIND_MODE=auto` selects perturbed
-  winds) keeps the in-process path. Density-only batches, including every
+  `EnvironmentModels._gram_core_wind_is_history_dependent(core)` holds
+  (`SPACEAGORA_GRAM_WIND_MODE=perturbed`; the default `auto` selects nominal
+  winds, which do not depend on history) keeps the in-process path. Density-only batches, including every
   batch of a run with `EnvironmentModel.wind = false`, and nominal-wind batches
   stay eligible. Same rule as the isolated pool
   (`_gram_pool_declines_history_dependent_winds`).

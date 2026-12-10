@@ -1,0 +1,110 @@
+name: Visualizer installation
+
+# Qualifies the pinned SpaceAGORAVisualizer.jl against this checkout: core
+# without the renderer, both load orders, and the terrain Julia-to-JavaScript
+# contract. It runs when a visualizer-related path changes and nightly on main,
+# so a change elsewhere is still caught within a day. The renderer's own test
+# suite runs in its repository's CI, not here. It is not part of the `tests`
+# aggregate in Julia CI, which would otherwise have to wait for it.
+on:
+  pull_request:
+    paths: &paths
+      - "ext/SpaceAGORAVisualizerExt.jl"
+      - "packages/VisualizerSource.toml"
+      - "src/interfaces/analysis/visualization/**"
+      - "test/optional/visualizer/**"
+      - "test/unit/visualization/terrain_export_tests.jl"
+      - "test/unit/visualization/terrain_sampling_tests.mjs"
+      - "scripts/setup_visualizer.jl"
+      - ".github/actions/setup/**"
+      - "Project.toml"
+      - "Manifest.toml"
+      - ".github/workflows/visualizer-installation.yml"
+  push:
+    branches: ["main"]
+    paths: *paths
+  schedule:
+    - cron: "0 8 * * *"
+  workflow_dispatch:
+
+concurrency:
+  group: visualizer-installation-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  optional-visualizer-installation:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      JULIA_LOAD_PATH: "@:@stdlib"
+      JULIA_NUM_THREADS: "2"
+      JULIA_PKG_PRECOMPILE_AUTO: "0"
+      SPACEAGORA_VISUALIZER_PATH: ""
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      # The job runs in its own environments, so it skips the shared depot and
+      # the root precompile (14 minutes on a cold run) and keeps one depot of
+      # its own, seeded from the shared one when it has none.
+      - uses: ./.github/actions/setup
+        id: setup
+        with:
+          gram: none
+          gramsuite-smoke: "false"
+          depot: "false"
+          token: ${{ github.token }}
+      - name: Restore the visualizer depot
+        id: depot
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.julia
+          key: julia-visualizer-depot-v1-${{ runner.os }}-${{ steps.setup.outputs.julia-version }}-${{ hashFiles('packages/VisualizerSource.toml', 'Project.toml', 'Manifest.toml', 'scripts/setup_visualizer.jl') }}
+          restore-keys: |
+            julia-visualizer-depot-v1-${{ runner.os }}-${{ steps.setup.outputs.julia-version }}-
+            julia-depot-v2-${{ runner.os }}-${{ steps.setup.outputs.julia-version }}-
+      - name: Check immutable visualizer installation inputs
+        run: julia --startup-file=no test/optional/visualizer/installation_plan_tests.jl
+      - name: Prepare independent core and pinned renderer projects
+        id: prepare
+        run: |
+          set -euo pipefail
+          julia --startup-file=no --project=. test/optional/visualizer/setup.jl "$RUNNER_TEMP/visualizer-installations"
+          printf 'SPACEAGORA_VISUALIZER_TEST_ENV=%s\n' "$RUNNER_TEMP/visualizer-installations/visualizer" >> "$GITHUB_ENV"
+      # The CLI child continues in the examples environment.
+      - name: Prepare examples environment
+        run: julia --startup-file=no examples/setup.jl
+      # Precompiling here, not on first use in the steps below, so the depot
+      # saved next holds the images and a timeout later loses nothing.
+      - name: Precompile the core and renderer environments
+        run: |
+          for environment in core visualizer; do
+            julia --startup-file=no --project="$RUNNER_TEMP/visualizer-installations/$environment" -e 'using Pkg; Pkg.precompile()'
+          done
+      # Only after every step above succeeded, so a half-installed package or a
+      # partial precompile is never cached.
+      - name: Save the visualizer depot
+        if: steps.depot.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ~/.julia
+          key: ${{ steps.depot.outputs.cache-primary-key }}
+      - name: Core installation without a renderer
+        run: julia --startup-file=no --project="$RUNNER_TEMP/visualizer-installations/core" test/optional/visualizer/core.jl
+      - name: Core-first renderer integration
+        run: julia --startup-file=no --project="$RUNNER_TEMP/visualizer-installations/visualizer" test/optional/visualizer/optional.jl core-first
+      - name: Renderer-first integration
+        run: julia --startup-file=no --project="$RUNNER_TEMP/visualizer-installations/visualizer" test/optional/visualizer/optional.jl visualizer-first
+      - name: Locate the installed pinned renderer
+        run: julia --startup-file=no --project="$RUNNER_TEMP/visualizer-installations/visualizer" -e 'using SpaceAGORAVisualizer; println("SPACEAGORA_VISUALIZER_DIR=", SpaceAGORAVisualizer.viewer_directory())' >> "$GITHUB_ENV"
+      - name: Terrain exporter Julia-to-JavaScript regression
+        shell: bash
+        run: |
+          set -euo pipefail
+          terrain_fixture_dir="$(mktemp -d "$RUNNER_TEMP/spaceagora-terrain.XXXXXX")"
+          trap 'rm -rf "$terrain_fixture_dir"' EXIT
+          export SPACEAGORA_TERRAIN_TEST_FIXTURE_DIR="$terrain_fixture_dir"
+          julia --startup-file=no --depwarn=error --project="$RUNNER_TEMP/visualizer-installations/visualizer" test/unit/visualization/terrain_export_tests.jl
+          node test/unit/visualization/terrain_sampling_tests.mjs "$terrain_fixture_dir/fixtures.json" "$SPACEAGORA_VISUALIZER_DIR"
+      - name: Verify core installation inputs were not changed
+        run: git diff --exit-code

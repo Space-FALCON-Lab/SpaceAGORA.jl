@@ -92,8 +92,6 @@ class PlanTests(unittest.TestCase):
                 if aggregator == "tests":
                     expected_needs.append("optional-mujoco-installation")
                     self.assertIn("needs.optional-mujoco-installation.result", agg.group(1))
-                expected_needs.append("optional-visualizer-installation")
-                self.assertIn("needs.optional-visualizer-installation.result", agg.group(1))
                 expected_needs.append("optional-edg-installation")
                 self.assertIn("needs.optional-edg-installation.result", agg.group(1))
                 expected_needs.append("optional-interlink-installation")
@@ -151,9 +149,10 @@ class PlanTests(unittest.TestCase):
             self.assertEqual(job_env_runner_references(workflow.read_text()), [], workflow.name)
 
     def test_visualizer_preparation_exports_only_a_successful_environment(self):
-        wf = (ROOT / ".github/workflows/julia-ci.yml").read_text()
+        wf = (ROOT / ".github/workflows/visualizer-installation.yml").read_text()
         job = re.search(r"^  optional-visualizer-installation:\n(.*?)(?=^  \S|\Z)", wf, re.S | re.M).group(1)
         preparation = re.search(r"^      - name: Prepare independent core and pinned renderer projects\n"
+                                r"        id: prepare\n"
                                 r"        run: \|\n((?:          [^\n]*\n)+)", job, re.M)
         self.assertIsNotNone(preparation)
         script = textwrap.dedent(preparation.group(1))
@@ -225,7 +224,7 @@ class PlanTests(unittest.TestCase):
         self.assertNotIn("submodules: recursive", job)
 
     def test_external_visualizer_is_mandatory_and_core_isolated(self):
-        wf = (ROOT / ".github/workflows/julia-ci.yml").read_text()
+        wf = (ROOT / ".github/workflows/visualizer-installation.yml").read_text()
         match = re.search(r"^  optional-visualizer-installation:\n(.*?)(?=^  \S|\Z)", wf, re.S | re.M)
         self.assertIsNotNone(match)
         job = match.group(1)
@@ -237,18 +236,31 @@ class PlanTests(unittest.TestCase):
         for probe in ("installation_plan_tests.jl", "setup.jl", "core.jl",
                       "optional.jl core-first", "optional.jl visualizer-first"):
             self.assertEqual(job.count("test/optional/visualizer/" + probe), 1, probe)
-        self.assertIn("Pkg.test(\"SpaceAGORAVisualizer\")", job)
         self.assertIn("test/unit/visualization/terrain_export_tests.jl", job)
         self.assertIn('"$terrain_fixture_dir/fixtures.json" "$SPACEAGORA_VISUALIZER_DIR"', job)
-        self.assertIn("viewer_channels_models_tests.mjs", job)
-        self.assertIn("test/scripts", job)
+        # The renderer's own suites run in its repository's CI.
+        for repeated in ("Pkg.test", "viewer_channels_models_tests.mjs", "viewer_links_tests.mjs", "test/scripts"):
+            self.assertNotIn(repeated, job)
         self.assertNotIn("continue-on-error:", job)
         self.assertNotIn("|| true", job)
         self.assertNotRegex(job, r"(?m)^    if:")
-        self.assertEqual(re.findall(r"(?m)^        if: (.*)$", job), ["always()", "always()"])
-        coverage = re.search(r"^  coverage-quality-gate:\n(.*?)(?=^  \S)", wf, re.S | re.M).group(1)
-        self.assertIn("name: visualizer-installation-coverage", coverage)
-        self.assertIn("tar -xzmf visualizer-installation-coverage/coverage.tgz", coverage)
+        self.assertIn("timeout-minutes: 45", job)
+        # The depot is saved only after the installation and precompile steps
+        # succeeded: no `always()`, so a failed or timed-out run caches nothing.
+        self.assertIn("actions/cache/restore@v4", job)
+        self.assertIn("actions/cache/save@v4", job)
+        self.assertEqual(re.findall(r"(?m)^        if: (.*)$", job), ["steps.depot.outputs.cache-hit != 'true'"])
+        self.assertLess(job.index("Precompile the core and renderer environments"), job.index("actions/cache/save@v4"))
+        self.assertLess(job.index("actions/cache/save@v4"), job.index("test/optional/visualizer/core.jl"))
+        # Triggers: the paths that can affect it, nightly, and by hand.
+        on = wf.split("\njobs:", 1)[0]
+        for path in ("ext/SpaceAGORAVisualizerExt.jl", "packages/VisualizerSource.toml", "Manifest.toml", "Project.toml",
+                     "src/interfaces/analysis/visualization/**", "test/optional/visualizer/**"):
+            self.assertIn(f'- "{path}"', on)
+        for trigger in ("pull_request:", "push:", "schedule:", "workflow_dispatch:"):
+            self.assertIn(trigger, on)
+        # It is its own workflow: neither Julia CI aggregate waits for it.
+        self.assertNotIn("visualizer", (ROOT / ".github/workflows/julia-ci.yml").read_text())
         setup = (ROOT / ".github/actions/setup/action.yml").read_text()
         self.assertNotIn("setup_visualizer", setup)
         self.assertNotIn("SpaceAGORAVisualizer", setup)

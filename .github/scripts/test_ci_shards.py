@@ -245,13 +245,9 @@ class PlanTests(unittest.TestCase):
         self.assertNotIn("|| true", job)
         self.assertNotRegex(job, r"(?m)^    if:")
         self.assertIn("timeout-minutes: 45", job)
-        # The depot is saved only after the installation and precompile steps
-        # succeeded: no `always()`, so a failed or timed-out run caches nothing.
-        self.assertIn("actions/cache/restore@v4", job)
-        self.assertIn("actions/cache/save@v4", job)
-        self.assertEqual(re.findall(r"(?m)^        if: (.*)$", job), ["steps.depot.outputs.cache-hit != 'true'"])
-        self.assertLess(job.index("Precompile the core and renderer environments"), job.index("actions/cache/save@v4"))
-        self.assertLess(job.index("actions/cache/save@v4"), job.index("test/optional/visualizer/core.jl"))
+        # It reuses the shared depot rather than caching a second one: measured
+        # against a warm cache of its own, the run time was the same.
+        self.assertNotIn("actions/cache", job)
         # Triggers: the paths that can affect it, nightly, and by hand.
         on = wf.split("\njobs:", 1)[0]
         for path in ("ext/SpaceAGORAVisualizerExt.jl", "packages/VisualizerSource.toml", "Manifest.toml", "Project.toml",

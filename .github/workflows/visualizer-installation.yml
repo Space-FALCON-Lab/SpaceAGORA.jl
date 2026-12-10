@@ -44,25 +44,16 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      # The job runs in its own environments, so it skips the shared depot and
-      # the root precompile (14 minutes on a cold run) and keeps one depot of
-      # its own, seeded from the shared one when it has none.
+      # The shared depot already holds the renderer's packages. The root
+      # precompile is skipped: this job loads SpaceAGORA from its own
+      # environments, and the root one took 14 minutes on a cold run.
       - uses: ./.github/actions/setup
-        id: setup
         with:
           gram: none
           gramsuite-smoke: "false"
-          depot: "false"
+          edg: "false"
+          precompile: "false"
           token: ${{ github.token }}
-      - name: Restore the visualizer depot
-        id: depot
-        uses: actions/cache/restore@v4
-        with:
-          path: ~/.julia
-          key: julia-visualizer-depot-v1-${{ runner.os }}-${{ steps.setup.outputs.julia-version }}-${{ hashFiles('packages/VisualizerSource.toml', 'Project.toml', 'Manifest.toml', 'scripts/setup_visualizer.jl') }}
-          restore-keys: |
-            julia-visualizer-depot-v1-${{ runner.os }}-${{ steps.setup.outputs.julia-version }}-
-            julia-depot-v2-${{ runner.os }}-${{ steps.setup.outputs.julia-version }}-
       - name: Check immutable visualizer installation inputs
         run: julia --startup-file=no test/optional/visualizer/installation_plan_tests.jl
       - name: Prepare independent core and pinned renderer projects
@@ -74,21 +65,12 @@ jobs:
       # The CLI child continues in the examples environment.
       - name: Prepare examples environment
         run: julia --startup-file=no examples/setup.jl
-      # Precompiling here, not on first use in the steps below, so the depot
-      # saved next holds the images and a timeout later loses nothing.
+      # Precompiled in its own step so the time shows up on its own line.
       - name: Precompile the core and renderer environments
         run: |
           for environment in core visualizer; do
             julia --startup-file=no --project="$RUNNER_TEMP/visualizer-installations/$environment" -e 'using Pkg; Pkg.precompile()'
           done
-      # Only after every step above succeeded, so a half-installed package or a
-      # partial precompile is never cached.
-      - name: Save the visualizer depot
-        if: steps.depot.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v4
-        with:
-          path: ~/.julia
-          key: ${{ steps.depot.outputs.cache-primary-key }}
       - name: Core installation without a renderer
         run: julia --startup-file=no --project="$RUNNER_TEMP/visualizer-installations/core" test/optional/visualizer/core.jl
       - name: Core-first renderer integration

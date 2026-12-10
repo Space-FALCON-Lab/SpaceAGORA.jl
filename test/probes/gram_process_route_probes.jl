@@ -41,6 +41,9 @@ const ROUTE_ENV = ("SPACEAGORA_GRAM_PROCESS_POOL_THRESHOLD" => "1",
                    "SPACEAGORA_GRAM_ISOLATED_POOL" => "off",
                    "SPACEAGORA_GRAM_STATIC_GRID" => "0",
                    "SPACEAGORA_GRAM_OFFLINE_SURROGATE" => "off",
+                   # Native GRAM freezes per step by default, which leaves the RHS
+                   # prefill nothing to route; the freeze case sets it back on.
+                   "SPACEAGORA_DENSITY_FREEZE_PER_STEP" => "off",
                    "SPACEAGORA_OUTER_PARALLEL_ACTIVE" => nothing)
 
 # Final state and the number of times the coordinator took the native GRAM lock.

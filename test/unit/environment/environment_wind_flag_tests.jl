@@ -295,11 +295,12 @@ end
 # The two fixes compose: a history-dependent GRAM model in a run with
 # `wind = false` is not history-dependent for that run, so the run-scoped
 # snapshot (the one `setup.jl` installs) leaves the explicit `auto` freeze off,
-# and both pools stay eligible under `auto`. Winds on engage both pool guards;
-# freezing additionally requires an explicit sampling opt-in.
+# and both pools stay eligible under `auto`. Winds on engage both pool guards.
+# Unset, native GRAM is frozen per step whatever the winds (the model default),
+# so the density service declines there and `off` is what keeps it eligible.
 @testset "wind=false lifts the freeze and the pool guard for a history-dependent model" begin
     n = 4
-    for wind in (false, true), freeze in (nothing, "auto")
+    for wind in (false, true), freeze in (nothing, "off", "auto")
         model = EM.GRAMAtmosphereModel(WindHistoryCore(true, 0), ReentrantLock(),
             Dict{Symbol, Any}(:planet_name => "earth"))
         args = wf_config(model; wind=wind, n_sats=n)
@@ -315,8 +316,9 @@ end
             p.shared_buffers.callback_env_config[] = cfg
             @test EM.density_model_history_dependent(model)
             @test cfg.density_history_dependent == wind
-            @test cfg.density_freeze_per_step == (wind && freeze == "auto")
-            @test CB._rhs_density_service_candidate(p, n) == !wind
+            frozen = freeze === nothing || (freeze == "auto" && wind)
+            @test cfg.density_freeze_per_step == frozen
+            @test CB._rhs_density_service_candidate(p, n) == (!wind && !frozen)
 
             # The isolated pool's callers pass the run's wind flag to the
             # shared guard (`gram_isolated_pool_tests.jl` covers the batch

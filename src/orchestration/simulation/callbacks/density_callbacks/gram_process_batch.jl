@@ -263,6 +263,10 @@ native-GRAM configuration is eligible.
     ) && return false
     ParallelProcess.density_service_failed(model.constructor_kwargs) && return false
     cb_env = _callback_env_config(p)
+    # Under the per-step freeze the RHS reads the sample the density callback
+    # took at the accepted step (and that callback already batches through the
+    # service); refreshing the buffers at every stage would replace it.
+    cb_env.density_freeze_per_step && return false
     _gram_track_cache_enabled(cb_env.gram_track_cache, model) && return false
     # The vacuum-predicted cache keeps a per-satellite spline that a batched
     # query cannot advance, same reason the track cache disqualifies a run.

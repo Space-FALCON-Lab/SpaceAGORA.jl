@@ -90,6 +90,16 @@ earth_args() = wind_case_args(gram_model("earth"); n=3, mission_time=60.0, wind=
             check_offloaded(compare_routes(earth_args; rhs_mode="flat")...)
         end
 
+        # Under the per-step freeze the RHS reads the callback's accepted-step
+        # sample. The RHS prefill used to refresh the buffers through the pool at
+        # every stage, replacing it, and the step sequence diverged from serial.
+        @testset "per-step freeze keeps the callback's sample" begin
+            freeze = ("SPACEAGORA_DENSITY_FREEZE_PER_STEP" => "on",)
+            for mode in ("satellite", "flat")
+                check_offloaded(compare_routes(earth_args; rhs_mode=mode, extra=freeze)...)
+            end
+        end
+
         # A worker furnishes Earth's kernels only, and GRAM's ephemeris injection
         # needs the run's planet: Mars workers failed to build with
         # "Insufficient ephemeris data ... 499 (MARS)".

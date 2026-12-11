@@ -169,13 +169,12 @@ end
     # it records takes the solve's context lock -- under V2 one context is
     # captured at setup and shared by all of them, so a 32-spacecraft sample on
     # 12 threads contended on that lock ~1.5 million times per solve. The
-    # per-satellite EMA the observation maintains is read only by the shipped
-    # hint layer, which V2's static width rule never consults; the one reading
-    # V2 does use, the effector cost model, is fed from satellite 1 alone (see
+    # per-satellite observation feeds only the telemetry totals, which no
+    # width rule reads; the one reading V2 does use, the effector cost model, is
+    # fed from satellite 1 alone (see
     # below). Measured on B15 mcgrid_32sat_4mc, four concurrent samples at 12
     # threads, RHS route held fixed: 5.06 s per sample with the per-satellite
     # observation, 3.20 s for the same route without any policy observation.
-    # The shipped profiles keep the per-satellite observation.
     penv = _policy_env_config(p)
     needs_timing = effector_decision.policy_applied &&
         (penv === nothing || !penv.policy_v2 || sat_idx == 1)

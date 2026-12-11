@@ -956,7 +956,6 @@ end
         snap = policy.policy_telemetry_snapshot()
         @test snap.observations_total >= 3
         @test snap.serial_elapsed_ns_total >= 33
-        @test snap.adaptation_updates_total == 0
     end
 
     # Live budget, no measured reward: the width is the static answer,
@@ -970,7 +969,6 @@ end
         budget = Threads.nthreads()
         withenv(
             "SPACEAGORA_PARALLEL_POLICY_ADAPTIVE" => "1",
-            "SPACEAGORA_PARALLEL_POLICY_PERSISTENT_HINTS" => "0",
             "SPACEAGORA_INNER_THREAD_BUDGET" => string(budget)
         ) do
             saturating_items = 4 * budget
@@ -994,8 +992,7 @@ end
             end
             snap = policy.policy_telemetry_snapshot()
             @test snap.observations_total == 8
-            @test snap.adaptation_updates_total == 0
-            @test snap.last_allotment == budget
+                @test snap.last_allotment == budget
             @test snap.last_desire == budget
 
             # Fewer items than threads: the policy still answers the budget;

@@ -1,15 +1,3 @@
-Base.@kwdef mutable struct AdaptiveControllerState
-    # Exponential moving average of the elapsed time of the region each decision
-    # for this source guards. This is the denominator of the hint layer's
-    # cost/benefit test: consulting the persistent hint store is worth doing when
-    # the work being decided about is large compared with the cost of consulting
-    # it, and both sides of that comparison are measured rather than assumed.
-    # Zero means no observation has been recorded yet.
-    elapsed_ema_ns::Float64 = 0.0
-    # Width the hint layer last chose for this source (measured-reward mode).
-    desire::Int64 = 1
-end
-
 Base.@kwdef mutable struct PolicyTelemetry
     decisions_total::Int64 = 0
     threads_enabled_total::Int64 = 0
@@ -41,20 +29,10 @@ Base.@kwdef mutable struct PolicyTelemetry
     last_desire::Int64 = 1
     last_allotment::Int64 = 1
     observations_total::Int64 = 0
-    adaptation_updates_total::Int64 = 0
     last_elapsed_ns::Int64 = 0
     elapsed_ns_total::Int64 = 0
     threaded_elapsed_ns_total::Int64 = 0
     serial_elapsed_ns_total::Int64 = 0
-    persistent_hints_enabled::Bool = false
-    persistent_hints_loaded::Bool = false
-    persistent_hints_updates::Int64 = 0
-    persistent_hints_entries::Int64 = 0
-    persistent_hints_path::String = ""
-    last_signature::String = ""
-    last_hint_allotment::Int64 = 1
-    last_hint_confidence::Float64 = 0.0
-    last_hint_regret_ns::Float64 = 0.0
     # Which RHS execution plan pre-solve calibration installed via
     # `rhs_plan_override`, and how it got there. Recorded by
     # `_record_rhs_plan_selection!` (simulation/engine/rhs_calibration.jl) purely
@@ -92,41 +70,10 @@ Base.@kwdef mutable struct PolicyTelemetry
     # against. Accounting only.
     callback_width_density::Int64 = 0
     callback_width_density_static::Int64 = 0
-    # --- regret guard (regret_guard.jl): set once when the guard freezes the
-    # process to the baseline plan. Accounting only. ---
-    regret_guard_fired::Bool = false
-    regret_guard_reason::Symbol = :none
-    regret_guard_margin::Float64 = 0.0
-    regret_guard_count::Int64 = 0
-    # --- end regret guard ---
-end
-
-Base.@kwdef mutable struct AdaptiveChoiceStats
-    samples::Int64 = 0
-    successes::Int64 = 0
-    failures::Int64 = 0
-    elapsed_sum_ns::Float64 = 0.0
-    elapsed_sq_sum_ns::Float64 = 0.0
-end
-
-Base.@kwdef mutable struct _HintLayerStatsAccumulator
-    signatures::Set{String} = Set{String}()
-    choice_count::Int64 = 0
-    samples_total::Int64 = 0
-    successes_total::Int64 = 0
-    failures_total::Int64 = 0
-    elapsed_sum_ns::Float64 = 0.0
-    elapsed_sq_sum_ns::Float64 = 0.0
-    confidence_sum::Float64 = 0.0
-    regret_sum_ns::Float64 = 0.0
-    signature_metric_count::Int64 = 0
 end
 
 Base.@kwdef mutable struct PolicyContext <: AbstractPolicyContext
     telemetry::PolicyTelemetry = PolicyTelemetry()
-    adaptive_state::Dict{Symbol, AdaptiveControllerState} = Dict{Symbol, AdaptiveControllerState}()
-    decision_signature::Dict{Symbol, String} = Dict{Symbol, String}()
-    decision_allotment::Dict{Symbol, Int64} = Dict{Symbol, Int64}()
     # Per-context, not process-global, and that distinction is the whole point.
     #
     # Every field above belongs to ONE PolicyContext, and with_policy_context
@@ -158,17 +105,6 @@ const _policy_telemetry_lock = ReentrantLock()
 const _policy_context_tls_key = :spaceagora_parallel_policy_context
 const _global_policy_context = Ref{PolicyContext}(PolicyContext())
 const _persistent_foreach_lock = ReentrantLock()
-
-Base.@kwdef mutable struct _PersistentHintState
-    loaded::Bool = false
-    dirty::Bool = false
-    path::String = ""
-    history::Dict{String, Dict{Int64, AdaptiveChoiceStats}} = Dict{String, Dict{Int64, AdaptiveChoiceStats}}()
-end
-
-const _persistent_hint_lock = ReentrantLock()
-const _persistent_hint_state = Ref{_PersistentHintState}(_PersistentHintState())
-const _persistent_hint_atexit_registered = Ref(false)
 
 Base.@kwdef mutable struct _PersistentForeachPool
     workers::Int

@@ -72,12 +72,12 @@ function route_raw(routes; markers=nothing)
     return raw
 end
 
-function record_paper(; external=(;), inner=DataFrame(), density=DataFrame(),
+function record_paper(; external=(;), density=DataFrame(),
                       raw=empty_raw(), split=nothing, multirate=nothing, enabled=true)
     # Baseline plots use real summaries of the existing synthetic reporting row.
     # Optional inputs are independently supplied artifacts, as in production.
     summary = summarize_results(DataFrame([raw_row(seed=missing)]))
-    before = deepcopy((external, inner, density, raw, split, multirate, summary))
+    before = deepcopy((external, density, raw, split, multirate, summary))
     empty!(Plots.SAVED)
     paths = String[]
     err = nothing
@@ -94,7 +94,7 @@ function record_paper(; external=(;), inner=DataFrame(), density=DataFrame(),
                            "SPACEAGORA_PERF_PAPER_LADDER_OUTDIR" => ladder,
                            "SPACEAGORA_PERF_PAPER_CROSS_MACHINE_OUTDIR" => cross) do
                 @test_logs min_level=Logging.Warn generate_runtime_plots(dir, SPEC, "fixture", raw,
-                    summary, DataFrame(), DataFrame(); inner_hint_layer_df=inner,
+                    summary, DataFrame(), DataFrame();
                     density_backend_breakdown_df=density, split_gate_df=split, multirate_gate_df=multirate)
             end
         catch caught
@@ -104,7 +104,7 @@ function record_paper(; external=(;), inner=DataFrame(), density=DataFrame(),
         @test all(path -> dirname(path) == dir && endswith(path, "_quick_fixture.png"), paths)
     end
     @test err === nothing
-    @test isequal((external, inner, density, raw, split, multirate, summary), before)
+    @test isequal((external, density, raw, split, multirate, summary), before)
     @test Set(paths) == Set(keys(Plots.SAVED))
     plots = Dict(replace(basename(path), "_quick_fixture.png" => "") => plt for (path, plt) in Plots.SAVED)
     return plots
@@ -132,26 +132,17 @@ route_table() = DataFrame(mode=["fixed", "outer_inner_adaptive", "outer_inner_fu
     threads_pct=[5.0, 20.0, 50.0], process_pct=[5.0, 70.0, 50.0])
 regret_table() = DataFrame(adaptive_mode=["mode_b", "mode_a"],
     mean_time_regret_pct=[5.0, missing], win_rate_pct=[80.0, 90.0])
-hint_table() = DataFrame(layer=["density", "control", "skip"],
-    confidence_mean=[0.2, 0.4, missing], regret_mean_ns=[2e6, 4e6, 8e6])
 
 @testset "adaptive panels preserve selection and unit conversions" begin
-    plots = record_paper(external=(route_mix_df=route_table(), cross_adaptive_regret_summary_df=regret_table()),
-        inner=hint_table())
+    plots = record_paper(external=(route_mix_df=route_table(), cross_adaptive_regret_summary_df=regret_table()))
     panels = titled_panels(plots, ADAPT)
     route_title = "Adaptive Route-Choice Distribution"
-    hint_title = "Inner Adaptive Hint Confidence/Regret by Layer"
     regret_title = "Adaptive Regret vs Best Fixed (Cross-Machine)"
-    @test Set(keys(panels)) == Set((route_title, hint_title, regret_title))
+    @test Set(keys(panels)) == Set((route_title, regret_title))
     if haskey(panels, route_title)
         @test panels[route_title].args[1] == ["r2", "r1"]
         @test panels[route_title].args[2] == [10.0 20.0 70.0; 0.0 50.0 50.0]
         @test panels[route_title].attrs.ylabel == "Route Share [%]"
-    end
-    if haskey(panels, hint_title)
-        @test panels[hint_title].args == (["density", "control"], [0.2, 0.4])
-        @test panels[hint_title].series[1].args == (["density", "control"], [2.0, 4.0])
-        @test panels[hint_title].series[1].attrs.label == "Mean regret [ms]"
     end
     if haskey(panels, regret_title)
         @test panels[regret_title].args[1] == ["mode\nb", "mode\na"]
@@ -328,9 +319,6 @@ end
             @test !haskey(plots, artifact)
         end
     end
-    for df in (hint_table()[1:0, :], (select(hint_table(), Not(col)) for col in (:layer, :confidence_mean, :regret_mean_ns))...)
-        @test !haskey(record_paper(inner=df), ADAPT)
-    end
     for df in (density_table()[1:0, :], (select(density_table(), Not(col)) for col in
             (:density_backend_bucket, :total_time_mean_s, :sim_seconds_per_wall_second_mean))...)
         @test !haskey(record_paper(density=df), DENSITY)
@@ -339,7 +327,7 @@ end
     plots = record_paper(external=(route_mix_df=route_table(), layer_attribution_speedup_df=layer_table(),
         deep_accuracy_df=deep_table(), montecarlo_parity_df=mc_table(), cross_speedup_summary_df=speed_table(),
         cross_adaptive_regret_summary_df=regret_table(), cross_route_mix_summary_df=cross_route_table()),
-        inner=hint_table(), density=density_table(), enabled=false)
+        density=density_table(), enabled=false)
     @test all(name -> !haskey(plots, name), ARTIFACTS)
 end
 

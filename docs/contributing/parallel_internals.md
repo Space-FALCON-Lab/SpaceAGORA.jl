@@ -20,7 +20,6 @@ The parallel runtime is controlled along these axes:
 | RHS execution mode | `auto`, `serial`, `satellite`, `per_satellite`, `flat` | `SPACEAGORA_RHS_EXECUTION_MODE` | The dominant threading strategy of the right-hand side |
 | Inner scheduler | `static`, `dynamic` | `SPACEAGORA_PARALLEL_POLICY_INNER_SCHEDULER` | Fixed worker assignment or dynamic work stealing |
 | Adaptive policy | `0`, `1` | `SPACEAGORA_PARALLEL_POLICY_ADAPTIVE` | Lets measured run times adjust worker counts and route choices |
-| Persistent hints | `0`, `1` | `SPACEAGORA_PARALLEL_POLICY_PERSISTENT_HINTS` | Reuses measured policy choices across repeated runs when state persistence is on |
 
 `SPACEAGORA_PERF_PARALLEL_BACKEND` and `SPACEAGORA_PERF_OUTER_ROUTE_ADAPTIVE`
 are read only by the benchmark harness
@@ -30,9 +29,8 @@ keywords.
 
 On a machine with many cores running a multi-satellite campaign, start with
 `auto` outer routing, `auto` inner modes and the default `auto` RHS execution
-mode. Turn on the adaptive policy and persistent hints for repeated
-performance studies only after checking the results against a forced serial
-run.
+mode. Check the results against a forced serial run before using them in a
+performance study.
 
 ## Parallel profiles
 
@@ -263,25 +261,6 @@ parallelism is active. `SPACEAGORA_HARMONICS_BATCH_ALLOW_WITH_OUTER=1` lets it
 split the thread budget with the outer workers; set it only after measuring
 that this is faster for your workload.
 
-## Persistent performance hints
-
-Persistent hints let the adaptive inner scheduler record wall-clock
-measurements and reuse them on later calls, which saves calibration on the
-second and later runs. The state file defaults to
-`output/parallel_policy_state/inner_policy_state_<profile>_<machine>_t<threads>.toml`
-under the working directory; set a fixed path to keep the hints across Julia
-sessions and working directories:
-
-```bash
-export SPACEAGORA_PARALLEL_POLICY_STATE_PATH=/path/to/hints.toml
-export SPACEAGORA_PARALLEL_POLICY_PERSISTENT_HINTS=1
-export SPACEAGORA_PARALLEL_POLICY_STATE_PERSIST=1
-export SPACEAGORA_PARALLEL_POLICY_MEASURED_REWARD=1
-```
-
-`SPACEAGORA_PARALLEL_POLICY_STATE_RESET=1` discards the accumulated hints and
-restarts calibration.
-
 ## Auditing active controls
 
 For reproducible studies, record the `SPACEAGORA_*` controls that define the
@@ -320,13 +299,3 @@ allocations with it on, on the same warmed-up workload; the correctness tests
 do not measure its effect on run time. Set the value to `"0"` or remove the
 variable to restore the default. As with the other runtime controls, set it
 before the simulation starts.
-
-## Regret guard (off by default)
-
-`SPACEAGORA_POLICY_REGRET_GUARD=1` freezes the process to the baseline plan once
-the policy-chosen plan's measured cost exceeds the caller-supplied baseline
-prediction by more than `SPACEAGORA_POLICY_REGRET_MARGIN` (relative, required
-when the guard is on; no default) after `SPACEAGORA_POLICY_REGRET_MIN_SOLVES`
-solves (default 3). The rule uses the minimum sample, so one cold or JIT-slowed
-solve cannot fire it. The firing is recorded in
-`ParallelPolicy.regret_guard_snapshot()`. Source: `regret_guard.jl`.

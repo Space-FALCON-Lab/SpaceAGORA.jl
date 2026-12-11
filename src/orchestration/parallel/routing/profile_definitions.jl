@@ -44,9 +44,6 @@ Base.@kwdef struct ParallelProfileConfig
     multibody_mode::String
     effector_mode::String
     inner_scheduler::String = "static"
-    adaptive_measured_reward::Bool = false
-    persistent_hints::Bool = false
-    persistent_state_persist::Bool = false
     # SPACEAGORA_PARALLEL_POLICY_V2; true for R6 and R7.
     policy_v2::Bool = false
 end
@@ -265,9 +262,6 @@ function profile_config(profile_in)::ParallelProfileConfig
         # measurably wins. What changes is that it must now be earned rather than
         # assumed.
         inner_scheduler="static",
-        adaptive_measured_reward=true,
-        persistent_hints=true,
-        persistent_state_persist=true,
         policy_v2=(profile == R6 || profile == R7)
     )
 end

@@ -246,7 +246,6 @@ end
 
 Base.@noinline function test_solver_paths()
     withenv("SPACEAGORA_RHS_CALIBRATE" => "off",
-            "SPACEAGORA_PARALLEL_POLICY_PERSISTENT_HINTS" => "0",
             "SPACEAGORA_PARALLEL_POLICY_STATE_PERSIST" => "0") do
         for mode in (:tsit5, :rodas5p, :split_imex, :multirate_mri), recorder_first in (false, true)
             args = configuration(mode=mode)
@@ -319,7 +318,6 @@ end
 
 Base.@noinline function test_cached_integrator_reinit()
     withenv("SPACEAGORA_RHS_CALIBRATE" => "off",
-            "SPACEAGORA_PARALLEL_POLICY_PERSISTENT_HINTS" => "0",
             "SPACEAGORA_PARALLEL_POLICY_STATE_PERSIST" => "0") do
         cache = SE.SolverIntegratorCache()
         first_run = Base.invokelatest(run_cached_initial_output, configuration(), cache)

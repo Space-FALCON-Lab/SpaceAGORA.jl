@@ -474,4 +474,42 @@ end
     @test_throws "records no effector scopes" run!(checkpointed(entries, plain_directory; resume=true))
 end
 
+# An atmosphere that records which tasks sampled it, to show whether the RHS
+# pre-sample ran on one task or fanned out.
+struct TaskRecordingAtmosphere <: SM.AbstractDensityModel
+    tasks::Set{UInt}
+    lock::ReentrantLock
+end
+SM.SimulationCallbacks.density_model_threadsafe(::TaskRecordingAtmosphere) = true
+function SM.EnvironmentModels.getDensity(m::TaskRecordingAtmosphere, h::Float64, lat::Float64, lon::Float64,
+                                         t::Float64, wind::Bool, p)
+    sleep(0.001)  # long enough for sibling tasks to start before this one returns
+    @lock m.lock push!(m.tasks, objectid(current_task()))
+    return 1.0e-11, 800.0, SVector(0.0, 0.0, 0.0)
+end
+
+@testset "the RHS atmosphere pre-sample follows the run's callback config, not the live environment" begin
+    Threads.nthreads() >= 2 || return @test_skip "needs julia --threads>=2 to fan out"
+    function sampling_tasks(snapshot_mode, run_mode)
+        atmosphere = TaskRecordingAtmosphere(Set{UInt}(), ReentrantLock())
+        args = configuration((InverseSquaredJ2GravityModel(), SM.AerodynamicCoefficientConstant()); density=atmosphere)
+        p = params(args, "auto")
+        # An inactive spacecraft rules out the constellation batch, as above.
+        p.is_active[4] = false
+        knobs = ("SPACEAGORA_DENSITY_CALLBACK_THREAD_THRESHOLD" => "1",
+                 "SPACEAGORA_OUTER_PARALLEL_ACTIVE" => nothing)
+        withenv(knobs..., "SPACEAGORA_DENSITY_CALLBACK_PARALLEL" => snapshot_mode) do
+            p.shared_buffers.callback_env_config[] = SM.SimulationCallbacks._snapshot_callback_env_config(args)
+        end
+        withenv(knobs..., "SPACEAGORA_DENSITY_CALLBACK_PARALLEL" => run_mode) do
+            SE._prefill_environment_samples!(p, 0.0, SE.build_initial_conditions(args).sc; atmosphere=true)
+        end
+        return length(atmosphere.tasks)
+    end
+    # Control: the same ENV fans out when the run's snapshot says so.
+    @test sampling_tasks("on", "on") > 1
+    # The ENV changed after the snapshot; the run keeps what it captured.
+    @test sampling_tasks("off", "on") == 1
+end
+
 end # module EffectorScopeTests

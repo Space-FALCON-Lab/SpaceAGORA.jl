@@ -1455,14 +1455,18 @@ end
     dynamic_effectors::Tuple,
     num_sats::Int
 )::SimulationModel.RhsExecutionPlan
-    # Calibration override: return the pre-measured best plan without heuristic routing.
-    if p !== nothing && hasproperty(p, :shared_buffers)
-        override = p.shared_buffers.rhs_plan_override[]
-        override === nothing || return override
-    end
     env = _rhs_env_config(p)
     penv = _policy_env_config(p)
     forced_mode = env.execution_mode
+    # Calibration override: return the pre-measured best plan without heuristic
+    # routing. An explicit SPACEAGORA_RHS_EXECUTION_MODE and the serial profile
+    # are the user's statement of what to run, so a cached or swept plan must not
+    # replace them.
+    if forced_mode == :auto && !env.profile_forces_serial &&
+       p !== nothing && hasproperty(p, :shared_buffers)
+        override = p.shared_buffers.rhs_plan_override[]
+        override === nothing || return override
+    end
     n_effectors = length(dynamic_effectors)
     active_sats = if p === nothing || !hasproperty(p, :is_active)
         num_sats

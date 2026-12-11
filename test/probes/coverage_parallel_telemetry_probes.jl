@@ -33,8 +33,7 @@ const TV = TelemetryVerification
         PP.R1_b => "R1_b",
         PP.R2 => "R2",
         PP.R3 => "R3",
-        PP.R4 => "R4",
-        PP.R5 => "R5"
+        PP.R7 => "R7"
     )
     for (profile, name_expected) in names_expected
         @test PP.parallel_profile_name(profile) == name_expected
@@ -45,29 +44,25 @@ const TV = TelemetryVerification
     @test PP.parse_parallel_profile("process_outer") == PP.R1_b
     @test PP.parse_parallel_profile("inner_only") == PP.R2
     @test PP.parse_parallel_profile("outer_inner_static") == PP.R3
-    @test PP.parse_parallel_profile("auto_adaptive") == PP.R4
-    @test PP.parse_parallel_profile("full_smart") == PP.R5
-    @test PP.parse_parallel_profile("R4_full_auto") == PP.R5
+    @test PP.parse_parallel_profile("predictive") == PP.R7
+    @test_throws ArgumentError PP.parse_parallel_profile("R5")
     @test PP.parse_parallel_profile(:R0) == PP.R0
     @test PP.parse_parallel_profile(PP.R3) == PP.R3
     @test_throws ArgumentError PP.parse_parallel_profile("not_a_profile")
 
     cfg_r0 = PP.profile_config("R0")
     cfg_r3 = PP.profile_config("R3")
-    cfg_r4 = PP.profile_config("R4")
-    cfg_full = PP.profile_config("R5")
+    cfg_full = PP.profile_config("R7")
     @test cfg_r0.outer_backend == :none
     @test cfg_r3.outer_backend == :auto
-    @test cfg_r4.inner_adaptive == true
-    @test cfg_r4.thermal_mode == "auto"
-    @test cfg_r4.inner_scheduler == "static"
-    @test cfg_full.outer_route_adaptive == true
-    @test cfg_full.label == "r5"
+    @test cfg_full.inner_adaptive == true
+    @test cfg_full.policy_v2 == true
+    @test cfg_full.label == "r7_predictive"
     # Both of these track measured reversals in profile_definitions.jl.
     # inner_scheduler went dynamic -> static in 622ae2a0 (the sweep now measures
     # the scheduler, so a profile constant must not pre-empt it) and this probe
     # was not updated with it. thermal_mode went on -> auto for the same reason:
-    # R5 was the only profile forcing it, and "on" was never measured to beat
+    # an earlier adaptive profile was the only one forcing it, and "on" was never measured to beat
     # "auto" on any workload.
     @test cfg_full.thermal_mode == "auto"
     @test cfg_full.inner_scheduler == "static"
@@ -85,7 +80,7 @@ const TV = TelemetryVerification
     @test env_map_override["SPACEAGORA_OUTER_PARALLEL_ACTIVE"] == "0"
     @test env_map_override["SPACEAGORA_PERF_PARALLEL_BACKEND"] == "none"
     @test env_map_override["SPACEAGORA_RHS_BATCH_PARALLEL"] == "auto"
-    env_pairs_auto = PP.profile_env_pairs("R5"; preserve_existing=false, outer_parallel_active=false)
+    env_pairs_auto = PP.profile_env_pairs("R7"; preserve_existing=false, outer_parallel_active=false)
     env_map_auto = Dict(env_pairs_auto)
     @test env_map_auto["SPACEAGORA_PERF_PARALLEL_BACKEND"] == "auto"
     @test env_map_auto["SPACEAGORA_THERMAL_CALLBACK_PARALLEL"] == "auto"

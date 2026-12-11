@@ -9,7 +9,7 @@ thread budget.
 The pinned parallel routes (`R1a`, `R2` and `R3` in the paper study, which lives
 in the SpaceAGORAParallelizationStudies repository) run whatever
 `_rhs_execution_plan_uncached` in `src/orchestration/simulation/engine/setup.jl`
-decides. The adaptive routes (`R6`, `R7`) run whatever the calibration sweep
+decides. The adaptive route (`R7`) run whatever the calibration sweep
 before the solve measured. Compare the heuristic and calibrated plans at the
 same resource budget before you change either one.
 `docs/architecture/rhs_heuristic_defaults.md` describes the shipped rule and

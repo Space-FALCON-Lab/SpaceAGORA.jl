@@ -28,11 +28,11 @@ None of these scheduling settings changes the configured physical models or
 solver settings. Whether scheduling leaves trajectories unchanged still has to
 be checked for the workload and the native-model history involved.
 
-## The switch
+## The planner
 
 The predictive planner is the only campaign planner. `threads=:auto` and
-`SolverConfig(parallel=true)` both use it; `SPACEAGORA_CAMPAIGN_PLANNER` and the
-learning route planner it used to select were removed.
+`SolverConfig(parallel=true)` both use it; the older learning route planner and the
+`SPACEAGORA_CAMPAIGN_PLANNER` switch that selected it were removed.
 
 ## The plan space
 
@@ -227,8 +227,7 @@ plan; keep them apart when interpreting a benchmark.
 
 ## Online corrections
 
-The predictive path neither reads nor writes the bandit's route-state file. It
-persists bounded corrections to shared model parameters, not rewards for
+The predictive path persists bounded corrections to shared model parameters, not rewards for
 particular plans:
 
 | Parameter | Prior | Observation |

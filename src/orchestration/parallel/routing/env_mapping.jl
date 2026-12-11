@@ -68,11 +68,6 @@ function profile_env_pairs(
             _profile_outer_backend_token(cfg.outer_backend);
             preserve_existing=preserve_existing
         ),
-        "SPACEAGORA_PERF_OUTER_ROUTE_ADAPTIVE" => _env_or_default(
-            "SPACEAGORA_PERF_OUTER_ROUTE_ADAPTIVE",
-            _coerce_env_bool(cfg.outer_route_adaptive);
-            preserve_existing=preserve_existing
-        ),
         "SPACEAGORA_OUTER_PARALLEL_ACTIVE" => _env_or_default(
             "SPACEAGORA_OUTER_PARALLEL_ACTIVE",
             _coerce_env_bool(outer_parallel_active);

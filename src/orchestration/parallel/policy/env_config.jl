@@ -183,7 +183,7 @@ end
 @inline adaptive_policy_enabled()::Bool = parse_bool_env("SPACEAGORA_PARALLEL_POLICY_ADAPTIVE", false)
 
 # SPACEAGORA_PARALLEL_POLICY_V2: the switch for the revised policy behaviours,
-# set by every profile from R6 on (R7 included). Without it the nested-inner
+# set by R7. Without it the nested-inner
 # gate (`_nested_inner_split_pays`), the core-budget Monte Carlo default, the
 # memory-aware process pool and the callback width sweep keep their shipped
 # behaviour.

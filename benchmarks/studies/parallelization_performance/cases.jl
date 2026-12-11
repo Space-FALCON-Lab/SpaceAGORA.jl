@@ -171,7 +171,7 @@ _ppc_gram_perturbation_env!(ARGS)
 const _PPC_GRAM_MODEL_CACHE = Dict{Any, Any}()
 const _PPC_GRAM_MODEL_CACHE_LOCK = ReentrantLock()
 # `get!`'s do-block form is not thread-safe against concurrent *first*
-# population: under outer_threads/full_smart with mc_samples > 1, every MC
+# population: under outer_threads/predictive with mc_samples > 1, every MC
 # sample's ppc_single_config call lands on a different thread at roughly the
 # same time (Threads.@threads in ppc_run_sample_batch), so with a plain Dict
 # multiple threads can all see the entry missing and race to construct

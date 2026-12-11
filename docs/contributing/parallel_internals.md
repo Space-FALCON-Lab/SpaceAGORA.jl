@@ -21,9 +21,8 @@ The parallel runtime is controlled along these axes:
 | Inner scheduler | `static`, `dynamic` | `SPACEAGORA_PARALLEL_POLICY_INNER_SCHEDULER` | Fixed worker assignment or dynamic work stealing |
 | Adaptive policy | `0`, `1` | `SPACEAGORA_PARALLEL_POLICY_ADAPTIVE` | Lets measured run times adjust worker counts and route choices |
 
-`SPACEAGORA_PERF_PARALLEL_BACKEND` and `SPACEAGORA_PERF_OUTER_ROUTE_ADAPTIVE`
-are read only by the benchmark harness
-(`benchmarks/studies/performance_runtime_analysis/`); a profile sets them for
+`SPACEAGORA_PERF_PARALLEL_BACKEND` is read only by the benchmark harness
+(`benchmarks/studies/performance_runtime_analysis/`); a profile sets it for
 it. The package itself takes the outer route from the campaign runners'
 keywords.
 
@@ -37,11 +36,11 @@ performance study.
 A profile is a named bundle of the settings above, defined in
 `src/orchestration/parallel/routing/profile_definitions.jl`.
 `SolverConfig(parallel=true)` runs under `R7`. Apply a profile explicitly with
-`SpaceAGORA.ParallelProfiles.with_parallel_profile(f, "R6")`, or with
-`ParallelConfig(profile="R6")` in a `SimulationEngineConfig`; both expand the
+`SpaceAGORA.ParallelProfiles.with_parallel_profile(f, "R7")`, or with
+`ParallelConfig(profile="R7")` in a `SimulationEngineConfig`; both expand the
 whole bundle. Setting `SPACEAGORA_PARALLEL_PROFILE` on its own does not apply
-a profile. Alone it only names the persisted policy state files and, for
-`R0`, forces a serial right-hand side.
+a profile. Alone it only names the profile in the telemetry and, for `R0`,
+forces a serial right-hand side.
 
 | Profile | Outer route | Inner modes | What it adds |
 |---|---|---|---|
@@ -50,10 +49,12 @@ a profile. Alone it only names the persisted policy state files and, for
 | `R1_b` | process | off | Outer parallelism only, on worker processes |
 | `R2` | serial | auto | Inner parallelism only |
 | `R3` | auto | auto | Heuristic outer route with static inner widths |
-| `R4` | auto, adaptive | auto | The outer-route bandit and the adaptive inner policy |
-| `R5` | auto, adaptive | auto | R4 plus persistent hints and the measured-reward width chooser |
-| `R6` | auto, adaptive | auto | R5 plus `SPACEAGORA_PARALLEL_POLICY_V2` |
-| `R7` | auto, adaptive | auto | R6 plus the predictive campaign planner |
+| `R7` | auto, adaptive | auto | The predictive campaign planner and `SPACEAGORA_PARALLEL_POLICY_V2` |
+
+`R4`, `R5` and `R6`, the earlier adaptive generations (the outer-route bandit,
+persistent hints with a measured-reward width chooser, and the V2 switch on
+top of them), were removed together with those layers. Measurements recorded
+under them stay valid as history but cannot be reproduced from this source.
 
 Pre-solve RHS plan calibration is not part of any profile. It runs, unless
 `SPACEAGORA_RHS_CALIBRATE=off`, on every run with more than one inner thread,
@@ -61,32 +62,25 @@ some dynamic effectors and at least two active spacecraft
 (`_calibrate_rhs_plan_if_needed!` in `engine/rhs_calibration.jl`), and reuses
 a cached result when one exists.
 
-### R6: the revised policy
+### The V2 switch
 
-Everything `R6` changes sits behind one switch,
-`SPACEAGORA_PARALLEL_POLICY_V2`, so that with the switch off it is exactly
-`R5`, and a paired comparison of the two measures the switch alone. Under the
-switch:
+`R7` sets `SPACEAGORA_PARALLEL_POLICY_V2`; the static profiles leave it off, so
+a paired comparison of `R3` against `R7` includes the switch. Under it:
 
-- A Monte Carlo campaign goes to the outer route that finishes it in fewer
+- A Monte Carlo campaign defaults to the outer route that finishes it in fewer
   rounds of concurrent samples. The process route counts its affordable
   workers plus the coordinator's spare threads, which it also fills with
   samples (mixed dispatch; `SPACEAGORA_PARALLEL_MIXED_DISPATCH=0` turns that
   off); the threads route counts the thread budget. `SPACEAGORA_PERF_PROCS`
-  caps the pool. A tie goes to the process route, and the router then spends
-  two campaigns measuring the other route; that is the only trial it forces.
-  Otherwise it does not spend campaigns trying the other route and switches
-  only on history it already holds. With mixed dispatch off, the process route
-  wins when its workers match or exceed the thread budget. A campaign too small
-  to amortize a dispatch round stays on threads, and native GRAM point density
-  takes the process route, as it does without the switch.
+  caps the pool. A campaign too small to amortize a dispatch round stays on
+  threads, and native GRAM point density takes the process route, as it does
+  without the switch.
 - The process pool is sized by memory as well as cores. Each worker is
   charged the coordinator's own resident set (never under 2 GiB) plus a
   per-spacecraft term for native GRAM (2 MiB by default, nothing for the
   offline surrogate), against the machine's memory or its cgroup limit, less
   a reserve and less what the coordinator already holds. The process route is
-  offered only when at least two workers fit, and the split ladder stops at
-  the number that fit. `SPACEAGORA_MEMORY_BUDGET_GB`,
+  offered only when at least two workers fit. `SPACEAGORA_MEMORY_BUDGET_GB`,
   `SPACEAGORA_PERF_WORKER_MEMORY_GB` and `SPACEAGORA_GRAM_SAT_MEMORY_MB`
   override the three terms. The per-spacecraft default comes from short
   missions that did not return their solutions
@@ -94,23 +88,20 @@ switch:
   longer missions, denser saving or samples that return their solutions it
   can be too low, so on a tight memory budget measure a worker and set the
   overrides.
-- On the threads route, the outer split width is learned by racing the
-  candidate widths inside the first campaign of a new workload, with at least
-  three samples per worker per width (`_SPLIT_RACE_ROUNDS`). A campaign too
-  small to race, and every process or mixed campaign, takes the widest split.
-  Widths are never explored one per campaign.
 - A cached "the heuristic won" verdict from RHS plan calibration is honoured
   on long solves instead of re-running the sweep in every process.
-- Callback and effector widths take the static `min(items, budget)`. The
-  density callback also gets a short pre-solve width sweep, and a narrower
-  width is pinned only if it beats the static one by the calibration margin.
+- Callback and effector widths take the static `min(items, budget)`, and an
+  inner split nested under an outer split is declined when its budget cannot
+  cover the items. The density callback also gets a short pre-solve width
+  sweep, and a narrower width is pinned only if it beats the static one by the
+  calibration margin.
 - The coordinator collects garbage before dispatching a campaign, so a
   threaded campaign's heap does not stall the next campaign's process
   dispatch.
 
-Whether `R6` is faster than `R5` depends on the workload, the launch
-configuration and the machine; the lab's recorded comparisons include slower
-cases as well as faster ones. Compare the routes for your workload and
+Whether these are faster than the static profiles depends on the workload, the
+launch configuration and the machine; the lab's recorded comparisons include
+slower cases as well as faster ones. Compare the routes for your workload and
 machine with `scripts/calibration/paired_profile_probe.jl` and
 `scripts/calibration/paired_campaign_probe.jl --src-runner --profile=full`,
 and keep the source revision, configuration, calibration state, the cold or
@@ -119,7 +110,7 @@ measurements and their observed spread rather than a single number.
 
 ### R7: the predictive planner
 
-`R7` is `R6` with the campaign route chosen by a predictive planner. The planner scores the candidate routes for the campaign in front
+`R7` chooses the campaign route with a predictive planner. The planner scores the candidate routes for the campaign in front
 of it (its sample count, spacecraft count, force model and mission length)
 against per-machine calibration constants, and dispatches the route it prices
 as cheapest. The plan is chosen before the first sample. The dispatch guard
@@ -140,7 +131,7 @@ run once per machine, at the thread count you intend to simulate at. It writes
 later run on that machine reads instead of measuring anything itself. `R7`
 applied through a profile, without the flag, does not calibrate; it then
 prices the routes with no model of contention, so run the script before
-comparing `R7` with `R6` on a new machine.
+comparing `R7` with a static profile on a new machine.
 
 ## Environment variables
 

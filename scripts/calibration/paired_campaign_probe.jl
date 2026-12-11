@@ -3,7 +3,7 @@
 # Paired in-process A/B between two routing profiles on a MONTE CARLO CAMPAIGN.
 #
 #   julia --project=. --threads=12 scripts/calibration/paired_campaign_probe.jl \
-#       --cases=montecarlo_mars_aerobraking --a=full_smart --b=outer_inner_static \
+#       --cases=montecarlo_mars_aerobraking --a=predictive --b=outer_inner_static \
 #       --mc-samples=64 --pairs=15
 #
 # scripts/calibration/paired_profile_probe.jl compares single simulations. This probe runs
@@ -37,7 +37,7 @@ using Distributed
 
 # ── CLI ───────────────────────────────────────────────────────────────────────
 cases      = ["montecarlo_mars_aerobraking"]
-a_name     = "full_smart"
+a_name     = "predictive"
 b_name     = "outer_inner_static"
 pairs      = 15
 mc_samples = 64

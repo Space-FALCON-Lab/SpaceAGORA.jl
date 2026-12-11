@@ -26,8 +26,7 @@ const MODE_SPECS = Base.invokelatest(getfield(MODE_SOURCE, :ppc_mode_specs))
 const CHECKED = [
     ("serial", "R0"), ("outer_threads", "R1_a"), ("outer_process", "R1_b"),
     ("inner_only", "R2"), ("outer_inner_static", "R3"),
-    ("outer_inner_adaptive", "R4"), ("full_smart", "R5"),
-    ("policy_v2", "R6"), ("predictive", "R7"),
+    ("predictive", "R7"),
 ]
 const CHECKED_FIELDS = (
     :thermal => :thermal_mode,

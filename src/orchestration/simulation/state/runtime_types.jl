@@ -657,7 +657,7 @@ export RhsEffectorDecision, RhsExecutionPlan
         auto_min_budget_thermal::Int
         adaptive_enabled::Bool
         # SPACEAGORA_PARALLEL_POLICY_V2: the revised nested-inner gate, set by
-        # every profile from R6 on.
+        # R7.
         policy_v2::Bool
     end
 

@@ -209,18 +209,10 @@ function _ladder_env_pairs(
     serial_rung = rung.mode == :serial
     thermal_mode = r5_full_smart ? "on" : matrix.thermal
     inner_scheduler = r5_full_smart ? "dynamic" : "static"
-    measured_reward = r5_full_smart ? "1" : "0"
-    persistent_hints = r5_full_smart ? "1" : "0"
-    persistent_state_persist = r5_full_smart ? "1" : "0"
-    if _smart_ladder_smoke_mode()
-        persistent_hints = "0"
-        persistent_state_persist = "0"
-    end
     pairs = Pair{String, Union{Nothing, String}}[
         "SPACEAGORA_PARALLEL_PROFILE" => (serial_rung ? "R0" : nothing),
         "SPACEAGORA_PERF_PARALLEL_BACKEND" => rung.backend,
         "SPACEAGORA_PARALLEL_POLICY_ADAPTIVE" => (rung.inner_adaptive ? "1" : "0"),
-        "SPACEAGORA_PERF_OUTER_ROUTE_ADAPTIVE" => (rung.outer_route_adaptive ? "1" : "0"),
         "SPACEAGORA_DENSITY_CALLBACK_PARALLEL" => matrix.density,
         "SPACEAGORA_THERMAL_CALLBACK_PARALLEL" => thermal_mode,
         "SPACEAGORA_CONTROL_CALLBACK_PARALLEL" => matrix.control,
@@ -228,9 +220,6 @@ function _ladder_env_pairs(
         "SPACEAGORA_EFFECTOR_PARALLEL" => matrix.effector,
         "SPACEAGORA_RHS_BATCH_PARALLEL" => (serial_rung ? "off" : "auto"),
         "SPACEAGORA_PARALLEL_POLICY_INNER_SCHEDULER" => inner_scheduler,
-        "SPACEAGORA_PARALLEL_POLICY_MEASURED_REWARD" => measured_reward,
-        "SPACEAGORA_PARALLEL_POLICY_PERSISTENT_HINTS" => persistent_hints,
-        "SPACEAGORA_PARALLEL_POLICY_STATE_PERSIST" => persistent_state_persist,
         "SPACEAGORA_PERF_SAVE_TRAJECTORY_FEATHER" => (config.trajectory_output ? "1" : "0"),
         "SPACEAGORA_PERF_INCLUDE_CONTROL_STRESS_PER_ORBIT" => (config.include_control_stress_per_orbit ? "1" : "0"),
         "SPACEAGORA_PERF_CONTROL_STRESS_REPEATS_FULL" => string(config.control_stress_repeats_full),

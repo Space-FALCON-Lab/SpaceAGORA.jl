@@ -3,7 +3,7 @@
 # Paired in-process A/B between two routing profiles.
 #
 #   julia --project=. --threads=12 scripts/calibration/paired_profile_probe.jl \
-#       --cases=gravity_4096_l50,heavy_1024_l50_6hr --a=full_smart --b=inner_only --pairs=15
+#       --cases=gravity_4096_l50,heavy_1024_l50_6hr --a=predictive --b=inner_only --pairs=15
 #
 # Block-ordered samples can confound profile differences with changes in machine
 # state. This probe interleaves the profiles and reports per-pair timing ratios.
@@ -47,9 +47,6 @@ const _MODE_PROFILE = Dict(
     "outer_process" => "R1_b",
     "inner_only" => "R2",
     "outer_inner_static" => "R3",
-    "outer_inner_adaptive" => "R4",
-    "full_smart" => "R5",
-    "policy_v2" => "R6",
     "predictive" => "R7",
 )
 
@@ -61,7 +58,7 @@ function mode_env(name::String)::Dict{String, String}
     # Pre-solve plan calibration follows the profile's adaptive flag, matching
     # modes.jl: the static profiles measure one fixed route, the adaptive ones
     # are meant to exercise everything they ship with.
-    adaptive = profile in ("R4", "R5", "R6", "R7")
+    adaptive = profile == "R7"
     envd["SPACEAGORA_RHS_CALIBRATE"] = adaptive ? "auto" : "off"
     return merge(_COMMON, envd)
 end
@@ -182,7 +179,7 @@ end
 
 # ── CLI ───────────────────────────────────────────────────────────────────────
 cases = ["gravity_4096_l50"]
-a_name, b_name, pairs = "full_smart", "inner_only", 15
+a_name, b_name, pairs = "predictive", "inner_only", 15
 # Applied on top of profile B, so a single mechanism can be isolated by running
 # the same profile on both sides with one setting reverted on B. If B wins
 # significantly, that setting is what the profile is paying for.

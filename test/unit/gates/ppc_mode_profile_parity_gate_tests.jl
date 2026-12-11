@@ -112,21 +112,21 @@ end
                 @test rejects(run_gate(repo, fixture), "mode \"outer_threads\" sets scheduler=\"dynamic\"")
             end
             changed = replace_once(modes,
-                "            name=\"full_smart\",",
-                "            name=\"full_smart\",\n            # Preserved constructor layout.\n")
+                "            name=\"predictive\",",
+                "            name=\"predictive\",\n            # Preserved constructor layout.\n")
             with_text(modes_path, changed) do
                 @test isnothing(run_gate(repo, fixture).failure)
             end
-            full_smart = match(r"        \"full_smart\" => PPCModeSpec\(.*?\n        \),"s, modes).match
-            changed = replace_once(modes, full_smart,
-                replace_once(full_smart, "thermal=\"auto\"", "thermal=string(:on)"))
+            predictive = match(r"        \"predictive\" => PPCModeSpec\(.*?\n        \),"s, modes).match
+            changed = replace_once(modes, predictive,
+                replace_once(predictive, "thermal=\"auto\"", "thermal=string(:on)"))
             with_text(modes_path, changed) do
-                @test rejects(run_gate(repo, fixture), "mode \"full_smart\" sets thermal=\"on\"")
+                @test rejects(run_gate(repo, fixture), "mode \"predictive\" sets thermal=\"on\"")
             end
-            changed = replace_once(modes, full_smart,
-                replace_once(full_smart, "scheduler=\"static\"", "scheduler=\"dynamic\""))
+            changed = replace_once(modes, predictive,
+                replace_once(predictive, "scheduler=\"static\"", "scheduler=\"dynamic\""))
             with_text(modes_path, changed) do
-                @test rejects(run_gate(repo, fixture), "mode \"full_smart\" sets scheduler=\"dynamic\"")
+                @test rejects(run_gate(repo, fixture), "mode \"predictive\" sets scheduler=\"dynamic\"")
             end
             # The serial constructor omits scheduler and must inherit its actual default.
             changed = replace_once(modes, "scheduler::String = \"static\"",
@@ -146,16 +146,16 @@ end
             with_text(modes_path, changed) do
                 @test rejects(run_gate(repo, fixture), "mode \"serial\" has invalid profile \"unknown\"")
             end
-            changed = replace_once(modes, "        profile=\"R0\",", "        profile=\"R5\",")
+            changed = replace_once(modes, "        profile=\"R0\",", "        profile=\"R3\",")
             with_text(modes_path, changed) do
-                @test rejects(run_gate(repo, fixture), "mode \"serial\" names profile \"R5\" but requires R0")
+                @test rejects(run_gate(repo, fixture), "mode \"serial\" names profile \"R3\" but requires R0")
             end
-            # R5 and R6 share the checked values but retain distinct identities.
+            # A mode keeps the identity of the profile it was written for.
             changed = replace_once(modes,
-                "            name=\"full_smart\",\n            profile=\"R5\",",
-                "            name=\"full_smart\",\n            profile=\"R6\",")
+                "            name=\"predictive\",\n            profile=\"R7\",",
+                "            name=\"predictive\",\n            profile=\"R3\",")
             with_text(modes_path, changed) do
-                @test rejects(run_gate(repo, fixture), "mode \"full_smart\" names profile \"R6\" but requires R5")
+                @test rejects(run_gate(repo, fixture), "mode \"predictive\" names profile \"R3\" but requires R7")
             end
         end
 

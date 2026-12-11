@@ -100,9 +100,8 @@ once a route is chosen:
 ## Reproducible routing
 
 To keep route decisions the same across repeated benchmark runs, fix the route
-and policy controls for the run, such as `SPACEAGORA_PERF_PARALLEL_BACKEND`,
-`SPACEAGORA_PERF_OUTER_ROUTE_ADAPTIVE` and
-`SPACEAGORA_PARALLEL_POLICY_ADAPTIVE`, and set a fixed
+and policy controls for the run, such as `SPACEAGORA_PERF_PARALLEL_BACKEND`
+and `SPACEAGORA_PARALLEL_POLICY_ADAPTIVE`, and set a fixed
 `SPACEAGORA_PERF_MACHINE_LABEL`.
 
 ## Shared depot

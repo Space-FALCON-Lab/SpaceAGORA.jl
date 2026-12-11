@@ -1,7 +1,7 @@
 using Test
 using SpaceAGORA
 
-# SPACEAGORA_PARALLEL_POLICY_V2 / profile R6: the revised inner-policy and
+# SPACEAGORA_PARALLEL_POLICY_V2 / profile R7: the revised inner-policy and
 # outer-route behaviours, each asserted against the shipped behaviour it
 # replaces so the switch is demonstrably the only difference.
 
@@ -16,50 +16,26 @@ function _v2_feat(; samples = 64)
     )
 end
 
-@testset "R6 is R5 plus the V2 switch" begin
-    @test PPr.parse_parallel_profile("R6") === PPr.R6
-    @test PPr.parse_parallel_profile("policy_v2") === PPr.R6
-    @test PPr.parallel_profile_name(PPr.R6) == "R6"
-    r5 = PPr.profile_config(PPr.R5)
-    r6 = PPr.profile_config(PPr.R6)
-    @test r6.policy_v2 && !r5.policy_v2
-    # Everything else identical, by construction.
-    for name in fieldnames(PPr.ParallelProfileConfig)
-        name in (:profile, :label, :policy_v2) && continue
-        @test getfield(r5, name) == getfield(r6, name)
-    end
-    pairs5 = Dict(PPr.profile_env_pairs(PPr.R5; preserve_existing = false))
-    pairs6 = Dict(PPr.profile_env_pairs(PPr.R6; preserve_existing = false))
-    @test pairs5["SPACEAGORA_PARALLEL_POLICY_V2"] == "0"
-    @test pairs6["SPACEAGORA_PARALLEL_POLICY_V2"] == "1"
-    @test pairs6["SPACEAGORA_PARALLEL_PROFILE"] == "R6"
-    # The switch is the only env-level difference.
-    diffs = [k for k in keys(pairs6) if pairs5[k] != pairs6[k]]
-    @test Set(diffs) == Set(["SPACEAGORA_PARALLEL_POLICY_V2", "SPACEAGORA_PARALLEL_PROFILE"])
-end
-
-@testset "R7 is R6 plus the predictive planner" begin
+@testset "R7 is the only adaptive profile and carries the V2 switch" begin
     @test PPr.parse_parallel_profile("R7") === PPr.R7
     @test PPr.parse_parallel_profile("r7_predictive") === PPr.R7
     @test PPr.parse_parallel_profile("predictive") === PPr.R7
     @test PPr.parallel_profile_name(PPr.R7) == "R7"
-    r6 = PPr.profile_config(PPr.R6)
+    # The removed adaptive generations are rejected rather than aliased.
+    for removed in ("R4", "R5", "R6", "full_smart", "policy_v2")
+        @test_throws ArgumentError PPr.parse_parallel_profile(removed)
+    end
     r7 = PPr.profile_config(PPr.R7)
     @test r7.label == "r7_predictive"
-    # R7 keeps the V2 switch: it is R6 plus a planner, not an alternative to it.
     @test r7.policy_v2
-    # Everything else identical, by construction.
-    for name in fieldnames(PPr.ParallelProfileConfig)
-        name in (:profile, :label) && continue
-        @test getfield(r6, name) == getfield(r7, name)
-    end
-    pairs6 = Dict(PPr.profile_env_pairs(PPr.R6; preserve_existing = false))
+    @test r7.inner_adaptive
+    @test r7.inner_scheduler == "static"
     pairs7 = Dict(PPr.profile_env_pairs(PPr.R7; preserve_existing = false))
     @test pairs7["SPACEAGORA_PARALLEL_POLICY_V2"] == "1"
     @test pairs7["SPACEAGORA_PARALLEL_PROFILE"] == "R7"
-    # The profile name is the only env-level difference from R6.
-    diffs = [k for k in keys(pairs7) if pairs6[k] != pairs7[k]]
-    @test Set(diffs) == Set(["SPACEAGORA_PARALLEL_PROFILE"])
+    # The static profiles leave the switch off.
+    pairs3 = Dict(PPr.profile_env_pairs(PPr.R3; preserve_existing = false))
+    @test pairs3["SPACEAGORA_PARALLEL_POLICY_V2"] == "0"
 end
 
 @testset "The switch is snapshotted, default off" begin

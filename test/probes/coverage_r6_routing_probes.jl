@@ -456,59 +456,13 @@ end
     end
 end
 
-@testset "R6 coverage: campaign route state path, persistence and density families" begin
-    tn = Base.Threads.nthreads()
-    withenv("SPACEAGORA_OUTER_ROUTE_STATE_PATH" => nothing, "SPACEAGORA_PARALLEL_PROFILE" => "R6",
-            "SPACEAGORA_PERF_MACHINE_LABEL" => "r6cov") do
-        path = _R6_SC.campaign_route_state_path()
-        @test isabspath(path)
-        @test occursin("outer_route_state_", basename(path))
-        @test occursin("r6cov", basename(path))
-        @test endswith(basename(path), "_t$(tn).toml")
-    end
-    withenv("SPACEAGORA_OUTER_ROUTE_STATE_PATH" => joinpath("rel", "state.toml")) do
-        path = _R6_SC.campaign_route_state_path()
-        @test isabspath(path)
-        @test endswith(path, joinpath("rel", "state.toml"))
-    end
-
-    dir = mktempdir()
-    st = _R6_PP.OuterRouteState()
-    try
-        bad = joinpath(dir, "bad.toml")
-        write(bad, "not = [toml\n")
-        withenv("SPACEAGORA_PARALLEL_POLICY_STATE_PERSIST" => "1", "SPACEAGORA_OUTER_ROUTE_STATE_PATH" => bad) do
-            _R6_SC.reset_campaign_route_state_persistence!()
-            @test _R6_SC.ensure_campaign_route_state_loaded!(st) === nothing   # malformed: cold start
-            @test _R6_SC.ensure_campaign_route_state_loaded!(st) === nothing   # loaded once per process
-        end
-        good = joinpath(dir, "good.toml")
-        feat = _R6_SC.campaign_route_features(samples = 8, n_sats = 1, density_family = "none", mission_time_s = 60.0)
-        _R6_PP.record_outer_route_feedback!(st, feat; route = :threads, successes = 8, failures = 0,
-                                            elapsed_success_s = 1.0, discard_cold_observation = false)
-        sig = _R6_PP.outer_route_signature(feat)
-        @test haskey(_R6_PP.outer_route_stats_snapshot(st, sig), :threads)
-        withenv("SPACEAGORA_PARALLEL_POLICY_STATE_PERSIST" => "1", "SPACEAGORA_OUTER_ROUTE_STATE_PATH" => good) do
-            @test _R6_SC.save_campaign_route_state(st) === nothing
-            @test isfile(good)
-            st2 = _R6_PP.OuterRouteState()
-            _R6_SC.reset_campaign_route_state_persistence!()
-            @test _R6_SC.ensure_campaign_route_state_loaded!(st2) === nothing
-            @test haskey(_R6_PP.outer_route_stats_snapshot(st2, sig), :threads)
-        end
-        withenv("SPACEAGORA_PARALLEL_POLICY_STATE_PERSIST" => "0") do
-            @test _R6_SC.save_campaign_route_state(st) === nothing
-        end
-    finally
-        _R6_SC.reset_campaign_route_state_persistence!()
-    end
-
+@testset "R6 coverage: campaign density families" begin
     surrogate = _R6_ENV.GRAMAtmosphereModelSurrogate(ExponentialAtmosphereModel(EARTH), "surrogate.toml", nothing)
     @test _R6_SC._campaign_density_family(surrogate) == "gram_surrogate"
     @test _R6_SC._campaign_density_family(ExponentialAtmosphereModel(EARTH)) == "exponential"
     @test _R6_SC._campaign_density_family(NoAtmosphereModel()) == "none"
     # Each shipped model family has its own route-signature label, so campaigns
-    # on different atmospheres never share route statistics.
+    # on different atmospheres never share a planner signature.
     @test _R6_SC._campaign_density_family(_R6_ENV.GRAMAtmosphereModel(Ref{Any}(nothing))) == "gram_point"
     @test _R6_SC._campaign_density_family(_R6_ENV.PolynomialFitAtmosphereModel([0.0, -1.0])) == "polyfit"
     @test _R6_SC._campaign_density_family(_R6_ENV.NRLMSISE00AtmosphereModel()) == "nrlmsise00"

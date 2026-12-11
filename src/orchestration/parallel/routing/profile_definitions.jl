@@ -49,9 +49,6 @@ Base.@kwdef struct ParallelProfileConfig
     persistent_state_persist::Bool = false
     # SPACEAGORA_PARALLEL_POLICY_V2; true for R6 and R7.
     policy_v2::Bool = false
-    # SPACEAGORA_CAMPAIGN_PLANNER: which planner chooses the campaign route.
-    # "bandit" is the shipped behavior of R5 and R6; "predictive" is R7.
-    campaign_planner::String = "bandit"
 end
 
 """
@@ -271,7 +268,6 @@ function profile_config(profile_in)::ParallelProfileConfig
         adaptive_measured_reward=true,
         persistent_hints=true,
         persistent_state_persist=true,
-        policy_v2=(profile == R6 || profile == R7),
-        campaign_planner=(profile == R7 ? "predictive" : "bandit")
+        policy_v2=(profile == R6 || profile == R7)
     )
 end

@@ -1190,7 +1190,7 @@ function ppc_single_config(case_name::String, cfg::PPCConfig; seed::Int=cfg.seed
         # many small samples, inner for few large ones -- and 32x32 is deliberately
         # the ambiguous middle. Identical answers across all three would say the
         # split is derived from the outer decision rather than selected, which is
-        # what _campaign_route_plan's inner_thread_budget = fld(nthreads, workers)
+        # what the planner's inner_thread_budget = fld(nthreads, workers)
         # suggests and what this case exists to test.
         #
         # Physics matches interact_<N>sat_1hr exactly (degree 50 harmonics,

@@ -30,12 +30,9 @@ be checked for the workload and the native-model history involved.
 
 ## The switch
 
-`SPACEAGORA_CAMPAIGN_PLANNER` selects `bandit` (the default, the learning route
-planner) or `predictive`. `campaign_planner_mode()` reads it on every call, so a
-`withenv` block around one campaign selects the planner for that campaign. An
-unrecognized value throws an `ArgumentError`. The parallel profile `R7` is
-profile `R6` with `SPACEAGORA_CAMPAIGN_PLANNER=predictive` and every other
-setting unchanged.
+The predictive planner is the only campaign planner. `threads=:auto` and
+`SolverConfig(parallel=true)` both use it; `SPACEAGORA_CAMPAIGN_PLANNER` and the
+learning route planner it used to select were removed.
 
 ## The plan space
 

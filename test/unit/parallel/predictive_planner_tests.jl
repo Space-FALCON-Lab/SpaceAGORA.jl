@@ -52,35 +52,6 @@ function _chosen(; n, threads, pool, local_cap = max(0, threads - 1),
         constants = constants, config = config).chosen
 end
 
-@testset "campaign_planner_mode is the switch, and bandit is the default" begin
-    withenv("SPACEAGORA_CAMPAIGN_PLANNER" => nothing) do
-        @test SCamp.campaign_planner_mode() === :bandit
-    end
-    withenv("SPACEAGORA_CAMPAIGN_PLANNER" => "") do
-        @test SCamp.campaign_planner_mode() === :bandit
-    end
-    withenv("SPACEAGORA_CAMPAIGN_PLANNER" => "bandit") do
-        @test SCamp.campaign_planner_mode() === :bandit
-    end
-    for value in ("predictive", "PREDICTIVE", " Predictive ")
-        withenv("SPACEAGORA_CAMPAIGN_PLANNER" => value) do
-            @test SCamp.campaign_planner_mode() === :predictive
-        end
-    end
-    # An unrecognized value must not fall back to a planner the caller did not
-    # ask for: a typo in a profile's env would otherwise run the other one.
-    withenv("SPACEAGORA_CAMPAIGN_PLANNER" => "r7") do
-        err = try
-            SCamp.campaign_planner_mode(); nothing
-        catch e
-            e
-        end
-        @test err isa ArgumentError
-        @test occursin("bandit", sprint(showerror, err))
-        @test occursin("predictive", sprint(showerror, err))
-    end
-end
-
 @testset "PredictivePlannerConfig reads env, keywords override, bad values throw" begin
     withenv("SPACEAGORA_PREDICTIVE_MARGIN" => nothing,
             "SPACEAGORA_PREDICTIVE_GUARD_FACTOR" => nothing,

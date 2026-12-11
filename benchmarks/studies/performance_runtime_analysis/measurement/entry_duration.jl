@@ -91,7 +91,6 @@ function run_entry_duration_sweep(spec::ProfileSpec, cases::Vector{BenchmarkCase
 
         for (idx, base_case) in enumerate(selected)
             println("  measured scenario $(idx)/$(length(selected)) = $(base_case.name)")
-            _record_outer_route_feedback!(base_case, scenario_rows[idx]; route=chosen_routes[idx])
             append!(rows, scenario_rows[idx])
             for log_line in scenario_logs[idx]
                 println(log_line)
@@ -113,7 +112,6 @@ function run_entry_duration_sweep(spec::ProfileSpec, cases::Vector{BenchmarkCase
         end
         for (idx, base_case) in enumerate(selected)
             println("  measured scenario $(idx)/$(length(selected)) = $(base_case.name)")
-            _record_outer_route_feedback!(base_case, scenario_results[idx].rows; route=:process)
             append!(rows, scenario_results[idx].rows)
             for log_line in scenario_results[idx].logs
                 println(log_line)
@@ -155,7 +153,6 @@ function run_entry_duration_sweep(spec::ProfileSpec, cases::Vector{BenchmarkCase
         for (idx, base_case) in enumerate(selected)
             println("  measured scenario $(idx)/$(length(selected)) = $(base_case.name)")
             route = idx in serial_indices ? :none : :threads
-            _record_outer_route_feedback!(base_case, scenario_rows[idx]; route=route)
             append!(rows, scenario_rows[idx])
             for log_line in scenario_logs[idx]
                 println(log_line)
@@ -171,7 +168,6 @@ function run_entry_duration_sweep(spec::ProfileSpec, cases::Vector{BenchmarkCase
                 outer_route=:none,
                 run_role="measured"
             )
-            _record_outer_route_feedback!(base_case, local_rows; route=:none)
             append!(rows, local_rows)
             for log_line in local_logs
                 println(log_line)

@@ -163,8 +163,6 @@ const TV = TelemetryVerification
     @test occursin("sat=5p", PP.outer_route_signature(PP.OuterRouteFeatures(n_sats=7, n_links=10, mission_time_s=10_000.0)))
 
     tune = PP.OuterRouteTuning(
-        adaptive_enabled=true,
-        adaptive_min_samples=2,
         spice_constellation_min_sats=4,
         mc_process_min_samples=16,
         mc_process_min_mission_s=3_600.0
@@ -186,7 +184,7 @@ const TV = TelemetryVerification
     # constants.
     @test PP.default_outer_route(f_mc; tuning=tune, machine_class=:large, threads_available=true, parallel_enabled=true) == :threads
     @test PP.default_outer_route(f_mc_small; tuning=tune, machine_class=:small, threads_available=true, parallel_enabled=true) == :threads
-    # ...but the process route must stay a CANDIDATE, or the bandit could never
+    # ...but the process route must stay a CANDIDATE, or the planner could never
     # rediscover it on a machine or workload where it wins, and the reversal
     # above would be permanent and unfalsifiable.
     @test :process in PP.outer_route_candidates(f_mc; tuning=tune, machine_class=:large, threads_available=true, parallel_enabled=true)
@@ -223,80 +221,6 @@ const TV = TelemetryVerification
     @test !(:threads in cand_gram)
     @test !(:process in cand_gram_sur)
 
-    state = PP.OuterRouteState()
-    @test isempty(PP.outer_route_stats_snapshot(state, sig))
-
-    # Arm symbols are deliberately unrestricted. This assertion used to require
-    # that an unrecognised route be dropped, and e6dc7539 removed the
-    # restriction on purpose so the split selector could reuse the route
-    # bandit wholesale -- same bucket, same statistics, same confidence
-    # handling, same persistence -- by naming its arms split_<route>_w<N>.
-    # The probe was not updated with it. Recording an arbitrary arm is now the
-    # documented behaviour, so assert that rather than its opposite.
-    PP.record_outer_route_feedback!(state, f_heavy; route=:bad_route, successes=1, failures=0, tuning=tune)
-    @test haskey(PP.outer_route_stats_snapshot(state, sig), :bad_route)
-
-    # What actually keeps split arms from polluting route statistics is the
-    # signature namespace, not arm validation: record_outer_split_feedback!
-    # passes signature_prefix="split|", so split arms are invisible to a
-    # snapshot taken on the bare signature and visible under the prefixed one.
-    # That is the invariant worth pinning, and nothing covered it before.
-    state_split = PP.OuterRouteState()
-    PP.record_outer_split_feedback!(
-        state_split, f_heavy;
-        route=:threads, workers=4, successes=2, failures=0,
-        elapsed_success_s=10.0, tuning=tune
-    )
-    @test isempty(PP.outer_route_stats_snapshot(state_split, sig))
-    split_snap = PP.outer_route_stats_snapshot(state_split, "split|" * sig)
-    @test haskey(split_snap, Symbol("split_threads_w4"))
-    @test split_snap[Symbol("split_threads_w4")].samples == 2
-
-    PP.record_outer_route_feedback!(state, f_heavy; route=:threads, successes=2, failures=0, elapsed_success_s=100.0, tuning=tune)
-    PP.record_outer_route_feedback!(state, f_heavy; route=:process, successes=2, failures=0, elapsed_success_s=10.0, tuning=tune)
-    PP.record_outer_route_feedback!(state, f_heavy; route=:none, successes=2, failures=0, elapsed_success_s=200.0, tuning=tune)
-    snap = PP.outer_route_stats_snapshot(state, sig)
-    @test haskey(snap, :threads)
-    @test haskey(snap, :process)
-    @test haskey(snap, :none)
-    @test snap[:threads].samples == 2
-    @test snap[:process].success_rate == 1.0
-
-    state_var = PP.OuterRouteState()
-    PP.record_outer_route_feedback!(
-        state_var,
-        f_heavy;
-        route=:threads,
-        successes=2,
-        failures=0,
-        elapsed_success_s=10.0,
-        elapsed_success_sq_sum_s=58.0,
-        tuning=tune
-    )
-    snap_var = PP._outer_route_stats_snapshot_internal(state_var, sig)
-    @test isapprox(snap_var[:threads].mean_s, 5.0; atol=1e-12, rtol=0.0)
-    @test snap_var[:threads].std_s > 0.0
-
-    chosen_default = PP.select_outer_route!(
-        state,
-        f_heavy;
-        tuning=PP.OuterRouteTuning(adaptive_enabled=false),
-        machine_class=:large,
-        threads_available=true,
-        parallel_enabled=true
-    )
-    @test chosen_default == :process
-
-    chosen_adaptive = PP.select_outer_route!(
-        state,
-        f_heavy;
-        tuning=tune,
-        machine_class=:large,
-        threads_available=true,
-        parallel_enabled=true
-    )
-    @test chosen_adaptive == :process
-
     f_variant = PP.OuterRouteFeatures(
         category="deterministic",
         n_sats=3,
@@ -314,20 +238,8 @@ const TV = TelemetryVerification
         dynamic_effector_count=5,
         effector_cost_class="heavy"
     )
-    sig_variant = PP.outer_route_signature(f_variant)
-    @test isempty(PP.outer_route_stats_snapshot(state, sig_variant))
     @test PP.default_outer_route(f_variant; tuning=tune, machine_class=:small, threads_available=true, parallel_enabled=true) == :process
-    chosen_fallback = PP.select_outer_route!(
-        state,
-        f_variant;
-        tuning=tune,
-        machine_class=:small,
-        threads_available=true,
-        parallel_enabled=true
-    )
-    @test chosen_fallback == :process
-
-    # Drive unhit route-bucket and adaptive-selection branches.
+    # Drive unhit route-bucket branches.
     @test_throws ArgumentError PP._profile_outer_backend_token(:unsupported_backend)
     @test PP._route_max_link_bucket(2) == "2"
     @test PP._route_max_link_bucket(6) == "5_8"
@@ -350,12 +262,6 @@ const TV = TelemetryVerification
     @test PP._route_count_bucket(3) == "2_3"
     @test PP._route_count_bucket(9) == "7p"
     @test PP._route_effector_cost_bucket("") == "unknown"
-
-    sparse_state = PP.OuterRouteState()
-    lock(sparse_state.lock) do
-        sparse_state.history["empty_sig"] = Dict(:threads => PP.OuterRouteStats(samples=0, successes=0, failures=0, elapsed_sum_s=0.0))
-    end
-    @test isempty(PP.outer_route_stats_snapshot(sparse_state, "empty_sig"))
 
     @test PP._priority_outer_route_montecarlo(
         f_mc,
@@ -383,88 +289,6 @@ const TV = TelemetryVerification
     f_machine_choice = PP.OuterRouteFeatures(category="deterministic", n_sats=1, n_links=2, mission_time_s=3_000.0, has_control=true)
     @test PP.default_outer_route(f_machine_choice; tuning=tune, machine_class=:large, threads_available=true, parallel_enabled=true) == :process
     @test PP.default_outer_route(f_machine_choice; tuning=tune, machine_class=:small, threads_available=true, parallel_enabled=true) == :threads
-
-    @test PP._route_ranked_candidates([:threads, :custom], :none) == [:threads, :custom]
-    under_sampled = PP._under_sampled_candidate(
-        [:threads, :none],
-        Dict(
-            :threads => (samples=3, mean_s=10.0, success_rate=1.0),
-            :none => (samples=0, mean_s=Inf, success_rate=0.0)
-        ),
-        :threads,
-        2
-    )
-    @test under_sampled == :none
-    best_valid = PP._best_candidate(
-        [:threads, :none],
-        Dict(
-            :threads => (samples=2, mean_s=Inf, success_rate=1.0),
-            :none => (samples=2, mean_s=3.0, success_rate=0.5)
-        )
-    )
-    @test best_valid == :none
-    best_tie = PP._best_candidate(
-        [:threads, :process],
-        Dict(
-            :threads => (samples=2, mean_s=2.0, success_rate=0.1),
-            :process => (samples=2, mean_s=2.0, success_rate=0.9)
-        )
-    )
-    @test best_tie == :process
-    best_conf = PP._best_candidate_confidence(
-        [:threads, :process],
-        Dict(
-            :threads => (samples=8, mean_s=5.0, success_rate=1.0, std_s=0.05),
-            :process => (samples=8, mean_s=5.0, success_rate=1.0, std_s=1.5)
-        ),
-        :threads,
-        1.25
-    )
-    @test best_conf.route == :process
-    @test best_conf.confidence_s >= 0.0
-    @test best_conf.regret_s >= 0.0
-
-    state_explore = PP.OuterRouteState()
-    PP.record_outer_route_feedback!(state_explore, f_machine_choice; route=:threads, successes=2, failures=0, elapsed_success_s=5.0, tuning=tune)
-    chosen_default_not_candidate = PP.select_outer_route!(
-        state_explore,
-        f_machine_choice;
-        tuning=PP.OuterRouteTuning(adaptive_enabled=true, adaptive_min_samples=2, trace=true),
-        machine_class=:large,
-        threads_available=true,
-        parallel_enabled=true
-    )
-    @test chosen_default_not_candidate == :none
-
-    mktempdir() do tmp
-        cache_path = joinpath(tmp, "outer_route_state.toml")
-        saved = PP.save_outer_route_state(state, cache_path; metadata=Dict("profile" => "quick"))
-        @test isfile(cache_path)
-        @test saved.rows >= 3
-        @test saved.signatures >= 1
-        parsed_cache = TOML.parsefile(cache_path)
-        rows_cache = get(parsed_cache, "history", Any[])
-        @test any(row -> haskey(get(row, "stats", Dict{String, Any}()), "elapsed_sq_sum_s"), rows_cache)
-
-        loaded_state = PP.OuterRouteState()
-        loaded = PP.load_outer_route_state!(loaded_state, cache_path; replace=true)
-        @test loaded.rows >= 3
-        snap_loaded = PP.outer_route_stats_snapshot(loaded_state, sig)
-        @test snap_loaded[:process].samples == snap[:process].samples
-        @test snap_loaded[:threads].samples == snap[:threads].samples
-
-        PP.record_outer_route_feedback!(loaded_state, f_heavy; route=:process, successes=1, failures=0, elapsed_success_s=1.0, tuning=tune)
-        merged = PP.load_outer_route_state!(loaded_state, cache_path; replace=false)
-        @test merged.rows >= 3
-        snap_merged = PP.outer_route_stats_snapshot(loaded_state, sig)
-        # The restored arm carries one observation, so the live record above is
-        # its second: cold eviction replaces the restored history with that one
-        # sample, and the merge then adds the file's samples back once.
-        @test snap_merged[:process].samples == snap[:process].samples + 1
-    end
-
-    PP.reset_outer_route_state!(state)
-    @test isempty(PP.outer_route_stats_snapshot(state, sig))
 end
 
 @testset "TelemetryVerification Coverage Probes" begin

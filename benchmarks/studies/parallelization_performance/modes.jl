@@ -124,7 +124,7 @@ function ppc_mode_specs()::Dict{String, PPCModeSpec}
         "outer_inner_adaptive" => PPCModeSpec(
             name="outer_inner_adaptive",
             profile="R4",
-            # "auto" hands the outer-route choice to select_outer_route!, which
+            # "auto" hands the outer-route choice to the campaign planner, which
             # is what R4 declares (profile_definitions.jl: outer_backend=:auto).
             # It was pinned to "threads" here, which silently removed the
             # process route from R4/R5's reachable set. See

@@ -87,12 +87,11 @@ const PF_CONSTANTS_PATH = joinpath(PF_TMP, "cost_constants_test.toml")
 const PF_CALIBRATIONS = Ref(0)
 pf_calibrate() = (PF_CALIBRATIONS[] += 1; PF_PC.calibrate_machine(k = 1))
 
-# The flag turns on persisted policy state (hints, RHS calibration, route
-# state, planner corrections); point all of it at the scratch directory too.
+# The flag turns on persisted policy state (hints, RHS calibration, planner
+# corrections); point all of it at the scratch directory too.
 const PF_ISOLATION = [
     "SPACEAGORA_PARALLEL_POLICY_STATE_PATH" => joinpath(PF_TMP, "policy_state.toml"),
     "SPACEAGORA_RHS_CALIBRATION_PATH" => joinpath(PF_TMP, "rhs_calibration.toml"),
-    "SPACEAGORA_OUTER_ROUTE_STATE_PATH" => joinpath(PF_TMP, "outer_route_state.toml"),
     "SPACEAGORA_CAMPAIGN_CORRECTIONS_PATH" => joinpath(PF_TMP, "campaign_corrections.toml"),
 ]
 
@@ -104,7 +103,7 @@ withenv(PF_ISOLATION...) do
     @test SpaceAGORA.SolverConfig === PF_SM.SolverConfig
     # The flag's profile is R7, applied with preserve_existing=false.
     @test PF_PR.PARALLEL_FLAG_PROFILE === PF_PR.R7
-    withenv("SPACEAGORA_CAMPAIGN_PLANNER" => "bandit", "SPACEAGORA_PARALLEL_POLICY_V2" => "0") do
+    withenv("SPACEAGORA_PARALLEL_POLICY_V2" => "0") do
         @test Dict(PF_PR.parallel_flag_env_pairs()) ==
               Dict(PF_PR.profile_env_pairs(PF_PR.R7; preserve_existing = false))
     end
@@ -171,7 +170,6 @@ end
     path = joinpath(PF_TMP, "single", "constants.toml")
     withenv("SPACEAGORA_COST_CONSTANTS_PATH" => path,
             # Stale shell values the flag must override for the run and restore after.
-            "SPACEAGORA_CAMPAIGN_PLANNER" => "bandit",
             "SPACEAGORA_PARALLEL_POLICY_V2" => "0",
             "SPACEAGORA_OUTER_PARALLEL_ACTIVE" => nothing) do
         before = pf_env_snapshot()
@@ -184,7 +182,6 @@ end
         for (k, v) in expected
             @test inside[k] == v
         end
-        @test inside["SPACEAGORA_CAMPAIGN_PLANNER"] == "predictive"
         @test inside["SPACEAGORA_PARALLEL_POLICY_V2"] == "1"
         @test pf_env_snapshot() == before
         # First parallel run on a "machine" without constants: calibrated once.
@@ -200,7 +197,7 @@ end
             extra_callbacks = (pf_throwing_probe(),))
         @test pf_env_snapshot() == before
         @test_throws ErrorException PF_SE._with_parallel_flag(true) do
-            @test ENV["SPACEAGORA_CAMPAIGN_PLANNER"] == "predictive"
+            @test ENV["SPACEAGORA_PARALLEL_POLICY_V2"] == "1"
             error("inside the flag scope")
         end
         @test pf_env_snapshot() == before
@@ -209,14 +206,13 @@ end
 
 @testset "parallel=true through a SimulationEngineConfig" begin
     withenv("SPACEAGORA_COST_CONSTANTS_PATH" => PF_CONSTANTS_PATH,
-            "SPACEAGORA_CAMPAIGN_PLANNER" => nothing) do
+            "SPACEAGORA_PARALLEL_POLICY_V2" => nothing) do
         PF_PC.ensure_machine_constants!(path = PF_CONSTANTS_PATH, calibrate = pf_calibrate)
         before = pf_env_snapshot()
         engine_on = PF_SE.SimulationEngineConfig(solver = PF_SM.SolverConfig(parallel = true))
 
         seen = Any[]
         run_simulation(engine_on, pf_config(); extra_callbacks = (pf_env_probe(seen),))
-        @test only(seen)["SPACEAGORA_CAMPAIGN_PLANNER"] == "predictive"
         @test only(seen)["SPACEAGORA_PARALLEL_POLICY_V2"] == "1"
         @test pf_env_snapshot() == before
 
@@ -225,12 +221,12 @@ end
         seen_off = Any[]
         run_simulation(engine_on, pf_config(solver_config = PF_SM.SolverConfig(parallel = false));
                        extra_callbacks = (pf_env_probe(seen_off),))
-        @test only(seen_off)["SPACEAGORA_CAMPAIGN_PLANNER"] === nothing
+        @test only(seen_off)["SPACEAGORA_PARALLEL_POLICY_V2"] === nothing
         seen_on = Any[]
         run_simulation(PF_SE.SimulationEngineConfig(),
                        pf_config(solver_config = PF_SM.SolverConfig(parallel = true));
                        extra_callbacks = (pf_env_probe(seen_on),))
-        @test only(seen_on)["SPACEAGORA_CAMPAIGN_PLANNER"] == "predictive"
+        @test only(seen_on)["SPACEAGORA_PARALLEL_POLICY_V2"] == "1"
         @test pf_env_snapshot() == before
 
         # The flag and a different explicit profile contradict each other.
@@ -246,7 +242,6 @@ end
     withenv("SPACEAGORA_COST_CONSTANTS_PATH" => path,
             "SPACEAGORA_OUTER_PARALLEL_ACTIVE" => "1",
             "SPACEAGORA_INNER_THREAD_BUDGET" => "2",
-            "SPACEAGORA_CAMPAIGN_PLANNER" => nothing,
             "SPACEAGORA_PARALLEL_POLICY_V2" => nothing) do
         before = pf_env_snapshot()
         seen = Any[]
@@ -266,7 +261,6 @@ end
         @test overrides[k] == v
     end
     @test overrides["SPACEAGORA_PARALLEL_POLICY_ADAPTIVE"] == "1"
-    @test overrides["SPACEAGORA_CAMPAIGN_PLANNER"] == "predictive"
 
     # An explicit non-default field still overrides its profile value.
     cfg_override = PF_SE.SimulationEngineConfig(parallel = PF_SE.ParallelConfig(
@@ -280,7 +274,7 @@ end
     # No profile: exactly the fixed set it always wrote.
     overrides = PF_SE._engine_env_overrides(PF_SE.SimulationEngineConfig())
     @test !haskey(overrides, "SPACEAGORA_PARALLEL_PROFILE")
-    @test !haskey(overrides, "SPACEAGORA_CAMPAIGN_PLANNER")
+    @test !haskey(overrides, "SPACEAGORA_PARALLEL_POLICY_V2")
     @test overrides["SPACEAGORA_OUTER_PARALLEL_ACTIVE"] == "0"
     @test overrides["SPACEAGORA_PARALLEL_POLICY_ADAPTIVE"] == "0"
     for key in ("SPACEAGORA_EFFECTOR_PARALLEL", "SPACEAGORA_RHS_BATCH_PARALLEL",
@@ -297,7 +291,6 @@ end
 @testset "campaigns take the flag" begin
     no_pool = PF_PR.OuterRouteTuning(process_max_workers = 1)
     withenv("SPACEAGORA_COST_CONSTANTS_PATH" => PF_CONSTANTS_PATH,
-            "SPACEAGORA_CAMPAIGN_PLANNER" => nothing,
             "SPACEAGORA_PARALLEL_POLICY_V2" => nothing,
             "SPACEAGORA_OUTER_PARALLEL_ACTIVE" => nothing,
             # Keep the campaign's route state out of the persisted store.
@@ -307,17 +300,17 @@ end
 
         # run_monte_carlo: the keyword.
         result = run_monte_carlo(1:3; parallel = true, route_tuning = no_pool) do seed
-            (seed, PF_SC.campaign_planner_mode(), get(ENV, "SPACEAGORA_PARALLEL_POLICY_V2", ""))
+            (seed, get(ENV, "SPACEAGORA_PARALLEL_POLICY_V2", ""))
         end
         @test length(result.successful) == 3
-        @test all(s -> s.value[2] === :predictive && s.value[3] == "1", result.successful)
+        @test all(s -> s.value[2] == "1", result.successful)
         @test pf_env_snapshot() == before
-        # Without it, nothing changes: serial, default planner.
+        # Without it, nothing changes: serial, no flag environment.
         result = run_monte_carlo(1:2) do seed
-            PF_SC.campaign_planner_mode()
+            get(ENV, "SPACEAGORA_PARALLEL_POLICY_V2", nothing)
         end
         @test result.threads == 1
-        @test all(s -> s.value === :bandit, result.successful)
+        @test all(s -> s.value === nothing, result.successful)
         @test_throws ArgumentError run_monte_carlo(identity, 1:2; parallel = true, threads = 2)
         @test_throws ArgumentError run_monte_carlo(identity, 1:2; parallel = true, threads = 1)
         @test run_monte_carlo(identity, 1:2; threads = 1).threads == 1
@@ -330,7 +323,7 @@ end
                                             extra_callbacks = (probe,))
         @test length(result.successful) == 2
         @test !isempty(seen)
-        @test all(s -> s["SPACEAGORA_CAMPAIGN_PLANNER"] == "predictive", seen)
+        @test all(s -> s["SPACEAGORA_PARALLEL_POLICY_V2"] == "1", seen)
         @test pf_env_snapshot() == before
         @test_throws ArgumentError run_constellation_ensemble(args_on; threads = 2)
 
@@ -338,7 +331,7 @@ end
         seen_off = Any[]
         result = run_constellation_ensemble(args_off; extra_callbacks = (pf_env_probe(seen_off),))
         @test result.threads == 1
-        @test all(s -> s["SPACEAGORA_CAMPAIGN_PLANNER"] === nothing, seen_off)
+        @test all(s -> s["SPACEAGORA_PARALLEL_POLICY_V2"] === nothing, seen_off)
 
         # Members that disagree are an error.
         @test PF_SC._campaign_parallel_flag([args_on, args_on]) === true
@@ -351,8 +344,8 @@ end
     exported = Set(names(SpaceAGORA))
     for sym in (:ParallelProfile, :ParallelProfileConfig, :parse_parallel_profile,
                 :parallel_profile_name, :profile_config, :profile_env_pairs, :with_parallel_profile,
-                :OuterRouteFeatures, :OuterRouteTuning, :OuterRouteState,
-                :campaign_route_features, :campaign_outer_route_state)
+                :OuterRouteFeatures, :OuterRouteTuning,
+                :campaign_route_features)
         @test !(sym in exported)
     end
     @test isdefined(SpaceAGORA.ParallelProfiles, :with_parallel_profile)

@@ -278,7 +278,7 @@ echo "PURGED_PKGIMAGES=\$(date -Iseconds)" >> "$job_dir/job.meta"
 #
 # Symlinked at directory level rather than via the per-file env overrides
 # (SPACEAGORA_PARALLEL_POLICY_STATE_PATH, _COST_CONSTANTS_PATH,
-# _OUTER_ROUTE_STATE_PATH, _RHS_CALIBRATION_PATH) so that any future state file
+# _RHS_CALIBRATION_PATH) so that any future state file
 # is covered without a matching change here.
 mkdir -p "$REMOTE_BASE/policy_state"
 rm -rf "$release_dir/output/parallel_policy_state"

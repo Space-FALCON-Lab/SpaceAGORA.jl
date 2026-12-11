@@ -35,7 +35,6 @@ end
 withenv("SPACEAGORA_COST_CONSTANTS_PATH" => joinpath(PRF_TMP, "constants.toml"),
         "SPACEAGORA_PARALLEL_POLICY_STATE_PATH" => joinpath(PRF_TMP, "policy_state.toml"),
         "SPACEAGORA_RHS_CALIBRATION_PATH" => joinpath(PRF_TMP, "rhs_calibration.toml"),
-        "SPACEAGORA_OUTER_ROUTE_STATE_PATH" => joinpath(PRF_TMP, "outer_route_state.toml"),
         "SPACEAGORA_CAMPAIGN_CORRECTIONS_PATH" => joinpath(PRF_TMP, "campaign_corrections.toml"),
         "SPACEAGORA_OUTER_PARALLEL_ACTIVE" => nothing) do
     # Settle the constants path without measuring anything.

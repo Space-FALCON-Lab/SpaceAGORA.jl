@@ -148,7 +148,7 @@ end
 
 # The calibration signature this shape will produce, assembled from the engine's
 # own pieces so a pinned row cannot miss.
-function rhd_signature(n::Int, effectors, density_model)
+function rhd_signature(n::Int, effectors, density_model, freeze_per_step::Bool)
     return join([
         "v6",
         "machine=$(SimulationEngine._calib_machine_label())",
@@ -158,6 +158,7 @@ function rhd_signature(n::Int, effectors, density_model)
         "harm=$(length(effectors) == 1 && effectors[1] isa SimulationModel.GravitationalHarmonicsModel ? "1" : "0")",
         "eff=$(SimulationEngine._rhs_calib_effector_token(effectors))",
         "dens=$(string(nameof(typeof(density_model))))",
+        "samp=$(SimulationEngine._rhs_calib_sampling_token(freeze_per_step))",
         "outer=$(SimulationModel.ParallelPolicy.outer_parallel_active() ? "1" : "0")",
         "code=$(SimulationEngine._RHS_CALIB_CODE_TOKEN)",
     ], "|")
@@ -273,7 +274,8 @@ function main()
         plans = rhd_plans(n, budget)
         args_probe = rhd_config(n, 10.0)
         sig = rhd_signature(n, args_probe.dynamics_model.dynamic_effectors,
-                            args_probe.environment_model.density_model)
+                            args_probe.environment_model.density_model,
+                            SimulationModel.SimulationCallbacks._snapshot_callback_env_config(args_probe).density_freeze_per_step)
         @printf("\n== N=%d mission=%.0fs plans=%d\n   sig=%s\n",
                 n, mission_s, length(plans), sig)
         flush(stdout)

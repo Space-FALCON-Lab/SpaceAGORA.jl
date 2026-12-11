@@ -765,8 +765,7 @@ declared active, and each sample's inner thread budget is at most its share of
 the pool, `fld(Threads.nthreads(), worker_count)`.
 
 Without the budget a sample resolves `effective_inner_thread_budget()` to the
-whole pool. The shipped inner policy (R4/R5) survives that because its AIMD
-controller sees the contention and backs off; the V2 static width rule takes
+whole pool. The V2 static width rule takes
 `min(items, budget)` and holds it, so every concurrent sample threads its
 callbacks at full pool width. Measured on B15 mcgrid_16sat_8mc at 12 threads,
 8 concurrent samples: 10.33 s per sample with the pool advertised, 3.07 s with

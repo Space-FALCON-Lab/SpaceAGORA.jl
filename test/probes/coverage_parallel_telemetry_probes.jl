@@ -61,7 +61,6 @@ const TV = TelemetryVerification
     @test cfg_r4.inner_adaptive == true
     @test cfg_r4.thermal_mode == "auto"
     @test cfg_r4.inner_scheduler == "static"
-    @test cfg_r4.adaptive_measured_reward == false
     @test cfg_full.outer_route_adaptive == true
     @test cfg_full.label == "r5"
     # Both of these track measured reversals in profile_definitions.jl.
@@ -72,9 +71,6 @@ const TV = TelemetryVerification
     # "auto" on any workload.
     @test cfg_full.thermal_mode == "auto"
     @test cfg_full.inner_scheduler == "static"
-    @test cfg_full.adaptive_measured_reward == true
-    @test cfg_full.persistent_hints == true
-    @test cfg_full.persistent_state_persist == true
 
     withenv("SPACEAGORA_PARALLEL_PROFILE" => "existing_profile") do
         env_pairs = PP.profile_env_pairs("R1_b"; preserve_existing=true, outer_parallel_active=true)
@@ -89,35 +85,17 @@ const TV = TelemetryVerification
     @test env_map_override["SPACEAGORA_OUTER_PARALLEL_ACTIVE"] == "0"
     @test env_map_override["SPACEAGORA_PERF_PARALLEL_BACKEND"] == "none"
     @test env_map_override["SPACEAGORA_RHS_BATCH_PARALLEL"] == "auto"
-    @test parse(Float64, env_map_override["SPACEAGORA_PARALLEL_POLICY_HINT_EXPLORATION"]) > 0.0
-    @test parse(Int, env_map_override["SPACEAGORA_PARALLEL_POLICY_HINT_MIN_SAMPLES"]) >= 1
     env_pairs_auto = PP.profile_env_pairs("R5"; preserve_existing=false, outer_parallel_active=false)
     env_map_auto = Dict(env_pairs_auto)
     @test env_map_auto["SPACEAGORA_PERF_PARALLEL_BACKEND"] == "auto"
     @test env_map_auto["SPACEAGORA_THERMAL_CALLBACK_PARALLEL"] == "auto"
     @test env_map_auto["SPACEAGORA_PARALLEL_POLICY_INNER_SCHEDULER"] == "static"
-    @test env_map_auto["SPACEAGORA_PARALLEL_POLICY_MEASURED_REWARD"] == "1"
-    @test env_map_auto["SPACEAGORA_PARALLEL_POLICY_PERSISTENT_HINTS"] == "1"
-    @test env_map_auto["SPACEAGORA_PARALLEL_POLICY_STATE_PERSIST"] == "1"
     @test env_map_auto["SPACEAGORA_RHS_BATCH_PARALLEL"] == "auto"
-    @test parse(Float64, env_map_auto["SPACEAGORA_PARALLEL_POLICY_HINT_EXPLORATION"]) > 0.0
-    @test parse(Int, env_map_auto["SPACEAGORA_PARALLEL_POLICY_HINT_MIN_SAMPLES"]) >= 2
 
     withenv("SPACEAGORA_RHS_BATCH_PARALLEL" => "on") do
         env_r0 = Dict(PP.profile_env_pairs("R0"; preserve_existing=true, outer_parallel_active=false))
         # R0 is forced true-serial and must not preserve a pre-existing RHS batch override.
         @test env_r0["SPACEAGORA_RHS_BATCH_PARALLEL"] == "off"
-    end
-
-    withenv("SPACEAGORA_PERF_HARDWARE_CLASS" => "small") do
-        env_small = Dict(PP.profile_env_pairs("R5"; preserve_existing=false, outer_parallel_active=false))
-        @test parse(Float64, env_small["SPACEAGORA_PARALLEL_POLICY_HINT_EXPLORATION"]) == 1.3
-        @test parse(Int, env_small["SPACEAGORA_PARALLEL_POLICY_HINT_MIN_SAMPLES"]) == 2
-    end
-    withenv("SPACEAGORA_PERF_HARDWARE_CLASS" => "large") do
-        env_large = Dict(PP.profile_env_pairs("R5"; preserve_existing=false, outer_parallel_active=false))
-        @test parse(Float64, env_large["SPACEAGORA_PARALLEL_POLICY_HINT_EXPLORATION"]) == 1.8
-        @test parse(Int, env_large["SPACEAGORA_PARALLEL_POLICY_HINT_MIN_SAMPLES"]) == 3
     end
 
     value_a = PP.with_parallel_profile("R1_a"; preserve_existing=false, outer_parallel_active=true) do

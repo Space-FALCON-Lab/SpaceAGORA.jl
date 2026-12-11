@@ -1054,9 +1054,6 @@ function run_simulation(
         _callbacks_from_factories((), priority_callback_factories, args)
     try
         SimulationModel.ParallelPolicy.reset_policy_telemetry!()
-        if SimulationModel.ParallelPolicy.persistent_hints_state_reset_requested()
-            SimulationModel.ParallelPolicy.reset_persistent_hint_state!()
-        end
     catch
     end
 

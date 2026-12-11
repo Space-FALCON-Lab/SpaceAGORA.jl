@@ -75,55 +75,6 @@ end
     end
 end
 
-@testset "Hint confidence width scales with the arm's spread under V2" begin
-    # Four samples: 0.8, 1.2, 0.8, 1.2 ms. Mean 1.0 ms, std 0.2 ms.
-    spread = PP.AdaptiveChoiceStats(
-        samples = 4, successes = 4, failures = 0,
-        elapsed_sum_ns = 4.0e6, elapsed_sq_sum_ns = 2 * 0.64e12 + 2 * 1.44e12,
-    )
-    flat = PP.AdaptiveChoiceStats(
-        samples = 4, successes = 4, failures = 0,
-        elapsed_sum_ns = 4.0e6, elapsed_sq_sum_ns = 4 * 1.0e12,
-    )
-    total = Int64(8)
-    mean0, w0 = PP._hint_mean_and_width(spread, total, 1.5)
-    mean1, w1 = PP._hint_mean_and_width(spread, total, 1.5; scaled = true)
-    @test mean0 ≈ 1.0e6 && mean1 ≈ 1.0e6
-    # Shipped: a few nanoseconds against a millisecond mean -- the bound is the
-    # mean, so the chooser was greedy.
-    @test w0 < 10.0
-    @test w1 ≈ w0 * 2.0e5
-    _, wflat = PP._hint_mean_and_width(flat, total, 1.5; scaled = true)
-    @test wflat == 0.0
-    # The chooser threads the flag through; both must still return a candidate.
-    sig = "profile=test|machine=test|src=v2_probe|items=5_8|thr=1|budget=5_8|outer=0|heavy_only=0|heavy=1"
-    cands = PP._hint_candidate_allotments(8, 8)
-    a = PP._hint_choose_allotment(sig, cands)
-    b = PP._hint_choose_allotment(sig, cands; scaled_width = true)
-    @test a.allotment in cands && b.allotment in cands
-end
-
-@testset "Hint gate fails closed on an unmeasured source under V2" begin
-    env_off = withenv("SPACEAGORA_PARALLEL_POLICY_V2" => nothing) do
-        PP.snapshot_policy_decision_env()
-    end
-    env_on = withenv("SPACEAGORA_PARALLEL_POLICY_V2" => "1") do
-        PP.snapshot_policy_decision_env()
-    end
-    @test env_off.hint_work_ratio > 0.0
-    PP.with_policy_context() do
-        # No observation yet for this source in this context.
-        @test PP._hint_layer_pays(:v2_gate_probe, env_off)
-        @test !PP._hint_layer_pays(:v2_gate_probe, env_on)
-        # One large observation opens the gate either way.
-        PP.record_policy_observation!(
-            :v2_gate_probe; mode = :auto, num_items = 8, use_threads = false,
-            elapsed_ns = 10^9, env = env_on)
-        @test PP._hint_layer_pays(:v2_gate_probe, env_on)
-        @test PP._hint_layer_pays(:v2_gate_probe, env_off)
-    end
-end
-
 @testset "Observations from worker tasks reach the scoped context when told where it is" begin
     env = PP.snapshot_policy_decision_env()
     PP.with_policy_context() do
@@ -136,13 +87,13 @@ end
         fetch(Threads.@spawn PP.record_policy_observation!(
             :v2_ctx_explicit; mode = :auto, num_items = 4, use_threads = false,
             elapsed_ns = 5_000, env = env, ctx = scoped))
-        @test haskey(scoped.adaptive_state, :v2_ctx_explicit)
-        @test scoped.adaptive_state[:v2_ctx_explicit].elapsed_ema_ns ≈ 5_000.0
+        @test scoped.telemetry.observations_total == 1
+        @test scoped.telemetry.last_elapsed_ns == 5_000
 
         fetch(Threads.@spawn PP.record_policy_observation!(
             :v2_ctx_implicit; mode = :auto, num_items = 4, use_threads = false,
             elapsed_ns = 5_000, env = env))
-        @test !haskey(scoped.adaptive_state, :v2_ctx_implicit)
+        @test scoped.telemetry.observations_total == 1
 
         # The buffer-side accessor: nothing without buffers, the context with.
         @test PP.policy_context_hint(nothing) === nothing
@@ -287,7 +238,7 @@ end
     end
 end
 
-@testset "V2 takes the static width on the per-call path" begin
+@testset "The per-call width is the static one with or without V2" begin
     if Threads.nthreads() >= 4
         env_v2 = withenv("SPACEAGORA_PARALLEL_POLICY_V2" => "1",
                          "SPACEAGORA_PARALLEL_POLICY_ADAPTIVE" => "1",
@@ -305,13 +256,12 @@ end
             @test d.adaptive_enabled
             @test d.use_threads
             @test d.allotment == env_v2.inner_thread_budget
-            # The hint path was not entered: no signature was built.
-            @test PP.policy_telemetry_snapshot().last_signature == ""
         end
         PP.with_policy_context() do
-            PP.thread_policy_decision(8; mode = :auto, threshold = 1,
-                                      source = :r5_probe, env = env_r5)
-            @test !isempty(PP.policy_telemetry_snapshot().last_signature)
+            d = PP.thread_policy_decision(8; mode = :auto, threshold = 1,
+                                          source = :r5_probe, env = env_r5)
+            @test d.use_threads
+            @test d.allotment == env_r5.inner_thread_budget
         end
     else
         @test_skip "needs >= 4 Julia threads"

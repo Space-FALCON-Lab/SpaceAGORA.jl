@@ -385,16 +385,6 @@ end
     return isempty(raw) ? gethostname() : raw
 end
 
-@inline function _active_parallel_profile_token()::String
-    raw = strip(get(ENV, "SPACEAGORA_PARALLEL_PROFILE", "default"))
-    return isempty(raw) ? "default" : raw
-end
-
-@inline function _active_parallel_machine_token()::String
-    raw = strip(get(ENV, "SPACEAGORA_PERF_MACHINE_LABEL", "default"))
-    return isempty(raw) ? "default" : raw
-end
-
 @inline function _safe_path_token(raw::AbstractString)::String
     token = lowercase(strip(String(raw)))
     token = replace(token, r"[^a-z0-9._-]+" => "_")

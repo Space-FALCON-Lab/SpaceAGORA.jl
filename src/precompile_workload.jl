@@ -94,21 +94,14 @@ end
 # be serialised into the pkgimage -- an "already loaded" flag with nothing
 # actually loaded, or this precompiling machine's calibration file (or absence
 # of one) served to every process that later loads the same pkgimage.
-const _SPACEAGORA_PRECOMPILE_ROUTE_ENV = Dict(
-    "SPACEAGORA_PARALLEL_POLICY_PERSISTENT_HINTS" => "0",
-    "SPACEAGORA_PARALLEL_POLICY_STATE_PERSIST" => "0",
-)
-
 function _warm_predictive_campaign()::Nothing
     sample = seed -> seed * 2
     seeds = collect(1:2)
-    withenv(_SPACEAGORA_PRECOMPILE_ROUTE_ENV...) do
-        run_monte_carlo(
-            sample, seeds;
-            threads=:auto,
-            route_tuning=ParallelProfiles.OuterRouteTuning(process_max_workers=1),
-        )
-    end
+    run_monte_carlo(
+        sample, seeds;
+        threads=:auto,
+        route_tuning=ParallelProfiles.OuterRouteTuning(process_max_workers=1),
+    )
     return nothing
 end
 
@@ -119,10 +112,9 @@ Clear every module-level cache that records a fact about the process or host
 it was filled in: the machine topology (cores, affinity, cgroup quota and
 memory limit, and the `SPACEAGORA_CORE_BUDGET` / `SPACEAGORA_PHYSICAL_CORES`
 overrides read when it was filled), the RHS calibration machine label and its
-loaded store, the measured hint-consultation overhead, the planner's machine
-constants, corrections and warm-pool record, the "already loaded" and
-"exit hook registered" flags of the persisted route and hint state, and the
-native-lock counters with the time their window started.
+loaded store, the planner's machine
+constants, corrections and warm-pool record, the "already loaded" flag of the
+planner's constants, and the native-lock counters with the time their window started.
 
 A `const` cache filled during precompilation is serialized into the pkgimage
 and served, unchanged, to every process that loads it: a container image built
@@ -152,12 +144,7 @@ function _reset_process_local_state!()::Nothing
     SE._clear_ephemeris_reuse_cache!()
 
     PPol = SimulationModel.ParallelPolicy
-    PPol._HINT_OVERHEAD_NS[] = -1.0
     PPol._MULTIBODY_MODE_CACHE[] = nothing
-    lock(PPol._persistent_hint_lock) do
-        PPol._persistent_hint_state[] = PPol._PersistentHintState()
-        PPol._persistent_hint_atexit_registered[] = false
-    end
     PPol._global_policy_context[] = PPol.PolicyContext()
 
     PC = SimulationModel.ParallelCost

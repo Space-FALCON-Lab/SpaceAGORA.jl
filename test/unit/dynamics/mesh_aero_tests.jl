@@ -98,8 +98,6 @@ function _record(args, fields)
     metadata = withenv(
         "SPACEAGORA_RHS_EXECUTION_MODE" => "serial",
         "SPACEAGORA_RHS_CALIBRATE" => "off", "SPACEAGORA_RHS_IDENTIFY" => "0",
-        "SPACEAGORA_PARALLEL_POLICY_PERSISTENT_HINTS" => "0",
-        "SPACEAGORA_PARALLEL_POLICY_STATE_PERSIST" => "0",
     ) do
         run_simulation(args; return_solver_metadata=true, visualization=false,
             extra_callbacks=(get_trajectory_recorder_callback(recorder),))

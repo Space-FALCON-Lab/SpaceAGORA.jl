@@ -150,8 +150,13 @@ end
     end
 end
 
+# Engine and callback code reaches the forced plan through this module, which
+# both already depend on.
+@inline forced_plan() = ParallelProfiles.forced_plan()
+
 @inline function effective_inner_thread_budget()::Int
-    raw = strip(get(ENV, "SPACEAGORA_INNER_THREAD_BUDGET", "0"))
+    forced = forced_plan().rhs_width
+    raw = forced === nothing ? strip(get(ENV, "SPACEAGORA_INNER_THREAD_BUDGET", "0")) : string(forced)
     budget = try
         parse(Int, raw)
     catch

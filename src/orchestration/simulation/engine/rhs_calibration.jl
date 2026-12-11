@@ -91,6 +91,8 @@ const _rhs_calib_loaded       = Ref{Bool}(false)
 const _rhs_calib_loaded_path  = Ref{String}("")
 
 @inline function _rhs_calibration_mode()::Symbol
+    forced = SimulationModel.ParallelPolicy.forced_plan().trial
+    forced === nothing || return forced ? :auto : :off
     raw = lowercase(strip(_engine_env_get("SPACEAGORA_RHS_CALIBRATE", "auto")))
     raw in ("auto", "")    && return :auto
     raw in ("force", "always") && return :force

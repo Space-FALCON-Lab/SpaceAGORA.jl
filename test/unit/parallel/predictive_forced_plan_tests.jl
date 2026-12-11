@@ -185,3 +185,19 @@ end
         @test ENV["SPACEAGORA_PARALLEL_POLICY_ADAPTIVE"] == "1"
     end
 end
+
+@testset "the scoped forced plan names the campaign plan, and beats the variable" begin
+    scoped(key) = FPPP.with_forced_plan(campaign = key) do
+        FPCamp._predictive_forced_plan(fp_planning(), 64, fp_cfg(), nothing, FPCamp.PredictiveCostTerms(),
+                                       nothing, nothing; threads = 8, pool_workers = 8, local_cap = 7,
+                                       allowed_routes = [:none, :threads, :process])
+    end
+    @test scoped("process@w4+l0") == fp_force("process@w4+l0")
+    @test scoped("process@w4+l0") !== nothing
+    withenv(FP_VAR => "none@w1+l0") do
+        @test scoped("process@w4+l0").route == :process
+    end
+    # The scoped key is checked like the variable's.
+    @test_throws ArgumentError scoped("process@w9+l0")
+    @test fp_force(nothing) === nothing
+end

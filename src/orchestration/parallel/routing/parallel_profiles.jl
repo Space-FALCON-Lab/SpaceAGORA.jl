@@ -5,6 +5,7 @@ using Dates
 using TOML
 import Distributed
 
+include(joinpath(@__DIR__, "forced_plan.jl"))
 include(joinpath(@__DIR__, "machine_topology.jl"))
 include(joinpath(@__DIR__, "profile_definitions.jl"))
 include(joinpath(@__DIR__, "env_mapping.jl"))
@@ -12,6 +13,7 @@ include(joinpath(@__DIR__, "outer_route_state.jl"))
 include(joinpath(@__DIR__, "outer_route_selection.jl"))
 include(joinpath(@__DIR__, "outer_route_metrics.jl"))
 
+export ForcedPlan, forced_plan, with_forced_plan
 export machine_topology, refresh_machine_topology!, usable_core_budget
 export physical_core_count, allowed_cpus, cgroup_cpu_quota
 export ParallelProfile, ParallelProfileConfig

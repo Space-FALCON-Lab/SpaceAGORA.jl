@@ -237,4 +237,31 @@ end
     end
 end
 
+# The store key must separate shapes whose verdicts differ. Measured: the 1024
+# and 4096 spacecraft trx50 shapes shared the open-ended "257p" bucket and hold
+# opposite verdicts, and a verdict measured with density sampled per stage is
+# not the verdict for a run that reads one frozen sample per step.
+@testset "calibration signature separates sampling mode and large constellations" begin
+    function sig(n_active::Int, freeze::String)
+        args = rhd_config(4)
+        p = SE_RHD.ODEParams(n_sats=4, args=args, is_active=fill(true, n_active))
+        withenv("SPACEAGORA_DENSITY_FREEZE_PER_STEP" => freeze) do
+            SE_RHD._initialize_runtime_env_config!(p)
+        end
+        # The run's cached config decides, not the ENV at signature time.
+        return withenv("SPACEAGORA_DENSITY_FREEZE_PER_STEP" => nothing) do
+            SE_RHD._rhs_calib_signature(p, args.dynamics_model.dynamic_effectors,
+                                        args.environment_model.density_model)
+        end
+    end
+    @test sig(1024, "off") != sig(4096, "off")
+    @test sig(1024, "off") != sig(1024, "on")
+    @test occursin("samp=frozen", sig(64, "on"))
+    @test occursin("samp=stage", sig(64, "off"))
+    # Shapes at or below 256 keep sharing buckets, so existing stores stay useful.
+    @test sig(130, "off") == sig(256, "off")
+    @test sig(33, "off") == sig(64, "off")
+    @test sig(257, "off") != sig(256, "off")
+end
+
 end # module

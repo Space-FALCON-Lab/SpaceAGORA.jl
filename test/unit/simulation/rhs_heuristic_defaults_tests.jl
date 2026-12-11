@@ -264,4 +264,38 @@ end
     @test sig(257, "off") != sig(256, "off")
 end
 
+# F4: a swept or cached plan must not replace what the user forced.
+@testset "a forced execution mode or the serial profile beats a calibrated plan override" begin
+    override = SE_RHD._make_calib_flat_plan(2, :static)
+    function plan_with_override(env...)
+        args = rhd_config(8)
+        p = SE_RHD.ODEParams(n_sats=8, args=args)
+        p.shared_buffers.rhs_plan_override[] = override
+        return withenv(rhd_env(4, env...)...) do
+            SE_RHD._rhs_execution_plan(args, p, args.dynamics_model.dynamic_effectors, 8)
+        end
+    end
+    @test plan_with_override() === override
+    @test plan_with_override("SPACEAGORA_RHS_EXECUTION_MODE" => "serial").mode === :serial
+    @test plan_with_override("SPACEAGORA_RHS_EXECUTION_MODE" => "satellite_batch").mode === :satellite_batch
+    r0 = plan_with_override("SPACEAGORA_PARALLEL_PROFILE" => "R0")
+    @test r0 !== override
+    @test r0.allotment == 1
+
+    # A sweep under a forced mode would time one plan under every candidate's
+    # name, so it must not run at all.
+    mktempdir() do dir
+        args = rhd_config(8)
+        p = SE_RHD.ODEParams(n_sats=8, args=args)
+        u = SE_RHD.build_initial_conditions(args)
+        withenv(rhd_env(4, "SPACEAGORA_RHS_EXECUTION_MODE" => "satellite_batch",
+                        "SPACEAGORA_RHS_CALIBRATE" => "force",
+                        "SPACEAGORA_RHS_CALIBRATION_PATH" => joinpath(dir, "store.toml"))...) do
+            SE_RHD._calibrate_rhs_plan_if_needed!(p, u, args)
+        end
+        @test p.shared_buffers.rhs_plan_override[] === nothing
+        @test !isfile(joinpath(dir, "store.toml"))
+    end
+end
+
 end # module

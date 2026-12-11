@@ -2600,7 +2600,7 @@ function _prefill_environment_samples!(p, t::Float64, sc_state; atmosphere::Bool
         resize!(planet_lon, num_sats)
     end
 
-    decision = SimulationModel.SimulationCallbacks._density_callback_thread_decision(p.args, num_sats)
+    decision = SimulationModel.SimulationCallbacks._density_callback_thread_decision(p, p.args, num_sats)
     worker_allotment = decision.use_threads ? decision.allotment : 1
 
     # Whether the atmosphere half of this pass goes to the distributed density

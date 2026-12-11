@@ -153,6 +153,8 @@ establish identity under perturbed winds. See
 the private archive reference for the historical measurements.
 """
 @inline function _gram_isolated_pool_mode()::Symbol
+    route = ParallelPolicy.forced_plan().gram_route
+    route === nothing || return route === :pool ? :on : :off
     return ParallelPolicy.parse_parallel_mode_env("SPACEAGORA_GRAM_ISOLATED_POOL"; default="auto")
 end
 

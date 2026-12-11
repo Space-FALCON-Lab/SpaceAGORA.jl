@@ -89,6 +89,8 @@ end
   count.
 """
 @inline function _gram_process_pool_mode()::Symbol
+    route = ParallelPolicy.forced_plan().gram_route
+    route === nothing || return route === :process ? :on : :off
     return ParallelPolicy.parse_parallel_mode_env("SPACEAGORA_GRAM_PROCESS_POOL"; default="off")
 end
 

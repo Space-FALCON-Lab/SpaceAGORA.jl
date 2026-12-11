@@ -152,15 +152,6 @@ function profile_env_pairs(
             _coerce_env_bool(cfg.policy_v2);
             preserve_existing=preserve_existing
         ),
-        # Emitted by every profile, not only by the one that changes it: a
-        # profile that left it unset would inherit whatever the shell already
-        # held, which is how a paired R6/R7 comparison would silently run the
-        # same planner twice.
-        "SPACEAGORA_CAMPAIGN_PLANNER" => _env_or_default(
-            "SPACEAGORA_CAMPAIGN_PLANNER",
-            cfg.campaign_planner;
-            preserve_existing=preserve_existing
-        ),
         "SPACEAGORA_PARALLEL_POLICY_HINT_EXPLORATION" => _env_or_default(
             "SPACEAGORA_PARALLEL_POLICY_HINT_EXPLORATION",
             string(round(hint_defaults.exploration; digits=3));

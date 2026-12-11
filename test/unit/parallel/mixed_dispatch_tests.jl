@@ -52,8 +52,7 @@ end
         @test r_off === :threads
     end
     # With mixed dispatch on the rule counts rounds (mc_route_rounds): the pool
-    # wins outright when it saves a round and is the cold answer at a tie
-    # (which is then measured, see mc_route_tie_tests).
+    # wins outright when it saves a round and is the answer at a tie.
     rounds = PPr.mc_route_rounds(f, t_on)
     if n > 1 && rounds !== nothing
         @test r_on === (rounds.process <= rounds.threads ? :process : :threads)

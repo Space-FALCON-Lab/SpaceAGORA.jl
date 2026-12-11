@@ -876,9 +876,9 @@ at most `nthreads() ÷ workers`, so inner and outer parallelism split the thread
 pool instead of oversubscribing it. A campaign started inside another
 campaign's worker yields to the enclosing split and runs serially.
 
-`threads=:auto`, `route_features`, `route_state` and `route_tuning` drive the
-internal routing machinery the benchmark harness measures (the outer-route
-bandit, `SpaceAGORA.ParallelProfiles`); they are not the supported way to
+`threads=:auto`, `route_features` and `route_tuning` drive the
+internal routing machinery the benchmark harness measures (the campaign
+planner, `SpaceAGORA.ParallelProfiles`); they are not the supported way to
 parallelize a campaign.
 """
 function run_monte_carlo(f, spec::MonteCarloSpec)
@@ -910,16 +910,15 @@ function run_monte_carlo(
     threads::Union{Nothing, Integer, Symbol}=nothing,
     fail_fast::Bool=false,
     route_features::Union{Nothing, OuterRouteFeatures}=nothing,
-    route_state::Union{Nothing, OuterRouteState}=nothing,
     route_tuning::Union{Nothing, OuterRouteTuning}=nothing,
     parallel::Bool=false
 )
     threads = _campaign_threads(threads, parallel, "run_monte_carlo")
     parallel && return SimulationEngine._with_parallel_flag(true) do
         tuning = _monte_carlo_flag_tuning(route_features, route_tuning)
-        _run_monte_carlo_keyword(f, seeds, threads, fail_fast, route_features, route_state, tuning)
+        _run_monte_carlo_keyword(f, seeds, threads, fail_fast, route_features, tuning)
     end
-    return _run_monte_carlo_keyword(f, seeds, threads, fail_fast, route_features, route_state, route_tuning)
+    return _run_monte_carlo_keyword(f, seeds, threads, fail_fast, route_features, route_tuning)
 end
 
 """
@@ -985,7 +984,7 @@ function _campaign_parallel_flag(configs)::Bool
     return first(flags)
 end
 
-function _run_monte_carlo_keyword(f, seeds, threads, fail_fast, route_features, route_state, route_tuning)
+function _run_monte_carlo_keyword(f, seeds, threads, fail_fast, route_features, route_tuning)
     if threads isa Symbol
         threads === :auto || throw(ArgumentError(
             "run_monte_carlo threads must be a positive integer or :auto; got :$(threads)."
@@ -995,13 +994,12 @@ function _run_monte_carlo_keyword(f, seeds, threads, fail_fast, route_features, 
             seeds;
             fail_fast=fail_fast,
             route_features=route_features,
-            route_state=route_state,
             route_tuning=route_tuning
         )
     end
-    if !(route_features === nothing && route_state === nothing && route_tuning === nothing)
+    if !(route_features === nothing && route_tuning === nothing)
         throw(ArgumentError(
-            "run_monte_carlo route_features/route_state/route_tuning are only consulted with threads=:auto."
+            "run_monte_carlo route_features/route_tuning are only consulted with threads=:auto."
         ))
     end
     return run_monte_carlo(f, MonteCarloSpec(seeds=seeds, threads=threads, fail_fast=fail_fast))

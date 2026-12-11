@@ -55,7 +55,7 @@ a profile. Alone it only names the persisted policy state files and, for
 | `R4` | auto, adaptive | auto | The outer-route bandit and the adaptive inner policy |
 | `R5` | auto, adaptive | auto | R4 plus persistent hints and the measured-reward width chooser |
 | `R6` | auto, adaptive | auto | R5 plus `SPACEAGORA_PARALLEL_POLICY_V2` |
-| `R7` | auto, adaptive | auto | R6 plus `SPACEAGORA_CAMPAIGN_PLANNER=predictive` |
+| `R7` | auto, adaptive | auto | R6 plus the predictive campaign planner |
 
 Pre-solve RHS plan calibration is not part of any profile. It runs, unless
 `SPACEAGORA_RHS_CALIBRATE=off`, on every run with more than one inner thread,
@@ -121,8 +121,7 @@ measurements and their observed spread rather than a single number.
 
 ### R7: the predictive planner
 
-`R7` is `R6` with the campaign route chosen by a predictive planner instead of
-the bandit. The planner scores the candidate routes for the campaign in front
+`R7` is `R6` with the campaign route chosen by a predictive planner. The planner scores the candidate routes for the campaign in front
 of it (its sample count, spacecraft count, force model and mission length)
 against per-machine calibration constants, and dispatches the route it prices
 as cheapest. The plan is chosen before the first sample. The dispatch guard
@@ -130,9 +129,6 @@ can then narrow a mixed plan: it closes consumers before their next job,
 without interrupting a running sample or starting a second dispatch. The
 [planner and guard contract](../architecture/predictive_routing_r7.md#the-guard)
 explains those conditions and the route switch, which is off by default.
-`SPACEAGORA_CAMPAIGN_PLANNER` (`bandit`, the default, or `predictive`) is the
-only difference between `R6` and `R7`, so a paired run of the two measures the
-planner and nothing else.
 
 The calibration constants are created automatically on the first
 `parallel=true` run on a machine, or explicitly with
@@ -227,10 +223,8 @@ and thermal samples, quaternion projection) add no saves of their own.
 ## Adaptive campaign routing (`threads=:auto`)
 
 `parallel=true` passes `threads=:auto` to the campaign runners under `R7`.
-Passed directly, without the flag, `threads=:auto` uses the campaign planner
-the environment selects: `SPACEAGORA_CAMPAIGN_PLANNER`, by default the
-outer-route bandit `SpaceAGORA.ParallelProfiles.select_outer_route!`, which
-keeps runtime statistics per workload signature. In the fragment below,
+Passed directly, without the flag, `threads=:auto` uses the same predictive
+campaign planner. In the fragment below,
 `make_config_for_seed` and `args` stand for your own configuration code:
 
 ```julia
@@ -250,18 +244,9 @@ result = run_constellation_ensemble(args; threads=:auto, return_solution=true)
 `SpaceAGORA.SimulationCampaigns.campaign_route_features` describes the
 campaign shape (sample count, satellites per sample, density-model family,
 mission length); its `SimulationConfiguration` method derives those fields
-from the configuration. After every campaign the runner records per-sample
-success and amortized wall-clock time with
-`SpaceAGORA.ParallelProfiles.record_outer_route_feedback!`, so later campaigns
-of the same shape can adapt their choice. What they choose depends on the
-workload, host load and available history; nothing guarantees convergence to
-the fastest route. The history accumulates in the process-global
-`SpaceAGORA.SimulationCampaigns.campaign_outer_route_state()`. Inspect it with
-`SpaceAGORA.ParallelProfiles.outer_route_stats_snapshot`, reset it with
-`SpaceAGORA.ParallelProfiles.reset_outer_route_state!`, or pass an isolated
-`SpaceAGORA.ParallelProfiles.OuterRouteState()` through `route_state` (useful
-for tests and one-off studies). These names are internal: they are not
-exported and may change without notice.
+from the configuration. What the planner chooses depends on the workload
+and the machine constants; nothing guarantees it picks the fastest route. These
+names are internal: they are not exported and may change without notice.
 
 While the adaptive route runs threaded workers, the runner sets
 `SPACEAGORA_OUTER_PARALLEL_ACTIVE=1` and, unless you exported one yourself, an
@@ -269,8 +254,7 @@ While the adaptive route runs threaded workers, the runner sets
 threading and the outer campaign split the thread pool instead of
 oversubscribing it. A nested adaptive campaign (an `:auto` campaign running
 inside another campaign's worker, where `SPACEAGORA_OUTER_PARALLEL_ACTIVE` is
-already set) yields to the enclosing split: it runs serially and records no
-feedback, so contended timings never enter the shared route statistics.
+already set) yields to the enclosing split: it runs serially.
 
 The spherical-harmonics gravity SIMD batch runs on every right-hand-side
 evaluation rather than once per sample, and its own nested worker batch

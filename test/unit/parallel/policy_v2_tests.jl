@@ -16,15 +16,6 @@ function _v2_feat(; samples = 64)
     )
 end
 
-function _v2_record!(state, feat, route, mean_s; n = 64, reps = 5)
-    for _ in 1:reps
-        PPr.record_outer_route_feedback!(
-            state, feat; route = route, successes = n, failures = 0,
-            elapsed_success_s = n * mean_s, elapsed_success_sq_sum_s = n * mean_s^2,
-        )
-    end
-end
-
 @testset "R6 is R5 plus the V2 switch" begin
     @test PPr.parse_parallel_profile("R6") === PPr.R6
     @test PPr.parse_parallel_profile("policy_v2") === PPr.R6
@@ -54,27 +45,21 @@ end
     @test PPr.parallel_profile_name(PPr.R7) == "R7"
     r6 = PPr.profile_config(PPr.R6)
     r7 = PPr.profile_config(PPr.R7)
-    @test r6.campaign_planner == "bandit"
-    @test r7.campaign_planner == "predictive"
     @test r7.label == "r7_predictive"
     # R7 keeps the V2 switch: it is R6 plus a planner, not an alternative to it.
     @test r7.policy_v2
     # Everything else identical, by construction.
     for name in fieldnames(PPr.ParallelProfileConfig)
-        name in (:profile, :label, :campaign_planner) && continue
+        name in (:profile, :label) && continue
         @test getfield(r6, name) == getfield(r7, name)
     end
     pairs6 = Dict(PPr.profile_env_pairs(PPr.R6; preserve_existing = false))
     pairs7 = Dict(PPr.profile_env_pairs(PPr.R7; preserve_existing = false))
-    # Every profile states the planner, so a stale shell value cannot decide it.
-    @test Dict(PPr.profile_env_pairs(PPr.R5; preserve_existing = false))["SPACEAGORA_CAMPAIGN_PLANNER"] == "bandit"
-    @test pairs6["SPACEAGORA_CAMPAIGN_PLANNER"] == "bandit"
-    @test pairs7["SPACEAGORA_CAMPAIGN_PLANNER"] == "predictive"
     @test pairs7["SPACEAGORA_PARALLEL_POLICY_V2"] == "1"
     @test pairs7["SPACEAGORA_PARALLEL_PROFILE"] == "R7"
-    # The planner is the only env-level difference from R6.
+    # The profile name is the only env-level difference from R6.
     diffs = [k for k in keys(pairs7) if pairs6[k] != pairs7[k]]
-    @test Set(diffs) == Set(["SPACEAGORA_CAMPAIGN_PLANNER", "SPACEAGORA_PARALLEL_PROFILE"])
+    @test Set(diffs) == Set(["SPACEAGORA_PARALLEL_PROFILE"])
 end
 
 @testset "The switch is snapshotted, default off" begin
@@ -169,34 +154,6 @@ end
     end
 end
 
-@testset "A beaten default exploits the proven winner instead of exploring" begin
-    # Monte Carlo default is :threads. Threads measured slow, process measured
-    # fast, :none never tried. Shipped: the default is beaten so it is unproven,
-    # exploration re-enables, and the under-sampled :none is chosen -- serial,
-    # on a campaign where a 9x-faster route has five campaigns of evidence.
-    feat = _v2_feat()
-    beaten = PPr.OuterRouteState()
-    _v2_record!(beaten, feat, :threads, 0.90)
-    _v2_record!(beaten, feat, :process, 0.10)
-    shipped = PPr.OuterRouteTuning(explore_until_any_proven = false)
-    revised = PPr.OuterRouteTuning(explore_until_any_proven = true)
-    @test PPr.default_outer_route(feat; tuning = shipped, machine_class = :large,
-                                  threads_available = true) === :threads
-    @test PPr.select_outer_route!(beaten, feat; tuning = shipped, machine_class = :large,
-                                  threads_available = true) === :none
-    @test PPr.select_outer_route!(beaten, feat; tuning = revised, machine_class = :large,
-                                  threads_available = true) === :process
-
-    # Cold, nothing is proven, so the revised guard still explores.
-    cold = PPr.OuterRouteState()
-    _v2_record!(cold, feat, :threads, 0.10; reps = 1)
-    snap = PPr.outer_route_stats_snapshot(cold, PPr.outer_route_signature(feat))
-    @test !PPr._any_candidate_proven(Symbol[:none, :threads, :process], snap, 2)
-    chosen = PPr.select_outer_route!(cold, feat; tuning = revised, machine_class = :large,
-                                     threads_available = true)
-    @test chosen in (:none, :threads, :process)
-end
-
 @testset "Monte Carlo default follows the wider outer axis under V2" begin
     feat = _v2_feat()
     # (threads, workers) -> route. Every row is a measured point of the
@@ -268,11 +225,6 @@ end
         @test :process in PPr.outer_route_candidates(feat; tuning = shipped, machine_class = :large,
                                                      threads_available = true)
     end
-    # A pool that fits only some workers narrows the split ladder to them.
-    c = PPr.outer_split_candidates(:process; budget = 12, n_units = 64, tuning = wide,
-                                   max_process_workers = 3)
-    @test maximum(c) == 3
-    @test maximum(PPr.outer_split_candidates(:process; budget = 12, n_units = 64, tuning = wide)) == 12
 end
 
 @testset "The process worker cap honours SPACEAGORA_PERF_PROCS under V2" begin
@@ -333,35 +285,6 @@ end
         # tests in the same session read this cache.
         PPr.refresh_machine_topology!()
     end
-end
-
-@testset "Under V2 the other parallel arm is measured before any arm is exploited" begin
-    feat = _v2_feat()
-    st = PPr.OuterRouteState()
-    revised = PPr.OuterRouteTuning(explore_until_any_proven = true, mc_route_by_core_budget = true,
-                                   process_max_workers = 12, outer_thread_budget = 12)
-    @test PPr.default_outer_route(feat; tuning = revised, machine_class = :large,
-                                  threads_available = true) === :process
-    # Five campaigns of the default, nothing else tried: threads is a
-    # must-measure arm, so it is explored before process can be called proven.
-    _v2_record!(st, feat, :process, 0.10)
-    @test PPr.select_outer_route!(st, feat; tuning = revised, machine_class = :large,
-                                  threads_available = true) === :threads
-    _v2_record!(st, feat, :threads, 0.90; reps = 2)
-    # Threads measured and slower: process is proven. Serial is never required.
-    @test PPr.select_outer_route!(st, feat; tuning = revised, machine_class = :large,
-                                  threads_available = true) === :process
-    snap = PPr.outer_route_stats_snapshot(st, PPr.outer_route_signature(feat))
-    @test !haskey(snap, :none)
-    # The shipped guard would have called process proven without ever trying
-    # threads, had serial been sampled first.
-    cands = Symbol[:none, :threads, :process]
-    only_default = PPr.OuterRouteState()
-    _v2_record!(only_default, feat, :process, 0.10)
-    _v2_record!(only_default, feat, :none, 1.50)
-    snap2 = PPr.outer_route_stats_snapshot(only_default, PPr.outer_route_signature(feat))
-    @test PPr._route_is_proven(cands, snap2, :process, 2)
-    @test !PPr._route_is_proven(cands, snap2, :process, 2; must_measure = Symbol[:threads, :process])
 end
 
 @testset "V2 takes the static width on the per-call path" begin
@@ -570,97 +493,4 @@ end
     @test SE._choose_callback_width(Dict(1 => 100.0, 4 => 60.0, 8 => Inf), 8, 0.10) == 4
     # Ties resolve to the narrower width.
     @test SE._choose_callback_width(Dict(2 => 40.0, 4 => 40.0, 8 => 50.0), 8, 0.10) == 2
-end
-
-@testset "Split race batch sizing" begin
-    # Three rounds per worker: 64 samples over [4, 8, 12] is one dispatch
-    # round per width and not a measurement, so it does not race.
-    @test SCamp._split_race_batch(64, [4, 8, 12]) == 0
-    @test SCamp._split_race_batch(256, [4, 8, 12]) == 36   # max(36, cld(256, 12)); 1 + 108 + 12 <= 256
-    @test SCamp._split_race_batch(40, [2, 4]) == 12        # max(12, cld(40, 8)); 1 + 24 + 4 <= 40
-    @test SCamp._split_race_batch(16, [4, 8, 12]) == 0     # too small to race
-    @test SCamp._split_race_batch(64, [12]) == 0           # nothing to race
-    @test SCamp._split_race_batch(1, [2, 4]) == 0
-    # A process-route warm-up batch touches every worker of the widest split.
-    @test SCamp._split_race_batch(256, [4, 8, 12]; warm = 12) == 36   # 12 + 108 + 12 <= 256
-    @test SCamp._split_race_batch(130, [4, 8, 12]; warm = 12) == 0    # 12 + 108 + 12 > 130
-    @test SCamp._split_race_warm_count((route = :process,), [4, 8, 12], 64) == 12
-    @test SCamp._split_race_warm_count((route = :process,), [4, 8, 12], 6) == 6
-    @test SCamp._split_race_warm_count((route = :threads,), [4, 8, 12], 64) == 1
-end
-
-@testset "In-campaign split race on the threads route" begin
-    if Threads.nthreads() >= 4
-        feat = _v2_feat()
-        st = PPr.OuterRouteState()
-        tuning = PPr.OuterRouteTuning(split_race = true, explore_until_any_proven = true,
-                                      mc_route_by_core_budget = false, process_max_workers = 1)
-        # Enough samples for the race to fit at any thread count the ladder
-        # can produce: one warm-up, then _SPLIT_RACE_ROUNDS rounds of the
-        # widest width per candidate, then at least one full round -- at 12
-        # threads (widths 4, 8, 12) that is 1 + 3*12*3 + 12 = 121. Forty was
-        # only enough at <= 4 threads.
-        seeds = collect(101:260)
-        result = withenv("SPACEAGORA_OUTER_PARALLEL_ACTIVE" => nothing,
-                         "SPACEAGORA_INNER_THREAD_BUDGET" => nothing) do
-            SCamp.run_monte_carlo(seeds; threads = :auto, route_features = feat,
-                                  route_state = st, route_tuning = tuning) do seed
-                seed * 2
-            end
-        end
-        cands = PPr.outer_split_candidates(:threads; budget = Threads.nthreads(), n_units = length(seeds), tuning = tuning)
-        @test length(cands) >= 2
-        @test length(result.samples) == length(seeds)
-        @test [s.index for s in result.samples] == collect(1:length(seeds))
-        @test [s.seed for s in result.samples] == seeds
-        @test all(s -> s.success && s.value == 2 * s.seed, result.samples)
-        @test result.threads in cands
-        # Every raced width was recorded with min-samples weight, so the next
-        # campaign can exploit without re-trying each width.
-        sig = PPr._split_signature_chain(feat)[1]
-        snap = PPr._outer_route_stats_snapshot_internal(st, sig)
-        for w in cands
-            arm = PPr._split_arm(:threads, w)
-            @test haskey(snap, arm)
-            @test snap[arm].campaigns == tuning.adaptive_min_samples
-        end
-        @test PPr.outer_split_history_present(st, feat, :threads)
-        # Second campaign: history present, no race; the selector exploits.
-        result2 = withenv("SPACEAGORA_OUTER_PARALLEL_ACTIVE" => nothing,
-                          "SPACEAGORA_INNER_THREAD_BUDGET" => nothing) do
-            SCamp.run_monte_carlo(seeds; threads = :auto, route_features = feat,
-                                  route_state = st, route_tuning = tuning) do seed
-                seed * 2
-            end
-        end
-        @test length(result2.samples) == length(seeds)
-        @test result2.threads in cands
-    else
-        @test_skip "needs >= 4 Julia threads"
-    end
-end
-
-@testset "Under V2 the route selector does not manufacture evidence" begin
-    feat = _v2_feat()
-    v2 = PPr.OuterRouteTuning(explore_routes = false, explore_until_any_proven = true,
-                              mc_route_by_core_budget = true, process_max_workers = 12,
-                              outer_thread_budget = 12)
-    withenv("SPACEAGORA_PARALLEL_POLICY_V2" => "1") do
-        @test !PPr.OuterRouteTuning().explore_routes
-    end
-    withenv("SPACEAGORA_PARALLEL_POLICY_V2" => nothing) do
-        @test PPr.OuterRouteTuning().explore_routes
-    end
-    # Only the default measured: no trial of threads, the default stands.
-    st = PPr.OuterRouteState()
-    _v2_record!(st, feat, :process, 0.10; reps = 1)
-    @test PPr.select_outer_route!(st, feat; tuning = v2, machine_class = :large,
-                                  threads_available = true) === :process
-    _v2_record!(st, feat, :process, 0.10; reps = 3)
-    @test PPr.select_outer_route!(st, feat; tuning = v2, machine_class = :large,
-                                  threads_available = true) === :process
-    # History it already holds still decides: threads measured faster wins.
-    _v2_record!(st, feat, :threads, 0.02)
-    @test PPr.select_outer_route!(st, feat; tuning = v2, machine_class = :large,
-                                  threads_available = true) === :threads
 end

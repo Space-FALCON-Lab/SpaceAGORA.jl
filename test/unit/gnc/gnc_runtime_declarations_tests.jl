@@ -450,7 +450,6 @@ hinge_seer(hinge) = DiscreteCallback((u, t, integrator) -> false, integrator -> 
             withenv("SPACEAGORA_COST_CONSTANTS_PATH" => constants,
                     "SPACEAGORA_PARALLEL_POLICY_STATE_PATH" => joinpath(dir, "policy_state.toml"),
                     "SPACEAGORA_RHS_CALIBRATION_PATH" => joinpath(dir, "rhs_calibration.toml"),
-                    "SPACEAGORA_OUTER_ROUTE_STATE_PATH" => joinpath(dir, "outer_route_state.toml"),
                     "SPACEAGORA_CAMPAIGN_CORRECTIONS_PATH" => joinpath(dir, "campaign_corrections.toml"),
                     "SPACEAGORA_OUTER_PARALLEL_ACTIVE" => nothing) do
                 parallel_slot = SharedSlot()

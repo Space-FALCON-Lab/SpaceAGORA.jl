@@ -134,15 +134,13 @@ end
     try
         out = mktemp() do tmp, io
             redirect_stdout(io) do
-                withenv("SPACEAGORA_CAMPAIGN_PLANNER" => "predictive",
-                        "SPACEAGORA_CAMPAIGN_DISPATCH_TRACE" => "1",
+                withenv("SPACEAGORA_CAMPAIGN_DISPATCH_TRACE" => "1",
                         "SPACEAGORA_PREDICTIVE_INNER_CURVE" => "0",
                         "SPACEAGORA_CAMPAIGN_CORRECTIONS" => "on",
                         "SPACEAGORA_CAMPAIGN_CORRECTIONS_PATH" => path,
                         FP_VAR => "none@w1+l0") do
                     result = FPCamp.run_monte_carlo(x -> x + 1, seeds; threads = :auto,
                                                     route_features = features,
-                                                    route_state = FPPP.OuterRouteState(),
                                                     route_tuning = tuning)
                 end
             end

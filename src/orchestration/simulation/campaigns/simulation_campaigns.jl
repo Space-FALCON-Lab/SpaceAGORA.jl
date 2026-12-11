@@ -1,9 +1,7 @@
 module SimulationCampaigns
 
 using ..ParallelProfiles
-using ..ParallelProfiles: OuterRouteFeatures, OuterRouteTuning, OuterRouteState
-using ..ParallelProfiles: select_outer_route!, record_outer_route_feedback!
-using ..ParallelProfiles: save_outer_route_state, load_outer_route_state!
+using ..ParallelProfiles: OuterRouteFeatures, OuterRouteTuning
 using ..ParallelProcess: ProcessPool, campaign_process_pool, ensure_process_workers!, PROCESS_WARMUP
 import Distributed
 using Distributed: remotecall_fetch, CachingPool
@@ -24,10 +22,7 @@ export ConstellationEnsembleResult
 export read_constellation_results
 export run_monte_carlo_visualization
 export campaign_route_features
-export campaign_route_state_path, save_campaign_route_state
-export ensure_campaign_route_state_loaded!, reset_campaign_route_state_persistence!
-export campaign_outer_route_state
-export campaign_planner_mode, PredictivePlannerConfig
+export PredictivePlannerConfig
 export PredictivePlan, PredictivePlanning, predictive_plan
 
 end # module SimulationCampaigns

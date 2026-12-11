@@ -278,15 +278,15 @@ end
     ppc_resolve_outer_backend(case, cfg, mode, sample_count) -> PPCModeSpec
 
 Resolve a mode whose `backend` is `"auto"` into a concrete backend by asking the
-shipped outer-route selector, and return the mode with that answer substituted in.
+shipped outer-route default rule, and return the mode with that answer substituted in.
 
 Modes with an explicit backend are returned unchanged.
 
 This exists because `ppc_run_sample_batch` dispatches the outer split itself, by
 branching on `mode.backend`. R4 and R5 were declared here with
 `backend="threads"`, which meant the two profiles whose entire purpose is to
-*choose* an outer route were hard-pinned to one, and `select_outer_route!` was
-never reached -- the harness answered the question it was supposed to be asking.
+*choose* an outer route were hard-pinned to one, and the route rule was never
+reached -- the harness answered the question it was supposed to be asking.
 That is not a subtle bias: on `independent_1sat_1hr` at 256 samples the router
 picks `:process` (8.1x) while the pin forced `:threads` (2.0x), and the resulting
 "router regret" was a property of this table rather than of the router.
@@ -321,58 +321,21 @@ function ppc_resolve_outer_backend(
             probe; samples=sample_count
         )
         PP = SpaceAGORA.ParallelProfiles
-        # select_outer_route! rather than default_outer_route: it is the entry
-        # point the shipped campaign runner calls, so it carries the candidate
-        # filtering and machine clamping too. The state is fresh per worker
-        # process, so no cross-run feedback is folded in -- each measured point
-        # sees the router's cold decision, which is what makes the points
-        # comparable to each other.
-        #
-        # That freshness carries a second property, currently load-bearing and
-        # easy to lose. An empty state means an empty snapshot, and
-        # select_outer_route! guards its entire statistics section behind
-        # `if !isempty(snapshot)`, so on a fresh state only the COLD path runs:
-        # default_outer_route and the candidate filter. The
-        # accumulated-statistics half -- the proven-default guard, the
-        # confidence ranking, the split-width ladder, and the feedback recorder
-        # this harness never calls at all -- is unreachable, and changes to it
-        # cannot move a benchmark number. That is why work on those parts can
-        # land mid-measurement-campaign without invalidating runs in flight.
-        #
-        # Be precise about which half, because the other half is NOT inert.
-        # Changes to the cold path are fully visible to R4 and R5 and do move
-        # published numbers: reversing the Monte Carlo default from process to
-        # threads, and later sending it back to process at one thread, both
-        # landed in default_outer_route and both moved every adaptive Monte
-        # Carlo figure by tens of percent. "Routing changes cannot move a
-        # benchmark number" is true of the statistics half and false of the
-        # cold path, and a reader who takes the unqualified version will trust
-        # a stale CSV.
-        #
-        # Persist route state across points to save time and that isolation is
-        # gone: the harness would start measuring the guard's convergence rather
-        # than the router's cold decision, points would stop being independent,
-        # and their order would matter. If that is ever wanted it needs to be a
-        # deliberate, separately reported configuration, not an optimisation.
-        #
-        # For a PINNED backend the guarantee is stronger still and does not rest
-        # on the empty snapshot at all: the first line of this function is
-        # `mode.backend == "auto" || return mode`, so a mode declaring
-        # "threads", "process" or "serial" never reaches select_outer_route!.
-        # The only other ParallelProfiles entry points the harness touches are
-        # _machine_parallel_class, a hardware classifier holding no routing
-        # state, and profile_env_pairs in modes.jl. So for R0 through R3 the
-        # routing sources are not merely unreachable, they are never called --
-        # which is what rules them out as the cause when a static route's timing
-        # shifts between commits, and sends the search into the rest of src/
-        # instead.
-        PP.select_outer_route!(
-            PP.OuterRouteState(),
-            features;
+        # The default route clamped to the candidate set, which is the cold
+        # answer the campaign planner starts from. Evaluated per mode and per
+        # point, so a point's route never depends on another point's history.
+        # Changes to the default rule DO move published adaptive Monte Carlo
+        # figures; reversing the Monte Carlo default from process to threads,
+        # and later sending it back to process at one thread, each moved them
+        # by tens of percent.
+        route_kwargs = (
             machine_class=PP._machine_parallel_class(),
             threads_available=Threads.nthreads() > 1,
             parallel_enabled=true,
         )
+        default_route = PP.default_outer_route(features; route_kwargs...)
+        candidates = PP.outer_route_candidates(features; route_kwargs...)
+        isempty(candidates) ? :none : (default_route in candidates ? default_route : first(candidates))
     end catch err
         @warn "Outer-route resolution failed; falling back to threads" case=case.name mode=mode.name exception=err
         :threads
@@ -579,8 +542,7 @@ harness `pmap` over W one-thread workers can only ever show W-way concurrency,
 so B15's middle splits could not show the change at all. The runner is what a
 user's campaign actually calls, so its dispatch is the thing to measure.
 
-Preserved from the pinned path: the route decision is still cold (a fresh
-OuterRouteState per batch), the same warm-ups run first, and the pool is
+Preserved from the pinned path: the same warm-ups run first, and the pool is
 provisioned and warmed before the clock starts -- this harness's workers,
 which carry the study files, are ADOPTED into the runner's pool rather than
 letting it spawn a second set. The coordinator's mode env is applied with
@@ -593,27 +555,6 @@ one through ppc_process_sample_task, whose own withenv is the worker's --
 never a withenv inside a concurrent coordinator task, since ENV is
 process-global.
 """
-# One outer-route state per worker process, shared by a point's repeats.
-#
-# The adaptive policy is used as a sequence of campaigns of one shape on one
-# machine, and that is how it is measured here: repeat 1 is its cold answer,
-# the later repeats are what it learned from the earlier ones (a rounds tie
-# spends repeat 2 on the other parallel arm -- select_outer_route!'s
-# explore_tie -- and exploits from repeat 3). Points are separate processes
-# and stay cold with respect to each other. The state path is pinned to a file
-# no run writes (the runner only persists its own global state, never this
-# one), so production history on the machine never leaks into a row.
-const _PPC_ADAPTIVE_ROUTE_STATE = Ref{Any}(nothing)
-
-function _ppc_adaptive_route_state()
-    st = _PPC_ADAPTIVE_ROUTE_STATE[]
-    if st === nothing
-        st = SpaceAGORA.ParallelProfiles.OuterRouteState()
-        _PPC_ADAPTIVE_ROUTE_STATE[] = st
-    end
-    return st
-end
-
 # The campaign closure, cached per point.
 #
 # `CachingPool` keys its worker-side cache on the IDENTITY of the function it
@@ -710,8 +651,6 @@ function ppc_run_adaptive_batch(
         probe = ppc_single_config(case_name, cfg; seed=worker_seed, mc_index=1)
         SCamp.campaign_route_features(probe; samples=sample_count)
     end
-    route_state = _ppc_adaptive_route_state()
-    state_path = joinpath(tempdir(), "spaceagora_ppc_outer_route_state_$(getpid()).toml")
     # Warm the path that is about to be timed. The warm-ups above run single
     # solves on the coordinator and one sample per worker, which is the whole
     # of a pinned route's machinery but none of an adaptive one's: the campaign
@@ -724,11 +663,10 @@ function ppc_run_adaptive_batch(
     # runs one untimed campaign through the runner, exactly as the timed
     # repeat will.
     for _ in 1:cfg.warmup
-        withenv(ppc_mode_env_pairs(mode, cfg; outer_tasks=1)...,
-                "SPACEAGORA_OUTER_ROUTE_STATE_PATH" => state_path) do
+        withenv(ppc_mode_env_pairs(mode, cfg; outer_tasks=1)...) do
             try
                 SCamp.run_monte_carlo(sample_fn, sample_jobs; threads=:auto,
-                                      route_features=features, route_state=route_state)
+                                      route_features=features)
             catch
             end
         end
@@ -736,10 +674,9 @@ function ppc_run_adaptive_batch(
     GC.gc()
     ppc_startup_trace("timed_start")
     batch_started = time()
-    r = withenv(ppc_mode_env_pairs(mode, cfg; outer_tasks=1)...,
-                "SPACEAGORA_OUTER_ROUTE_STATE_PATH" => state_path) do
+    r = withenv(ppc_mode_env_pairs(mode, cfg; outer_tasks=1)...) do
         SCamp.run_monte_carlo(sample_fn, sample_jobs; threads=:auto,
-                              route_features=features, route_state=route_state)
+                              route_features=features)
     end
     batch_wall = Float64(time() - batch_started)
     results = Vector{Any}(undef, sample_count)
@@ -1579,7 +1516,6 @@ function ppc_run_worker_points(cfg::PPCConfig, path::String)
         println("[shared] $(case) mode=$(mode) mc=$(mc) threads=$(cfg.worker_threads)")
         flush(stdout)
         # Per-point harness state, as a fresh process would have it.
-        _PPC_ADAPTIVE_ROUTE_STATE[] = nothing
         _PPC_SAMPLE_FN_CACHE[] = nothing
         ppc_run_worker_performance(_ppc_with(cfg; worker_case=String(case), worker_mode=String(mode),
             worker_mc_samples=parse(Int, mc), worker_outfile=String(outfile),

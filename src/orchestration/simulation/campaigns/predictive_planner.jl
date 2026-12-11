@@ -1,14 +1,12 @@
 # The predictive campaign planner (routing profile R7).
 #
-# R6 learns the campaign plan: a bandit over :none | :threads | :process, a
-# split race over widths inside the first campaign of an unseen shape, and
-# persisted state so the next session exploits what this one paid for. That
-# works when a shape is run many times and costs a measurable amount when it is
-# not -- an exploratory campaign on the wrong arm is a whole campaign, and on
-# the TRX50's P1-P5 grid three points ended up more than 10% behind the best
-# pinned static route because of what the learner spent or mis-measured.
+# The planner computes the plan instead of learning it: a bandit over
+# :none | :threads | :process, a split race and persisted route state
+# were measured to cost a whole exploratory campaign on a wrong arm, and
+# on the TRX50's P1-P5 grid three points ended up more than 10% behind the
+# best pinned static route because of what the learner spent or mis-measured.
 #
-# R7 computes the plan instead. The inputs are the campaign shape (sample
+# The inputs are the campaign shape (sample
 # count, how many pool workers are affordable, how many threads the
 # coordinator has) and the machine's calibrated scalability constants; the
 # output is one plan, chosen once, before any sample runs. Three rules keep it
@@ -26,37 +24,11 @@
 #   3. A guard after the first round of samples re-plans the remainder when the
 #      observation contradicts the prediction, and it only ever moves TOWARD
 #      the static-equivalent plan.
-#
-# The switch is `SPACEAGORA_CAMPAIGN_PLANNER`; `bandit` (the default) is R6
-# unchanged, bit for bit.
 
 using ..SimulationModel: ParallelCost
 import ..SimulationEngine
 import ..RuntimeServices
 import TOML
-
-"""
-    campaign_planner_mode() -> Symbol
-
-Which campaign planner `run_monte_carlo(threads=:auto)` uses: `:bandit` (the
-R6 learner, the default) or `:predictive` (the R7 planner in this file).
-
-Read from `SPACEAGORA_CAMPAIGN_PLANNER` on every call rather than snapshotted,
-so a `withenv` block around one campaign selects the planner for that campaign
-only -- which is how the unit tests and the benchmark harness drive it. Values
-are case-insensitive; an unrecognized value throws rather than falling back to
-a default, because silently running the other planner is exactly the failure a
-profile-level switch must not have.
-"""
-function campaign_planner_mode()::Symbol
-    raw = lowercase(strip(get(ENV, "SPACEAGORA_CAMPAIGN_PLANNER", "")))
-    isempty(raw) && return :bandit
-    raw == "bandit" && return :bandit
-    raw == "predictive" && return :predictive
-    throw(ArgumentError(
-        "SPACEAGORA_CAMPAIGN_PLANNER must be \"bandit\" or \"predictive\"; got \"$(raw)\"."
-    ))
-end
 
 @inline function _predictive_env_float(name::AbstractString, fallback::Float64)::Float64
     raw = strip(get(ENV, String(name), ""))

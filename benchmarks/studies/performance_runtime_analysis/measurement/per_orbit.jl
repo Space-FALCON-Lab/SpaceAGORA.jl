@@ -272,7 +272,6 @@ function run_montecarlo_per_orbit!(
                 append!(rows, orbit_attempts[i])
                 println(orbit_msgs[i])
             end
-            _record_outer_route_feedback!(orbit_case, orbit_rows; route=mc_backend)
         end
     end
     return nothing
@@ -348,7 +347,6 @@ function run_per_orbit_for_scenarios(spec::ProfileSpec, cases::Vector{BenchmarkC
 
         for (idx, base_case) in enumerate(selected)
             println("  scenario $(idx)/$(length(selected)) = $(base_case.name)")
-            _record_outer_route_feedback!(base_case, scenario_rows[idx]; route=chosen_routes[idx])
             append!(rows, scenario_rows[idx])
             for log_line in scenario_logs[idx]
                 println(log_line)
@@ -364,7 +362,6 @@ function run_per_orbit_for_scenarios(spec::ProfileSpec, cases::Vector{BenchmarkC
         end
         for (idx, base_case) in enumerate(selected)
             println("  scenario $(idx)/$(length(selected)) = $(base_case.name)")
-            _record_outer_route_feedback!(base_case, scenario_results[idx].rows; route=:process)
             append!(rows, scenario_results[idx].rows)
             for log_line in scenario_results[idx].logs
                 println(log_line)
@@ -405,7 +402,6 @@ function run_per_orbit_for_scenarios(spec::ProfileSpec, cases::Vector{BenchmarkC
         for (idx, base_case) in enumerate(selected)
             println("  scenario $(idx)/$(length(selected)) = $(base_case.name)")
             route = idx in serial_indices ? :none : :threads
-            _record_outer_route_feedback!(base_case, scenario_rows[idx]; route=route)
             append!(rows, scenario_rows[idx])
             for log_line in scenario_logs[idx]
                 println(log_line)
@@ -415,7 +411,6 @@ function run_per_orbit_for_scenarios(spec::ProfileSpec, cases::Vector{BenchmarkC
         for (idx, base_case) in enumerate(selected)
             println("  scenario $(idx)/$(length(selected)) = $(base_case.name)")
             local_rows, local_logs = measure_per_orbit_scenario(base_case, spec, period_s, orbit_counts; outer_route=:none)
-            _record_outer_route_feedback!(base_case, local_rows; route=:none)
             append!(rows, local_rows)
             for log_line in local_logs
                 println(log_line)

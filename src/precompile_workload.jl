@@ -83,23 +83,17 @@ end
 # `_warm_campaign_dispatchers` (SimulationCampaigns, monte_carlo.jl) exercises
 # the low-level Monte Carlo dispatchers directly -- the serial loop, the mixed
 # dispatcher, the threaded dispatcher -- but never the campaign-level PLANNING
-# layer above them (`_campaign_route_plan`/`_run_campaign_with_route_env` for
-# the default bandit route, `predictive_plan`/`_run_campaign_predictive` for
-# R7), because it calls those dispatchers straight, not through
-# `run_monte_carlo`. Both warmups below go through that public entry instead,
-# with two trivial samples so a route plan resolves without ever reaching a
-# process pool (`_mc_process_worth_exploring` requires >= 16 samples or a
-# 3600 s mission; two samples with the default zero mission time clears
-# neither, on any tuning). Route persistence is forced off for the same
-# reason `_reset_furnished_kernels!` exists below: `ensure_campaign_route_state_loaded!`
-# and `predictive_machine_constants` both cache into module-level `const`s the
-# first time a campaign reads them, and an untouched cache would otherwise be
-# serialised into the pkgimage -- an "already loaded" flag with nothing
+# layer above them (`predictive_plan`/`_run_campaign_predictive`), because it
+# calls those dispatchers straight, not through `run_monte_carlo`. The warmup
+# below goes through that public entry instead, with two trivial samples so a
+# plan resolves without ever reaching a process pool
+# (`_mc_process_worth_exploring` requires >= 16 samples or a 3600 s mission;
+# two samples with the default zero mission time clears neither, on any
+# tuning). `predictive_machine_constants` caches into a module-level `const`
+# the first time a campaign reads them, and an untouched cache would otherwise
+# be serialised into the pkgimage -- an "already loaded" flag with nothing
 # actually loaded, or this precompiling machine's calibration file (or absence
-# of one) served to every process that later loads the same pkgimage. Each
-# warmup uses its own throwaway `OuterRouteState()` rather than the process
-# default, so a trivial `seed -> seed * 2` timing never pollutes the route
-# bandit's history for a real campaign that runs later in the same process.
+# of one) served to every process that later loads the same pkgimage.
 const _SPACEAGORA_PRECOMPILE_ROUTE_ENV = Dict(
     "SPACEAGORA_PARALLEL_POLICY_PERSISTENT_HINTS" => "0",
     "SPACEAGORA_PARALLEL_POLICY_STATE_PERSIST" => "0",
@@ -108,25 +102,10 @@ const _SPACEAGORA_PRECOMPILE_ROUTE_ENV = Dict(
 function _warm_predictive_campaign()::Nothing
     sample = seed -> seed * 2
     seeds = collect(1:2)
-    withenv(_SPACEAGORA_PRECOMPILE_ROUTE_ENV..., "SPACEAGORA_CAMPAIGN_PLANNER" => "predictive") do
-        run_monte_carlo(
-            sample, seeds;
-            threads=:auto,
-            route_state=ParallelProfiles.OuterRouteState(),
-            route_tuning=ParallelProfiles.OuterRouteTuning(process_max_workers=1),
-        )
-    end
-    return nothing
-end
-
-function _warm_mixed_dispatch_campaign()::Nothing
-    sample = seed -> seed * 2
-    seeds = collect(1:2)
     withenv(_SPACEAGORA_PRECOMPILE_ROUTE_ENV...) do
         run_monte_carlo(
             sample, seeds;
             threads=:auto,
-            route_state=ParallelProfiles.OuterRouteState(),
             route_tuning=ParallelProfiles.OuterRouteTuning(process_max_workers=1),
         )
     end
@@ -188,11 +167,6 @@ function _reset_process_local_state!()::Nothing
 
     SC = SimulationCampaigns
     SC.reset_predictive_machine_constants!()
-    lock(SC._CAMPAIGN_ROUTE_STATE_LOCK) do
-        SC._CAMPAIGN_ROUTE_STATE_LOADED[] = false
-        SC._CAMPAIGN_ROUTE_STATE_ATEXIT[] = false
-    end
-    ParallelProfiles.reset_outer_route_state!(SC._CAMPAIGN_OUTER_ROUTE_STATE)
     lock(SC._CAMPAIGN_CORRECTIONS_LOCK) do
         SC._CAMPAIGN_CORRECTIONS[] = nothing
         SC._CAMPAIGN_CORRECTIONS_PATH[] = ""
@@ -211,7 +185,6 @@ end
     @compile_workload begin
         _run_spaceagora_precompile_workload()
         _warm_predictive_campaign()
-        _warm_mixed_dispatch_campaign()
         # The Monte Carlo dispatchers compile on their first campaign in a
         # process: the job channel, the feeders and local consumers of the mixed
         # dispatcher, the sample wrapper, the steady-cost estimator. Measured on

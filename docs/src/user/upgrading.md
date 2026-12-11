@@ -287,7 +287,7 @@ Constants saved by SpaceAGORA 0.6.0 or earlier are not read:
 - A `SolverConfig(parallel=true)` run measures them again by itself, once in
   each working directory, with that session's thread count.
 - On a machine that uses the predictive campaign planner any other way
-  (profile R7, or `SPACEAGORA_CAMPAIGN_PLANNER=predictive` set by hand), rerun
+  (profile R7), rerun
   the calibration after updating, with the thread count you run with. Until
   then that planner runs without machine constants.
 - If you calibrated with the script at a job's thread count, rerun it as
@@ -423,7 +423,7 @@ earlier are not read:
 - A `SolverConfig(parallel=true)` run measures them again by itself, once in
   each working directory, as on a machine without constants.
 - On a machine that uses the predictive campaign planner any other way
-  (profile R7, or `SPACEAGORA_CAMPAIGN_PLANNER=predictive` set by hand), rerun
+  (profile R7), rerun
   the calibration after updating, with the thread count you run with. Until
   then that planner runs without machine constants. Terminal, from the
   repository root:

@@ -45,7 +45,6 @@ cf_engine_entry(f) = CF_SE._with_engine_env_overrides(CF_ENGINE_CONFIG, f; paral
 withenv("SPACEAGORA_COST_CONSTANTS_PATH" => CF_CONSTANTS,
         "SPACEAGORA_OUTER_PARALLEL_ACTIVE" => nothing,
         "SPACEAGORA_INNER_THREAD_BUDGET" => nothing,
-        "SPACEAGORA_CAMPAIGN_PLANNER" => nothing,
         "SPACEAGORA_PARALLEL_POLICY_V2" => nothing,
         "SPACEAGORA_PARALLEL_PROFILE" => nothing) do
     # Settle the constants path without measuring anything: a failed
@@ -119,10 +118,10 @@ withenv("SPACEAGORA_COST_CONSTANTS_PATH" => CF_CONSTANTS,
 
     @testset "an env_overrides entry that differs from the flag still wins, and is restored" begin
         before = cf_snapshot()
-        cfg = CF_SE.SimulationEngineConfig(env_overrides = Dict("SPACEAGORA_CAMPAIGN_PLANNER" => "bandit"))
-        seen = CF_SE._with_engine_env_overrides(cfg, () -> get(ENV, "SPACEAGORA_CAMPAIGN_PLANNER", nothing);
+        cfg = CF_SE.SimulationEngineConfig(env_overrides = Dict("SPACEAGORA_PARALLEL_POLICY_V2" => "0"))
+        seen = CF_SE._with_engine_env_overrides(cfg, () -> get(ENV, "SPACEAGORA_PARALLEL_POLICY_V2", nothing);
                                                 parallel_flag = true)
-        @test seen == "bandit"
+        @test seen == "0"
         @test cf_snapshot() == before
     end
 end

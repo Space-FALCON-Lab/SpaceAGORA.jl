@@ -130,12 +130,10 @@ end
     result = nothing
     out = mktemp() do tmp, io
         redirect_stdout(io) do
-            withenv("SPACEAGORA_CAMPAIGN_PLANNER" => "predictive",
-                    "SPACEAGORA_CAMPAIGN_DISPATCH_TRACE" => "1",
+            withenv("SPACEAGORA_CAMPAIGN_DISPATCH_TRACE" => "1",
                     "SPACEAGORA_PREDICTIVE_INNER_CURVE" => "0") do
                 result = BkCamp.run_monte_carlo(x -> x + 1, seeds; threads = :auto,
                                                 route_features = features,
-                                                route_state = BkPP.OuterRouteState(),
                                                 route_tuning = tuning)
             end
         end

@@ -50,7 +50,8 @@ function CB._gram_process_pool_batch_eval!(
     rhos::AbstractVector{Float64}, Ts::AbstractVector{Float64},
     winds::AbstractVector{SVector{3, Float64}}, model,
     hs::AbstractVector{<:Real}, lats::AbstractVector{<:Real}, lons::AbstractVector{<:Real},
-    t::Union{Float64, AbstractVector{<:Real}}, wind::Bool, p::ServiceProbeParams,
+    t::Union{Float64, AbstractVector{<:Real}}, wind::Bool, p::ServiceProbeParams;
+    auto_process::Bool=false,
 )::Bool
     fill!(rhos, 2.0)
     fill!(Ts, 200.0)

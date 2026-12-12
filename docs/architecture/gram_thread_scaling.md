@@ -61,7 +61,8 @@ workers are ready the bucket's trial restarts with the decided route and
 `:process`, timed on the same whole-step metric, and keeps the process service only if it is at least 10% faster.
 Workers that lose stay up until exit. A short run never starts a pool. Values
 are bit-identical on every route. `on`, `off` and a forced plan keep their
-meaning; the RHS prefill keeps the in-process path under `auto`.
+meaning; the per-stage RHS prefill follows the route of the step's trial (see
+"Per-stage sampling").
 
 Mars needs a libGRAM whose instances are safe to run concurrently. The library
 proves it by exporting `gram_thread_safe_instances` returning 1;
@@ -104,7 +105,8 @@ byte comparison.
 | Density callback batch (`density_callbacks/runtime.jl`) | Evaluates eligible batches through the isolated pool, falling back to the locked route. |
 | Vacuum-predicted look-ahead cache (`SPACEAGORA_VACUUM_GRAM_CACHE`) | Builds its own knots with scalar calls on the shared model. The callback's staged density batch is a separate operation. |
 | GRAM track cache (`SPACEAGORA_GRAM_TRACK_CACHE`) | Its fallback can use the pool when the GRAM driver lacks a native `generate_trajectory`; the native trajectory path is a locked call. |
-| Constellation RHS aerodynamic sampling | Uses the model chosen by `_density_model_for_sat`, not this pool. |
+| Per-stage RHS prefill (`SPACEAGORA_DENSITY_FREEZE_PER_STEP=off`) | Batches every spacecraft's stage query and evaluates it on the route of the current step's trial: pool, process service, or serial. See "Per-stage sampling". |
+| Constellation RHS aerodynamic sampling without a prefill | Uses the model chosen by `_density_model_for_sat`, not this pool. |
 
 Two other instance-isolation controls serve different callers:
 
@@ -117,6 +119,33 @@ Two other instance-isolation controls serve different callers:
 
 Model-scoped scalar locks are not counted in the shared native-lock counters,
 so a small shared-lock total does not by itself show a speedup.
+
+## Per-stage sampling
+
+With `SPACEAGORA_DENSITY_FREEZE_PER_STEP=off` every RHS evaluation queries
+GRAM. The density callback still fires at each accepted step in this mode, so
+its trial keeps running; it hands the step a route (`serial`, `pool`,
+`process`) and its sample is the whole step, stages included. The RHS prefill
+(`_rhs_gram_prefill_route`) reads that route, batches all spacecraft's stage
+queries and evaluates them through the same entry
+(`_gram_isolated_pool_batch_eval!` or the process service). On `serial`, or
+when the pool is ineligible (history-dependent mean or winds, a library whose
+instances are not concurrency-safe, per-satellite instances, track or vacuum
+cache), each spacecraft queries GRAM from its own RHS as before. Results are
+bit-identical across the routes.
+
+Arms for the per-stage benchmark gate (all with
+`SPACEAGORA_DENSITY_FREEZE_PER_STEP=off`):
+
+| Arm | Settings |
+|---|---|
+| default | none (the trial chooses) |
+| serial | `SPACEAGORA_GRAM_ISOLATED_POOL=off` and `SPACEAGORA_GRAM_PROCESS_POOL=off` |
+| persat | `SPACEAGORA_GRAM_PER_SAT_INSTANCES=1`, `SPACEAGORA_GRAM_LOCK_SCOPE=model`, pools off as above |
+| prefill pool | `SPACEAGORA_GRAM_ISOLATED_POOL=on`, `SPACEAGORA_GRAM_PROCESS_POOL=off` |
+
+The per-satellite instances and `GRAM_LOCK_SCOPE` stay until the prefill pool
+is shown to match persat on Mars at 64, 256 and 1024 spacecraft.
 
 ## Benchmark configuration and interpretation
 

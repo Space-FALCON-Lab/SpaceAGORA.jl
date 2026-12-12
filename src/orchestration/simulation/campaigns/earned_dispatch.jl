@@ -24,6 +24,11 @@ const _POOL_STARTUP_S = Base.Threads.Atomic{Float64}(NaN)  # written by the join
 const _POOL_EARN_FACTOR = 3.0
 const _POOL_KEEP_MARGIN = 1.1
 
+# The pool earns its start when the threads alone would need at least
+# `_POOL_EARN_FACTOR` startups to finish the remaining samples.
+_pool_earned(remaining::Int, rate::Float64, startup::Float64)::Bool =
+    remaining / rate >= _POOL_EARN_FACTOR * startup
+
 function _pool_startup_estimate(pool::ProcessPool, workers::Int)::Float64
     lock(() -> length(pool.workers), pool.lock) >= workers && return 0.0
     measured = _POOL_STARTUP_S[]
@@ -229,7 +234,7 @@ function _dispatch_earned(f, seeds::Vector, locals::Int, pool_cap::Int,
         workers = min(pool_cap, remaining)
         workers >= 2 || return false
         startup = _pool_startup_estimate(pool, workers)
-        earned = remaining / rate >= _POOL_EARN_FACTOR * startup
+        earned = _pool_earned(remaining, rate, startup)
         trace && println("[earned] wave done=$(d.done[]) rate=$(round(rate; digits=3))/s " *
                          "remaining=$(remaining) startup_est=$(round(startup; digits=2))s earned=$(earned)")
         earned || return false

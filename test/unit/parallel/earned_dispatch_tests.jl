@@ -28,7 +28,14 @@ end
     @test r.samples[1].value == 7
 end
 
-@testset "an unearned pool leaves every sample on threads, in order" begin
+@testset "a pool earns its start only when the threads would need three startups" begin
+    # 100 samples at 10 per second leave 10 s of thread work.
+    @test SC._pool_earned(100, 10.0, 10 / 3 - 0.01)
+    @test !SC._pool_earned(100, 10.0, 10 / 3 + 0.01)
+    @test SC._pool_earned(100, 10.0, 0.0)          # a warm pool is always earned
+end
+
+@testset "samples keep their order when the pool is not earned" begin
     saved = SC._POOL_STARTUP_S[]
     SC._POOL_STARTUP_S[] = 1.0e9
     try

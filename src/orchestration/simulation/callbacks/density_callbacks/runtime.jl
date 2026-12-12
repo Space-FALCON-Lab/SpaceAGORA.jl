@@ -542,6 +542,7 @@ function get_density_callback(num_sats::Int, effectors::Tuple, args::SimulationC
                 auto_process=(route === :process),
             )
             pooled = pooled || served_by_process
+            serial_started_ns = time_ns()
             if !pooled
                 getDensityBatch!(
                     p.shared_buffers.densities,
@@ -563,6 +564,10 @@ function get_density_callback(num_sats::Int, effectors::Tuple, args::SimulationC
             # time would otherwise be filed under the wrong route.
             if trial !== nothing
                 ran = served_by_process ? :process : pooled ? :pool : :serial
+                if ran === :serial
+                    p.shared_buffers.gram_serial_batch_s[] = min(
+                        p.shared_buffers.gram_serial_batch_s[], (time_ns() - serial_started_ns) * 1e-9)
+                end
                 if ran === route
                     p.shared_buffers.gram_step_pending[] = (trial, route, entry_ns)
                 else

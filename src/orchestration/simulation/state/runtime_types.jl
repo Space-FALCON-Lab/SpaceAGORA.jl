@@ -901,6 +901,9 @@ export RhsEffectorDecision, RhsExecutionPlan
         gram_batches_seen::Base.RefValue{Int} = Ref(0)
         # Seconds the isolated pool's clones took to build (`NaN` before it exists).
         gram_pool_build_s::Base.RefValue{Float64} = Ref(NaN)
+        # Fastest serial GRAM batch seen while the trial ran serial: the most the
+        # pool could save per step, so the bound for building it at all.
+        gram_serial_batch_s::Base.RefValue{Float64} = Ref(Inf)
         # The route being timed and when its callback entry began (`nothing`, or
         # `(trial, route, started_ns)`); the next entry closes the step sample.
         gram_step_pending::Base.RefValue{Any} = Ref{Any}(nothing)

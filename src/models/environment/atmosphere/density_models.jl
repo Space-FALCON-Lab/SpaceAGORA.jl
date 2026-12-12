@@ -463,7 +463,7 @@ every planet, and the first update of each instance is taken serially
 (`_warm_gram_pool_model!`). Stock Mars-GRAM still calls `timout_c` on every
 update from `MarsAtmosphere::updateWavePertubation()` and discards the result; a
 second thread aborts the process (`SPICE(BADSUBSCRIPT)` in `trcpkg`, measured on
-16 satellites, 2026-12-09). The one-line change that removes that call is
+16 satellites, 2026-12-09). The four-line change that removes that call is
 byte-identical to the stock library over 400 states on Mars, Venus and Earth, but
 it lives in the GRAM C++ source, not in this repository. Mars therefore needs
 proof that `libGRAM` carries it: a patched build exports
@@ -611,8 +611,8 @@ density_model_history_dependent(model::GRAMAtmosphereModelSurrogate)::Bool =
 Whether the mean density and winds `model` returns depend on where it was
 queried before, even with nominal winds. True for native Venus-GRAM: its mean
 density at a point can differ by tens of percent depending on the previous
-query's horizontal position (measured 2026-12-09, up to 88% at 9 of 400 random
-states; `data/raw/gram_multisat_20261209/scripts/probe_hist.jl`). Unlike the
+query's horizontal position (measured 2026-12-09: 45% at the probe's state, up to 88% over 400
+random states; `data/raw/gram_multisat_20261209/scripts/probe_hist.jl`). Unlike the
 wind walk this is not a seeded stream, so reseeding does not remove it.
 
 Such a model has no right-hand side that is a function of state unless the

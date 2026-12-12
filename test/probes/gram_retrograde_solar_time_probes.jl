@@ -49,7 +49,7 @@ const POINTS = [
         @test abs(mod(injected_time - native_time + 12.0, 24.0) - 12.0) < 0.01
         @test sign(inj[3][1]) == sign(nat[3][1])
         @test isapprox(inj[3][1], nat[3][1]; atol=1.0)
-        # Density does not move with the flip at these heights; it is compared so a wrong state cannot hide behind the wind.
+        # The flip moved density in the Venus Express runs, so density is compared too; a wrong state cannot hide behind the wind.
         @test isapprox(inj[1], nat[1]; rtol=2e-3)
     end
 end

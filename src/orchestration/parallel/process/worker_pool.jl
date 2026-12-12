@@ -355,7 +355,7 @@ real dispatch.
 
     using Base.ScopedValues: with
     with(SpaceAGORA.PROCESS_WARMUP => () -> short_run(seed)) do
-        run_monte_carlo(f, seeds; threads=:auto)
+        run_monte_carlo(f, seeds)
     end
 """
 const PROCESS_WARMUP = Base.ScopedValues.ScopedValue{Any}(nothing)

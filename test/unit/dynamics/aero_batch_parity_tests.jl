@@ -308,7 +308,7 @@ end
     # values the aero effector then reads, so a difference here would be a
     # difference in the force even if the wrench code were untouched.
     withenv(abp_env("flat", max(1, min(4, Threads.nthreads())))...) do
-        SE_ABP._prefill_atmosphere_samples!(p, 0.0, u.sc)
+        SE_ABP._prefill_environment_samples!(p, 0.0, u.sc; atmosphere=true)
     end
     batched_rho = copy(p.shared_buffers.densities[1:n_sats])
     batched_T = copy(p.shared_buffers.temperatures[1:n_sats])

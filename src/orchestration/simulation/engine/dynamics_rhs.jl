@@ -2669,10 +2669,6 @@ function _prefill_environment_samples!(p, t::Float64, sc_state; atmosphere::Bool
     return nothing
 end
 
-function _prefill_atmosphere_samples!(p, t::Float64, sc_state)::Nothing
-    return _prefill_environment_samples!(p, t, sc_state; atmosphere=true)
-end
-
 function _spacecraft_dynamics_flat_constellation_effector_queue!(
     du::ComponentVector,
     u::ComponentVector,

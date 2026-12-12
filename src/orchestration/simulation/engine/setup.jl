@@ -712,14 +712,6 @@ end
     return count(_writes_aero_cache, dynamic_effectors) <= 1
 end
 
-@inline function _mission_is_long_for_effector_threads(args)::Bool
-    mission_cfg = args.mission_configuration
-    if mission_cfg.mission_type == SimulationModel.MissionOrbits
-        return mission_cfg.number_of_orbits >= _effector_long_orbit_threshold()
-    end
-    return mission_cfg.mission_time >= _effector_long_mission_threshold_s()
-end
-
 @inline function _effector_shared_buffers(p)
     if p === nothing || !hasproperty(p, :shared_buffers)
         return nothing

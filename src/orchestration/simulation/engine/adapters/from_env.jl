@@ -243,13 +243,6 @@ end
     return String(get(ENV, name, default))
 end
 
-@inline function _engine_env_haskey(name::String)::Bool
-    active_overrides = _engine_active_overrides_ref[]
-    if active_overrides !== nothing
-        return haskey(active_overrides, name)
-    end
-    return haskey(ENV, name)
-end
 
 # Adapter variants for knobs that are not part of the canonical override set
 # (e.g. the solver SAVE_* switches): consult the active override dict first,

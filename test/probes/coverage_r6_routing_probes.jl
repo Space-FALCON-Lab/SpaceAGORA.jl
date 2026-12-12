@@ -161,12 +161,6 @@ end
     withenv("SPACEAGORA_RHS_CALIBRATE_SCORE" => "bogus") do
         @test_throws ArgumentError _R6_SE._rhs_calibrate_score_statistic()
     end
-    withenv("SPACEAGORA_RHS_CALIBRATE_HEURISTIC_VOTES" => "abc") do
-        @test _R6_SE._rhs_calibrate_heuristic_votes_needed() == 3
-    end
-    withenv("SPACEAGORA_RHS_CALIBRATE_HEURISTIC_VOTES" => "0") do
-        @test _R6_SE._rhs_calibrate_heuristic_votes_needed() == 1
-    end
     withenv("SPACEAGORA_RHS_CALIBRATE_SCHEDULERS" => "dynamic, static") do
         @test _R6_SE._rhs_calibrate_schedulers() == Symbol[:dynamic, :static]
     end

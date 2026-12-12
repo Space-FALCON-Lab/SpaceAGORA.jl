@@ -444,7 +444,6 @@ end
             @test SE._rhs_calib_cached_verdict(sig, true) === :heuristic
         end
         @test SE._rhs_calib_heuristic_votes(sig) == 4
-        @test SE._rhs_calib_heuristic_votes(sig) >= SE._rhs_calibrate_heuristic_votes_needed()
         # But only for a bounded number of calls: reproduction is a record of
         # what the sweep has said, not an exemption from ever asking again.
         # 0.5 s of sweep at a 5 % share buys 10 s of honored solve time, which

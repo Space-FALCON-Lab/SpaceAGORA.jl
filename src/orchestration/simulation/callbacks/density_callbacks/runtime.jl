@@ -574,7 +574,7 @@ function get_density_callback(num_sats::Int, effectors::Tuple, args::SimulationC
                     p.shared_buffers.gram_step_pending[] = nothing
                     # Declined at run time: score it as a loss so the trial ends
                     # on the default instead of retrying a route that cannot run.
-                    route === :process && ParallelPolicy.record!(trial, route, Inf)
+                    route in (:process, :pool) && ParallelPolicy.record!(trial, route, Inf)
                 end
                 # After the sample is stored: a started pool restarts the trial.
                 _gram_process_consider!(

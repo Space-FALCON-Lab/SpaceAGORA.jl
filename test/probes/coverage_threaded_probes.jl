@@ -59,8 +59,11 @@ end
 
 NativeProbeReporting.run_native_probes(; available=HAS_GRAMSUITE) do
     include(joinpath(@__DIR__, "gram_construction_probes.jl"))
-    include(joinpath(@__DIR__, "gram_density_service_probes.jl"))
+    # The route probe compares the coordinator's GRAM with fresh Earth-only
+    # workers bit for bit, so it must run before any probe that furnishes the
+    # Mars kernels in this process (the density service probe does).
     include(joinpath(@__DIR__, "gram_process_route_probes.jl"))
+    include(joinpath(@__DIR__, "gram_density_service_probes.jl"))
     include(joinpath(@__DIR__, "gram_pool_worker_copy_probes.jl"))
     include(joinpath(@__DIR__, "gram_mars_concurrency_guard_probes.jl"))
     include(joinpath(@__DIR__, "gram_retrograde_solar_time_probes.jl"))

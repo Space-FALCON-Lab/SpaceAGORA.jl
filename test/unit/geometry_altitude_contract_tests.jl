@@ -22,7 +22,10 @@ end
     for planet in (SM.Earth(), SM.Mars(), SM.Venus()), latitude in (-pi/2, -pi/3, 0.0, pi/4, pi/2)
         for height in (0.0, 150e3, 500e3)
             longitude = -0.7
-            r = SVector{3, Float64}(FT.latlongtor([latitude, longitude, height], planet, 0.0, 0.0, 0.0))
+            e = sqrt(1 - planet.Rp_p^2 / planet.Rp_e^2)
+            N = planet.Rp_e / sqrt(1 - e^2 * sin(latitude)^2)
+            r = SVector{3, Float64}((N + height) * cos(latitude) * cos(longitude),
+                (N + height) * cos(latitude) * sin(longitude), ((1 - e^2) * N + height) * sin(latitude))
             result = FT.rtolatlong(r, planet)
             spice_lon, spice_lat, spice_height = recgeo(collect(r), planet.Rp_e,
                 (planet.Rp_e - planet.Rp_p) / planet.Rp_e)

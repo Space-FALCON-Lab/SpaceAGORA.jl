@@ -44,10 +44,9 @@ _same_result(a, b) = typeof(a) === typeof(b) && _bits(a) == _bits(b)
         :_spice_body_fixed_frame, :_body_fixed_state_xform,
         :_j2000_to_body_fixed_state, :_body_fixed_to_j2000_state,
         :_planet_flattening, :orbitalelemtorv, :_wrap_2pi, :_safe_acos,
-        :_rvtoorbitalelement_core, :rvtoorbitalelement, :rtoalfadeltar,
-        :alfadeltartor, :latlongtor, :latlongtoOE, :rtolatlong,
+        :_rvtoorbitalelement_core, :rvtoorbitalelement, :rtolatlong,
         :rtolatlongrad, :latlongtoNED, :orbital_elements_to_lvlh_quaternion,
-        :rotate_vector_by_quaternion, :rtn_dcm_from_inertial, :_rtn_rate_rad_s,
+        :rtn_dcm_from_inertial, :_rtn_rate_rad_s,
         :inertial_to_rtn_relative_state, :rtn_to_inertial_relative_state,
         :rtn_accel_to_inertial,
     )
@@ -95,9 +94,8 @@ end
     @test QM.hat(v) * w ≈ cross(v, w)
     qz = SVector(0.0, 0.0, sin(pi / 4), cos(pi / 4))
     x = SVector(1.0, 0.0, 0.0)
-    # rot is passive (inertial to body); the vector helper is active.
+    # rot is passive (inertial to body).
     @test QM.rot(qz) * x ≈ SVector(0.0, -1.0, 0.0) atol=1e-15
-    @test FT.rotate_vector_by_quaternion(collect(x), collect(qz)) ≈ [0.0, 1.0, 0.0] atol=1e-15
     @test QM.rot(QM.dcm_to_quaternion(QM.rot(qz))) ≈ QM.rot(qz) atol=1e-15
 end
 
@@ -124,7 +122,6 @@ end
             (:r_intor_p!, (r, v, planet)),
             (:r_intor_p!, (r, v, planet, 4321.0, ephemerides)),
             (:r_pintor_i, (r, v, planet)),
-            (:rtoalfadeltar, (r,)),
             (:rtolatlong, (r, planet)),
             (:rtolatlongrad, (r, planet)),
             (:rtn_dcm_from_inertial, (r, v)),
@@ -138,12 +135,14 @@ end
     end
     for latitude in (-pi / 2, -pi / 4, 0.0, pi / 4, pi / 2)
         for (name, arguments) in (
-            (:latlongtor, (SVector(latitude, 0.4, 125000.0), planet, 0.0, 0.0, 0.0)),
             (:latlongtoNED, (SVector(125000.0, latitude, 0.4),)),
         )
             @test _same_result(getfield(FT, name)(arguments...), getfield(RawFrameSandbox, name)(arguments...))
         end
-        r = SVector{3, Float64}(FT.latlongtor(SVector(latitude, 0.4, 125000.0), planet, 0.0, 0.0, 0.0))
+        e = sqrt(1 - planet.Rp_p^2 / planet.Rp_e^2)
+        N = planet.Rp_e / sqrt(1 - e^2 * sin(latitude)^2)
+        r = SVector{3, Float64}((N + 125000.0) * cos(latitude) * cos(0.4),
+            (N + 125000.0) * cos(latitude) * sin(0.4), ((1 - e^2) * N + 125000.0) * sin(latitude))
         @test _same_result(FT.rtolatlong(r, planet), RawFrameSandbox.rtolatlong(r, planet))
     end
     @test_throws ArgumentError FT.rtn_dcm_from_inertial(zeros(3), zeros(3))
@@ -158,4 +157,46 @@ end
     @test seen[] === nothing
     @test RawFrameSandbox.rtolatlong(r, topo, true)[1] == 125000.0
     @test seen[] === RawFrameSandbox.args
+end
+
+@testset "r_pintor_i adds the rotating-planet transport term w x r" begin
+    identity_dcm = SMatrix{3, 3, Float64}(I)
+    tilted = @SMatrix [0.0 0.0 1.0; 1.0 0.0 0.0; 0.0 1.0 0.0]
+    spin = 7.292115e-5
+    base = (Rp_e=6378137.0, Rp_p=6356752.314245, μ=3.986004418e14,
+        ω=SVector(0.0, 0.0, spin), L_PI=identity_dcm)
+    radius = base.Rp_e + 400e3
+    r_p = SVector(radius, 0.0, 0.0)
+    v_p = SVector(0.0, 120.0, 30.0)
+    # Zero spin: the planet-relative and inertial velocities are the same vector.
+    still = merge(base, (ω=zeros(SVector{3, Float64}),))
+    r_i, v_i = FT.r_pintor_i(r_p, v_p, still)
+    @test r_i == r_p
+    @test v_i == v_p
+    # A point at rest in the planet frame moves inertially at ω x r: +y for a
+    # +z spin at a point on +x (sign and direction, not only magnitude).
+    r_i, v_i = FT.r_pintor_i(r_p, zeros(SVector{3, Float64}), base)
+    @test r_i == r_p
+    @test v_i ≈ SVector(0.0, spin * radius, 0.0) atol=1e-10
+    @test norm(v_i) ≈ spin * radius atol=1e-10
+    # The same point moving west to east relative to the planet is faster
+    # inertially, and one moving east to west slower, by exactly ω x r.
+    for sign in (1.0, -1.0)
+        v_rel = SVector(0.0, sign * 7700.0, 0.0)
+        _, v_inertial = FT.r_pintor_i(r_p, v_rel, base)
+        @test v_inertial - v_rel ≈ cross(base.ω, r_p) atol=1e-10
+        @test v_inertial[2] ≈ sign * 7700.0 + spin * radius atol=1e-10
+    end
+    # A general position and a tilted L_PI: the inertial velocity is
+    # L_PI' * (v + ω x r), and the difference from the zero-spin result is
+    # L_PI' * (ω x r).
+    planet = merge(base, (L_PI=tilted,))
+    r_g = SVector(4.0e6, -3.0e6, 2.5e6)
+    v_g = SVector(-50.0, 80.0, 10.0)
+    r_i, v_i = FT.r_pintor_i(r_g, v_g, planet)
+    @test r_i ≈ tilted' * r_g atol=1e-9
+    @test v_i ≈ tilted' * (v_g + cross(planet.ω, r_g)) atol=1e-9
+    _, v_i0 = FT.r_pintor_i(r_g, v_g, merge(planet, (ω=zeros(SVector{3, Float64}),)))
+    @test v_i - v_i0 ≈ tilted' * cross(planet.ω, r_g) atol=1e-9
+    @test norm(v_i - v_i0) > 100.0
 end

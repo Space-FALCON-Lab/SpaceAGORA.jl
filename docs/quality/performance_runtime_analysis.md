@@ -138,11 +138,6 @@ check reporting contracts; they say nothing about simulation accuracy or speed.
 
 ### Shared benchmark support
 
-`benchmarks/support/artifacts.jl` finds benchmark artifacts. The static
-comparison wrapper and the smart ladder both use its newest-modification-time
-lookup: a missing required artifact is an error, and an optional lookup returns
-`nothing` only when the output directory exists but holds no matching artifact.
-
 The entry-duration and per-orbit collectors share `measurement/routing.jl`,
 which partitions the work into ordered routes and falls back to serial
 execution when a thread request is unsafe. Each collector keeps its own

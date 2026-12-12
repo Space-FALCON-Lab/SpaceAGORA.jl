@@ -75,12 +75,6 @@ earth_args() = wind_case_args(gram_model("earth"); n=3, mission_time=60.0, wind=
 
 @testset "GRAM process route" begin
     @test isempty(PP.density_process_pool().workers)
-    # Furnishing the Mars system kernels shifts the coordinator's Earth
-    # ephemeris by about 1e-10 relative, which the Earth-only workers never see;
-    # the bit-for-bit comparison below would then fail on a numerical difference
-    # that has nothing to do with the route.
-    @test !any(path -> basename(path) in ("mar097_GRAM.bsp", "mar097.bsp"),
-               SM.Planets._FURNISHED_KERNELS)
     SpaceAGORA.TelemetryVerification._planet_from_name("earth")
     try
         # Under the default `auto` a short run never earns the pool's startup, so

@@ -15,6 +15,9 @@ isempty(PP.density_process_pool().workers) || error("Native density probe requir
 # so its wind-state bindings are visible to the local reference evaluator.
 EM.GRAMAtmosphereModel(planet_name="mars")
 
+# The worker's recipe is the model's constructor arguments plus the kernel list.
+model_args(recipe) = delete!(copy(recipe), :spice_kernels)
+
 function worker_snapshot(worker)
     remotecall_fetch(Core.eval, worker, Main, quote
         let pp = SpaceAGORA.ParallelProcess, m = SpaceAGORA.ParallelProcess._WORKER_DENSITY_MODEL[]
@@ -66,14 +69,13 @@ end
             ref_a, ref_b = reference(a), reference(b)
             @test all(x -> isfinite(x[1]) && x[1] > 0.0, vcat(ref_a, ref_b))
             @test any(!isapprox(ref_a[i][1],ref_b[i][1];rtol=1e-6) for i in eachindex(hs))
-            # Process bootstrap furnishes Earth kernels only. Non-Earth and
-            # custom SPICE setup remains the caller's existing responsibility.
+            # Process bootstrap furnishes Earth kernels only; the recipe carries
+            # the coordinator's kernels, so the worker needs no Mars setup here.
             worker = only(PP.ensure_process_workers!(PP.density_process_pool(), 1))
-            remotecall_fetch(Core.eval, worker, Main,
-                :(SpaceAGORA.SimulationModel.Mars("", $(a.spice_root)); nothing))
             @test batch(a)
             first_a = worker_snapshot(worker)
-            @test isequal(first_a.recipe, recipe_a)
+            @test isequal(model_args(first_a.recipe), recipe_a)
+            @test first_a.recipe[:spice_kernels] == SM.Planets._loaded_kernel_files()
             @test isequal(first_a.constructed_recipe, recipe_a)
             @test matches(ref_a)
             @test batch(a)
@@ -81,7 +83,7 @@ end
             @test batch(b)
             first_b = worker_snapshot(worker)
             @test first_b.handle != first_a.handle
-            @test isequal(first_b.recipe, b.constructor_kwargs)
+            @test isequal(model_args(first_b.recipe), b.constructor_kwargs)
             @test first_b.epoch == b.initial_time
             @test first_b.paths == (b.gram_root,b.gram_data_root,b.spice_root)
             @test matches(ref_b)
@@ -119,7 +121,7 @@ end
                 SpaceAGORA.ParallelProcess._WORKER_DENSITY_MODEL[].gram_atmosphere !==
                     _density_probe_prior_handle
             end)
-            @test isequal(worker_snapshot(worker).recipe,recipe_a)
+            @test isequal(model_args(worker_snapshot(worker).recipe),recipe_a)
             @test matches(ref_a)
         finally
             PP.shutdown_density_workers!()

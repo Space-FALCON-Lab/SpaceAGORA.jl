@@ -22,10 +22,19 @@ end
 
 # A worker furnishes only Earth's kernels when it starts, but the ephemeris GRAM
 # is given comes from SPICE for the run's planet, so a Mars or Venus worker could
-# not build its instance. Constructing the planet furnishes its kernels, from the
-# default SPICE directory: a run on a custom kernel set still fails on the
-# workers and falls back to the in-process path.
+# not build its instance. A recipe without a kernel list (the legacy form)
+# furnishes the planet's defaults.
 const _Planets = parentmodule(@__MODULE__).Planets
+
+# The recipe carries the coordinator's kernels in load order. Workers that loaded
+# only their planet's defaults gave an Earth ephemeris about 1e-10 relative off a
+# coordinator that also held the Mars kernels, so the process route stopped being
+# bit-identical to serial without failing over.
+function _gram_process_recipe(model)::Dict{Symbol, Any}
+    recipe = deepcopy(model.constructor_kwargs)
+    recipe[:spice_kernels] = _Planets._loaded_kernel_files()
+    return recipe
+end
 
 function _furnish_planet_kernels!(planet_name)::Nothing
     name = lowercase(String(planet_name))
@@ -54,7 +63,10 @@ GRAMSuite extension.
 function _install_density_service_hooks!()
     ParallelProcess === nothing && return nothing
     ParallelProcess._DENSITY_SERVICE_BUILD_MODEL_FN[] = (recipe) -> begin
-        _furnish_planet_kernels!(get(recipe, :planet_name, "earth"))
+        recipe = copy(recipe)
+        kernels = pop!(recipe, :spice_kernels, nothing)
+        kernels === nothing ? _furnish_planet_kernels!(get(recipe, :planet_name, "earth")) :
+            _Planets._load_kernel_files!(kernels)
         EnvironmentModels.GRAMAtmosphereModel(; recipe...)
     end
     ParallelProcess._DENSITY_SERVICE_EVAL_FN[] =
@@ -254,7 +266,7 @@ function _gram_process_consider!(p, trial, density_model, wind::Bool, t, tspan; 
     density_model isa EnvironmentModels.GRAMAtmosphereModel || return nothing
     density_model.constructor_kwargs === nothing && return nothing
     _gram_process_pool_declines(:auto, wind, density_model) && return nothing
-    recipe = deepcopy(density_model.constructor_kwargs)
+    recipe = _gram_process_recipe(density_model)
     ParallelProcess.density_service_failed(recipe) && return nothing
 
     if _gram_process_ready(recipe)
@@ -348,7 +360,7 @@ function _gram_process_pool_batch_eval!(
     _gram_process_pool_enabled(auto_process) || return false
     _gram_process_pool_declines(_gram_process_pool_mode(), wind, density_model) && return false
 
-    recipe = deepcopy(density_model.constructor_kwargs)
+    recipe = _gram_process_recipe(density_model)
     ParallelProcess.density_service_failed(recipe) && return false
 
     # Under `auto` the callback never waits for the start: a pool that is not
@@ -439,7 +451,7 @@ native-GRAM configuration is eligible.
     _gram_process_pool_declines(
         _gram_process_pool_mode(), EnvironmentModels._environment_wind_enabled(p), model
     ) && return false
-    ParallelProcess.density_service_failed(model.constructor_kwargs) && return false
+    ParallelProcess.density_service_failed(_gram_process_recipe(model)) && return false
     return _rhs_gram_prefill_unfrozen(p)
 end
 

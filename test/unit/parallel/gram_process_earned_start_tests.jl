@@ -20,6 +20,8 @@ EM._gram_core_wind_is_history_dependent(::EarnedCore) = false
 
 recipe() = Dict{Symbol, Any}(:planet_name => "earth", :earned_start_test => true)
 model() = EM.GRAMAtmosphereModel(EarnedCore(), ReentrantLock(), recipe())
+# What the callback keys on: the model's recipe plus the coordinator's kernels.
+full_recipe() = CB._gram_process_recipe(model())
 
 # A trial that has decided on `:serial` at `serial_s` seconds per batch.
 function decided_trial(serial_s)
@@ -38,9 +40,16 @@ function clean!()
     lock(CB._GRAM_PROCESS_LOCK) do
         empty!(CB._GRAM_PROCESS_STARTS)
         empty!(CB._GRAM_PROCESS_MEASURED_S)
-        CB._GRAM_PROCESS_WIDTH[] = 0
     end
     PP.clear_density_service_failures!()
+    lock(() -> (PP._DENSITY_READY[] = nothing), PP._DENSITY_READY_LOCK)
+end
+
+# The pool's own record that `width` workers hold `recipe`'s model.
+function mark_pool_up!(r, width)
+    lock(PP._DENSITY_READY_LOCK) do
+        PP._DENSITY_READY[] = (; recipe=r, workers_all=collect(1:width), ready=collect(1:width))
+    end
 end
 
 @testset "the earn rule needs three times the startup" begin
@@ -72,19 +81,75 @@ end
 @testset "concurrent callers start the service once" begin
     clean!()
     calls = Threads.Atomic{Int}(0)
-    ensure(width; constructor_kwargs) = (Threads.atomic_add!(calls, 1); sleep(0.2); [1])
+    function ensure(width; constructor_kwargs)
+        Threads.atomic_add!(calls, 1)
+        sleep(0.2)
+        mark_pool_up!(constructor_kwargs, width)
+        return [1]
+    end
     try
         tasks = fetch.([Threads.@spawn CB._gram_process_start!(recipe(), 3; ensure) for _ in 1:16])
         started = filter(!isnothing, tasks)
         @test length(started) == 1
         wait(only(started))
         @test calls[] == 1
-        @test CB._gram_process_ready(recipe(), 3)
+        @test CB._gram_process_ready(recipe())
         @test haskey(CB._GRAM_PROCESS_MEASURED_S, 3)
-        @test CB._GRAM_PROCESS_WIDTH[] == 3
+        @test CB._gram_process_started_width(recipe()) == 3
         @test CB._gram_process_start!(recipe(), 3; ensure) === nothing   # ready is not restarted
     finally
         clean!()
+    end
+end
+
+@testset "the width is decided once per recipe" begin
+    clean!()
+    widths = Int[]
+    ensure(width; constructor_kwargs) = (push!(widths, width); mark_pool_up!(constructor_kwargs, width); [1])
+    try
+        wait(CB._gram_process_start!(recipe(), 6; ensure))
+        # A later batch computes another width (the memory cap moved): no new start.
+        @test CB._gram_process_start!(recipe(), 4; ensure) === nothing
+        @test CB._gram_process_start!(recipe(), 8; ensure) === nothing
+        @test widths == [6]
+        @test CB._gram_process_started_width(recipe()) == 6
+    finally
+        clean!()
+    end
+end
+
+@testset "a shut-down pool is not ready and restarts at its first width" begin
+    clean!()
+    widths = Int[]
+    ensure(width; constructor_kwargs) = (push!(widths, width); mark_pool_up!(constructor_kwargs, width); [1])
+    try
+        wait(CB._gram_process_start!(recipe(), 3; ensure))
+        @test CB._gram_process_ready(recipe())
+        PP.shutdown_density_workers!()
+        @test !CB._gram_process_ready(recipe())          # the starts table still holds the record
+        wait(CB._gram_process_start!(recipe(), 5; ensure))
+        @test widths == [3, 3]
+        @test CB._gram_process_ready(recipe())
+    finally
+        clean!()
+    end
+end
+
+@testset "under auto the batch path declines a pool that is not ready" begin
+    withenv_plan("SPACEAGORA_GRAM_PROCESS_POOL" => "auto", "SPACEAGORA_GRAM_PROCESS_POOL_WORKERS" => "2") do
+        clean!()
+        try
+            lock(() -> (CB._GRAM_PROCESS_STARTS[full_recipe()] = (width=2, starting=false)), CB._GRAM_PROCESS_LOCK)
+            n = 2
+            p = (args=(environment_model=(planet=(T_ref=300.0,),),),)
+            serve() = CB._gram_process_pool_batch_eval!(
+                zeros(n), zeros(n), fill(CB.SVector{3, Float64}(0.0, 0.0, 0.0), n), model(),
+                fill(400e3, n), zeros(n), zeros(n), 0.0, false, p; auto_process=true)
+            @test !serve()   # recorded as started, but the pool is down: no synchronous start
+            @test isempty(PP.density_process_pool().workers)
+        finally
+            clean!()
+        end
     end
 end
 
@@ -93,7 +158,7 @@ end
     try
         t = CB._gram_process_start!(recipe(), 2; ensure=(w; constructor_kwargs) -> error("no workers"))
         wait(t)
-        @test !CB._gram_process_ready(recipe(), 2)
+        @test !CB._gram_process_ready(recipe())
         @test PP.density_service_failed(recipe())
     finally
         clean!()
@@ -117,7 +182,7 @@ end
             @test isempty(started)                                    # short run: no start
             consider(decided_trial(1.0), 100, 100.0, 100.0 + 3 * startup)
             @test length(started) == 1                                # exactly at the factor
-            @test started[1] == (recipe(), width)
+            @test started[1] == (full_recipe(), width)
 
             empty!(started)
             consider(PPol.TimedChoice([:serial, :pool]), 100, 100.0, 1.0e6)
@@ -126,7 +191,7 @@ end
                 consider(decided_trial(1.0), 100, 100.0, 1.0e6)
             end
             @test isempty(started)
-            PP.record_density_service_failure!(recipe(), "test")
+            PP.record_density_service_failure!(full_recipe(), "test")
             consider(decided_trial(1.0), 100, 100.0, 1.0e6)
             @test isempty(started)
         finally
@@ -141,8 +206,9 @@ end
         clean!()
         try
             lock(CB._GRAM_PROCESS_LOCK) do
-                CB._GRAM_PROCESS_STARTS[(recipe(), CB._gram_process_width())] = true
+                CB._GRAM_PROCESS_STARTS[full_recipe()] = (width=2, starting=false)
             end
+            mark_pool_up!(full_recipe(), 2)
             trial = decided_trial(1.0)
             CB._gram_process_consider!(stub_p(1), trial, model(), false, 1.0, (0.0, 2.0);
                                        start=(r, w) -> error("must not start"))

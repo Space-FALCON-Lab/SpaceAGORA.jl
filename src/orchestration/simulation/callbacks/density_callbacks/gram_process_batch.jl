@@ -119,12 +119,15 @@ const _GRAM_PROCESS_EARN_FACTOR = 3.0
 # first real start in a process replaces this with its own measurement.
 @inline _gram_process_startup_default(width::Int)::Float64 = 9.0 + 1.15 * width
 
-# Guards the three tables below: the callback runs once per integrator and a
+# Guards the two tables below: the callback runs once per integrator and a
 # campaign may run many integrators in one process.
 const _GRAM_PROCESS_LOCK = ReentrantLock()
 const _GRAM_PROCESS_MEASURED_S = Dict{Int, Float64}()           # width => last measured start
-const _GRAM_PROCESS_STARTS = Dict{Tuple{Dict{Symbol, Any}, Int}, Bool}()  # (recipe, width) => ready
-const _GRAM_PROCESS_WIDTH = Ref(0)                               # width of the earned start, 0 if none
+# recipe => the width fixed at its first start, and whether that start is still
+# running. It records that a start was begun, not that the pool is up: the pool
+# can be shut down or lose workers afterwards, so readiness is asked of
+# ParallelProcess (`_gram_process_ready`).
+const _GRAM_PROCESS_STARTS = Dict{Dict{Symbol, Any}, @NamedTuple{width::Int, starting::Bool}}()
 
 """
     _gram_process_width() -> Int
@@ -165,26 +168,47 @@ function _gram_remaining_batches(t, t_start, t_end, batches_so_far::Int)::Float6
     return (t_end - t) / (t - t_start) * batches_so_far
 end
 
-_gram_process_ready(recipe, width::Int)::Bool =
-    lock(() -> get(_GRAM_PROCESS_STARTS, (recipe, width), false), _GRAM_PROCESS_LOCK)
+# The width the recipe's start was given, 0 if none was begun. Fixed at the first
+# start: the memory cap behind `_gram_process_width` moves from batch to batch.
+_gram_process_started_width(recipe)::Int =
+    lock(() -> get(_GRAM_PROCESS_STARTS, recipe, (width=0, starting=false)).width, _GRAM_PROCESS_LOCK)
+
+"""
+    _gram_process_ready(recipe) -> Bool
+
+Whether the pool is up for `recipe` now: a start finished and ParallelProcess
+still has that many workers with the model installed. A shut-down pool is not
+ready, whatever the starts table says.
+"""
+function _gram_process_ready(recipe)::Bool
+    rec = lock(() -> get(_GRAM_PROCESS_STARTS, recipe, nothing), _GRAM_PROCESS_LOCK)
+    return rec !== nothing && !rec.starting &&
+           ParallelProcess.density_workers_ready(rec.width, recipe)
+end
 
 """
     _gram_process_start!(recipe, width; ensure=ParallelProcess.ensure_density_workers!)
         -> Union{Nothing, Task}
 
 Start the pool in the background and return its task, or `nothing` if a start
-for this recipe and width was already begun, so concurrent callers start it
-once. The callback never waits for it. A failure is recorded against the recipe
-(`record_density_service_failure!`), which stops later attempts.
+for this recipe is running or its pool is still up, so concurrent callers start
+it once. The first start fixes the recipe's width; a restart after the pool was
+shut down reuses it. The callback never waits for it. A failure is recorded
+against the recipe (`record_density_service_failure!`), which stops later attempts.
 """
 function _gram_process_start!(recipe, width::Int; ensure=ParallelProcess.ensure_density_workers!)
-    key = (recipe, width)
-    lock(_GRAM_PROCESS_LOCK) do
-        haskey(_GRAM_PROCESS_STARTS, key) && return nothing
-        _GRAM_PROCESS_STARTS[key] = false
-        _GRAM_PROCESS_WIDTH[] = width
-        return true
-    end === nothing && return nothing
+    started = lock(_GRAM_PROCESS_LOCK) do
+        rec = get(_GRAM_PROCESS_STARTS, recipe, nothing)
+        if rec !== nothing
+            rec.starting && return nothing
+            ParallelProcess.density_workers_ready(rec.width, recipe) && return nothing
+            width = rec.width
+        end
+        _GRAM_PROCESS_STARTS[recipe] = (width=width, starting=true)
+        return width
+    end
+    started === nothing && return nothing
+    width = started
     return Threads.@spawn begin
         started_ns = time_ns()
         workers = try
@@ -195,11 +219,10 @@ function _gram_process_start!(recipe, width::Int; ensure=ParallelProcess.ensure_
         end
         if isempty(workers)
             ParallelProcess.record_density_service_failure!(recipe, "no density worker could build the model")
-        else
-            lock(_GRAM_PROCESS_LOCK) do
-                _GRAM_PROCESS_MEASURED_S[width] = (time_ns() - started_ns) / 1.0e9
-                _GRAM_PROCESS_STARTS[key] = true
-            end
+        end
+        lock(_GRAM_PROCESS_LOCK) do
+            isempty(workers) || (_GRAM_PROCESS_MEASURED_S[width] = (time_ns() - started_ns) / 1.0e9)
+            _GRAM_PROCESS_STARTS[recipe] = (width=width, starting=false)
         end
     end
 end
@@ -231,12 +254,13 @@ function _gram_process_consider!(p, trial, density_model, wind::Bool, t, tspan; 
     recipe = deepcopy(density_model.constructor_kwargs)
     ParallelProcess.density_service_failed(recipe) && return nothing
 
-    width = _gram_process_width()
-    if _gram_process_ready(recipe, width)
+    if _gram_process_ready(recipe)
         # Three batches of each route; process is kept only if 10% faster.
         ParallelPolicy.restart!(trial, [trial.decision, :process])
         return nothing
     end
+    started_width = _gram_process_started_width(recipe)
+    width = started_width > 0 ? started_width : _gram_process_width()
     remaining_s = ParallelPolicy.decided_median(trial) *
         _gram_remaining_batches(t, first(tspan), last(tspan), p.shared_buffers.gram_batches_seen[])
     warm = ParallelProcess.density_workers_ready(width, recipe)
@@ -319,9 +343,13 @@ function _gram_process_pool_batch_eval!(
     recipe = deepcopy(density_model.constructor_kwargs)
     ParallelProcess.density_service_failed(recipe) && return false
 
+    # Under `auto` the callback never waits for the start: a pool that is not
+    # up (never started, shut down, workers lost) declines to the in-process
+    # route. Explicit `on` starts it here, synchronously.
+    auto_process && !_gram_process_ready(recipe) && return false
     workers = try
         ParallelProcess.ensure_density_workers!(
-            auto_process && _GRAM_PROCESS_WIDTH[] > 0 ? _GRAM_PROCESS_WIDTH[] : _gram_process_pool_workers();
+            auto_process ? _gram_process_started_width(recipe) : _gram_process_pool_workers();
             constructor_kwargs=recipe
         )
     catch err

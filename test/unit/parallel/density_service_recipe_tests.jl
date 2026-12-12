@@ -657,6 +657,11 @@ end
             model = EM.GRAMAtmosphereModel(NominalWindCore(), ReentrantLock(), recipe(seed=53))
             p = (args=(environment_model=(planet=(T_ref=200.0,),),),)
             with_local_density_pool("auto") do
+                # Under auto the batch path serves only a pool its earned start
+                # has brought up; stand in for that start.
+                r = sent(model.constructor_kwargs)
+                PP.ensure_density_workers!(1; constructor_kwargs=r)
+                lock(() -> (CB._GRAM_PROCESS_STARTS[r] = (width=1, starting=false)), CB._GRAM_PROCESS_LOCK)
                 for wind in (true, false)
                     empty!(ctx.wind_flags)
                     rho, temp = fill(-1.0, 2), fill(-2.0, 2)

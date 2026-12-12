@@ -899,6 +899,11 @@ export RhsEffectorDecision, RhsExecutionPlan
         # Batches the density callback has run, for projecting the run's remaining
         # GRAM time (see `_gram_process_consider!`).
         gram_batches_seen::Base.RefValue{Int} = Ref(0)
+        # Seconds the isolated pool's clones took to build (`NaN` before it exists).
+        gram_pool_build_s::Base.RefValue{Float64} = Ref(NaN)
+        # The route being timed and when its callback entry began (`nothing`, or
+        # `(trial, route, started_ns)`); the next entry closes the step sample.
+        gram_step_pending::Base.RefValue{Any} = Ref{Any}(nothing)
         harmonics_workspaces::Vector{Union{Nothing, _HarmonicsWorkspaceMap}} = _typed_nothing_vector(_HarmonicsWorkspaceMap, n_sats)
         nbody_workspaces::Vector{Union{Nothing, NBodyScratchWorkspace}} = _typed_nothing_vector(NBodyScratchWorkspace, n_sats)
         aero_workspaces::Vector{Union{Nothing, AeroScratchWorkspace}} = _typed_nothing_vector(AeroScratchWorkspace, n_sats)

@@ -77,7 +77,7 @@ function wind_guard_params()
     return (args=(environment_model=(EI=600.0, planet=(T_ref=200.0,)),
                   mission_configuration=(keplerian=true,)),
             shared_buffers=(gram_isolated_pool_models=EM.GRAMAtmosphereModel[],
-                            gram_isolated_pool_locks=ReentrantLock[],
+                            gram_isolated_pool_locks=ReentrantLock[], gram_pool_build_s=Ref(NaN),
                             callback_env_config=Ref(CB._snapshot_callback_env_config())))
 end
 
@@ -359,14 +359,18 @@ else
                 p.shared_buffers.callback_env_config[] = CB._snapshot_callback_env_config()
                 u = SpaceAGORA.SimulationEngine.build_initial_conditions(args)
                 cb = CB.get_density_callback(n, args.dynamics_model.dynamic_effectors, args)
-                for t in 0.0:7.0
-                    cb.affect!((p=p, u=u, t=t))
+                # A step's sample closes at the next entry; the first two steps of
+                # each route are discarded as warm-up.
+                sol = (prob=(tspan=(0.0, 1.0e6),),)
+                for t in 0.0:20.0
+                    cb.affect!((p=p, u=u, t=t, sol=sol))
                     # The pool is built by its first use, so it appears only once
-                    # the three serial samples are in.
-                    @test isempty(p.shared_buffers.gram_isolated_pool_models) == (t < 3.0)
+                    # the five serial samples are in (entries 1-7, closed at 8).
+                    @test isempty(p.shared_buffers.gram_isolated_pool_models) == (t < 7.0)
                 end
                 (trial,) = values(p.shared_buffers.gram_route_trials)
-                @test length.(trial.samples) == [3, 3]
+                @test length.(trial.samples) == [5, 5]
+                @test p.shared_buffers.gram_pool_build_s[] > 0
                 @test trial.decision in (:serial, :pool)
             end
         end

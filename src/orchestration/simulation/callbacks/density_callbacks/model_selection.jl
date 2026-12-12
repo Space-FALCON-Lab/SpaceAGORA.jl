@@ -154,11 +154,13 @@ function _ensure_gram_isolated_pool!(
         empty!(locks)
         sizehint!(models, workers)
         sizehint!(locks, workers)
+        build_started_ns = time_ns()
         for model in EnvironmentModels._gram_pool_worker_models(template_model, workers)
             _warm_gram_pool_model!(model, template_model)
             push!(models, model)
             push!(locks, ReentrantLock())
         end
+        shared.gram_pool_build_s[] = (time_ns() - build_started_ns) * 1e-9
     end
     return models, locks
 end
@@ -382,8 +384,56 @@ function _gram_auto_route_trial(rhos, Ts, winds, density_model, hs, lats, lons, 
     native > 0 || return nothing
     bucket = 8 * sizeof(Int) - leading_zeros(native)
     return get!(p.shared_buffers.gram_route_trials, bucket) do
-        ParallelPolicy.TimedChoice([:serial, :pool])
+        ParallelPolicy.TimedChoice([:serial, :pool]; samples=5, warmup=2)
     end::ParallelPolicy.TimedChoice{Symbol}
+end
+
+# ponytail: build-cost default measured once, on trx50: 1.6 s for 32 Earth clones.
+# Used before the pool exists; the run's own measured build replaces it after.
+const _GRAM_POOL_BUILD_DEFAULT_S = 0.05
+
+# Close the previous entry's sample: its whole step, from its entry to this one.
+function _gram_close_step!(p, now_ns::UInt64)
+    pending = p.shared_buffers.gram_step_pending[]
+    pending === nothing && return nothing
+    trial, route, started_ns = pending
+    ParallelPolicy.record!(trial, route, (now_ns - started_ns) * 1e-9)
+    p.shared_buffers.gram_step_pending[] = nothing
+    return nothing
+end
+
+"""
+    _gram_trial_prepare!(p, trial, workers, t, tspan)
+
+Before the trial hands out a route: count the batch, project the remaining
+batches, and charge the pool's build to its hurdle. If the run cannot be
+projected, or serial for the rest of the run costs less than 3 builds (the
+earn factor of the process service's start), the pool is not worth trying
+and the trial ends on serial.
+
+The step samples are whole-step times, so the serial median here is an upper
+bound on the GRAM time the pool could save; the margin and the hurdle test the
+saving itself.
+"""
+function _gram_trial_prepare!(p, trial, workers::Int, t, tspan)
+    p.shared_buffers.gram_batches_seen[] += 1
+    trial.decision === nothing || return nothing
+    if tspan === nothing
+        ParallelPolicy.decide!(trial, first(trial.options))
+        return nothing
+    end
+    trial.remaining = _gram_remaining_batches(
+        t, first(tspan), last(tspan), p.shared_buffers.gram_batches_seen[])
+    pool = findfirst(==(:pool), trial.options)
+    pool === nothing && return nothing
+    built = p.shared_buffers.gram_pool_build_s[]
+    build_s = isnan(built) ? _GRAM_POOL_BUILD_DEFAULT_S * workers : built
+    trial.hurdle[pool] = _GRAM_PROCESS_EARN_FACTOR * build_s
+    if isnan(built) && length(trial.samples[1]) >= trial.nsamples &&
+       !_gram_process_earns(ParallelPolicy.median_of(trial, first(trial.options)) * trial.remaining, build_s)
+        ParallelPolicy.decide!(trial, first(trial.options))
+    end
+    return nothing
 end
 
 # `auto_pool` is the caller's verdict for `auto` mode: the callback sets it from

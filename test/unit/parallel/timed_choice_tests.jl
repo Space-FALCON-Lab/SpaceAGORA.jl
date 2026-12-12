@@ -56,4 +56,45 @@ end
     @test POL.next_option(tc) === :pool
 end
 
+@testset "the first samples after a switch are discarded and the quota is configurable" begin
+    tc = POL.TimedChoice([:serial, :pool]; samples=2, warmup=2)
+    # Warm-up reports (slow) never reach the medians.
+    for s in (9.0, 9.0, 1.0, 1.0)
+        @test POL.next_option(tc) === :serial
+        POL.record!(tc, :serial, s)
+    end
+    @test tc.samples[1] == [1.0, 1.0]
+    for s in (9.0, 9.0, 0.5, 0.5)
+        @test POL.next_option(tc) === :pool
+        POL.record!(tc, :pool, s)
+    end
+    @test tc.samples[2] == [0.5, 0.5]
+    @test POL.next_option(tc) === :pool
+    # Returning to an option is a switch: its first reports are discarded again.
+    POL.restart!(tc, [:pool, :process])
+    POL.record!(tc, :pool, 9.0); POL.record!(tc, :pool, 9.0); POL.record!(tc, :pool, 0.5)
+    @test tc.samples[1] == [0.5]
+end
+
+@testset "the one-time cost must be repaid by the remaining uses" begin
+    function verdict(remaining)
+        tc = POL.TimedChoice([:serial, :pool])
+        tc.hurdle[2] = 3.0          # 3 x a 1 s build
+        tc.remaining = remaining
+        play!(tc, Dict(:serial => 1.0, :pool => 0.5))
+        return tc.decision
+    end
+    @test verdict(6.0) === :pool    # saves 0.5 s x 6 = 3 s, exactly the hurdle
+    @test verdict(5.0) === :serial  # a clear win per use, but never repaid
+    @test verdict(Inf) === :pool    # unknown remaining does not block
+end
+
+@testset "decide! ends the trial and record! ignores options that left it" begin
+    tc = POL.TimedChoice([:serial, :pool])
+    POL.decide!(tc, :serial)
+    @test POL.next_option(tc) === :serial
+    POL.record!(tc, :process, 1.0)  # not an option: no error
+    @test isnan(POL.median_of(tc, :pool))
+end
+
 end

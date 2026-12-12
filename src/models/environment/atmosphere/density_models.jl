@@ -489,7 +489,9 @@ const _GRAM_THREAD_SAFE_CACHE_LOCK = ReentrantLock()
 function _gram_library_reports_thread_safe(core)::Bool
     path = try
         hasproperty(core, :gram) || return false
-        String(core.gram._libgram())
+        # invokelatest: Julia 1.12 warns when the binding is read from a world
+        # older than its definition, which is where this runs in a long session.
+        String(Base.invokelatest(Base.invokelatest(getproperty, core.gram, :_libgram)))
     catch
         return false
     end

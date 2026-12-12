@@ -21,24 +21,33 @@ The settings are read in
 | `SPACEAGORA_GRAM_ISOLATED_POOL` | `auto` | `auto` times the pool against the locked route in the run (below) when the batch has at least two native items, the wind-history checks allow it and Julia has more than one thread. `off` keeps the locked route. `on` always pools and accepts independent instance histories. |
 
 Under `auto` the callback keeps one `ParallelPolicy.TimedChoice` per
-power-of-two bucket of native items. It runs the locked route three times, the
-pool three times, then keeps the pool only if its median time is at least 10%
-faster than the locked median. Switching routes between batches changes no
-result: with nominal winds and no history dependence the clones and the shared
-instance return bit-identical values. The trial is not repeated after the
-decision, and a run whose batch size crosses a bucket edge alternates between
-two verdicts. Each extra instance holds its own native memory. Native items are
-counted, not configured spacecraft: items that return vacuum or use the
-above-interface density approximation do not justify building a native pool.
-The pooled native call applies the same `-30.0` m altitude floor as the locked
-scalar path. The look-ahead refresh path does not run the trial and keeps the
-locked route under `auto`.
+power-of-two bucket of native items. The sample for a route is the whole step:
+the wall time from one callback entry to the next, so costs outside the batch
+(clone construction, memory pressure) count. The first two samples after each
+route switch are discarded (first calls on cold clones), then it takes five of
+the locked route and five of the pool. The pool is kept only if its median is at
+least 10% faster and the saving over the projected remaining steps repays three
+times the pool's build time (measured when the pool is built; before that,
+0.05 s per clone, measured on trx50). Before building the pool at all, the
+trial requires the locked route's projected remaining time to be at least three
+estimated builds; a run that cannot be projected (no end time) stays locked.
+The projection is the mission-time rate so far extended to the end of the
+integration span. Switching routes between steps changes no result: with
+nominal winds and no history dependence the clones and the shared instance
+return bit-identical values. The trial is not repeated after the decision, and a
+run whose batch size crosses a bucket edge alternates between two verdicts. Each
+extra instance holds its own native memory. Native items are counted, not
+configured spacecraft: items that return vacuum or use the above-interface
+density approximation do not justify building a native pool. The pooled native
+call applies the same `-30.0` m altitude floor as the locked scalar path. The
+look-ahead refresh path does not run the trial and keeps the locked route under
+`auto`.
 
 ### Earned start of the process service
 
 `SPACEAGORA_GRAM_PROCESS_POOL` defaults to `auto`. Once a bucket's trial has
 decided, the callback projects the run's remaining GRAM time: the decided
-route's median batch time times the remaining batches, where remaining batches
+route's median step time times the remaining batches, where remaining batches
 are `(t_end - t) / (t - t_start)` times the batches so far in mission time. It
 starts the process service in the background when that is at least 3 times the
 estimated startup, and never waits for it. The estimate is 0 if the pool
@@ -49,7 +58,7 @@ the last startup measured in the process for that width, else
 sequential at about 1 s per worker). The width `W` is
 `SPACEAGORA_GRAM_PROCESS_POOL_WORKERS`, capped by the memory model. When the
 workers are ready the bucket's trial restarts with the decided route and
-`:process`, and keeps the process service only if it is at least 10% faster.
+`:process`, timed on the same whole-step metric, and keeps the process service only if it is at least 10% faster.
 Workers that lose stay up until exit. A short run never starts a pool. Values
 are bit-identical on every route. `on`, `off` and a forced plan keep their
 meaning; the RHS prefill keeps the in-process path under `auto`.

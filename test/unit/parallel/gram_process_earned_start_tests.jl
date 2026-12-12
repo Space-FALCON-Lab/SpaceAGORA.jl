@@ -163,8 +163,9 @@ end
 
 # ---- the in-process trial: whole-step samples, warm-up, build charge ----
 
-stub_pending_p(batches; build=NaN) = (shared_buffers=(gram_batches_seen=Ref(batches),
-    gram_pool_build_s=Ref(build), gram_step_pending=Ref{Any}(nothing)),)
+stub_pending_p(batches; build=NaN, serial_batch=Inf) = (shared_buffers=(gram_batches_seen=Ref(batches),
+    gram_pool_build_s=Ref(build), gram_serial_batch_s=Ref(serial_batch),
+    gram_step_pending=Ref{Any}(nothing)),)
 
 @testset "a step's sample is the time from its entry to the next entry" begin
     p = stub_pending_p(0)
@@ -184,16 +185,19 @@ end
 end
 
 @testset "a short run declines the pool before it is built" begin
-    # 0.01 s per step serial; the default build for 8 clones is 0.4 s, so the
-    # pool is tried only if more than 3 x 0.4 / 0.01 = 120 steps remain.
-    function trial_after_serial(t_end)
+    # 0.01 s per serial GRAM batch; the default build for 8 clones is 0.4 s, so
+    # the pool is tried only if more than 3 x 0.4 / 0.01 = 120 steps remain.
+    function trial_after_serial(t_end; step=0.01, batch=0.01)
         tc = PPol.TimedChoice([:serial, :pool]; samples=5, warmup=0)
         for _ in 1:5
-            PPol.record!(tc, :serial, 0.01)
+            PPol.record!(tc, :serial, step)
         end
-        CB._gram_trial_prepare!(stub_pending_p(99), tc, 8, 100.0, (0.0, t_end))
+        CB._gram_trial_prepare!(stub_pending_p(99; serial_batch=batch), tc, 8, 100.0, (0.0, t_end))
         return tc
     end
+    # The bound is the GRAM batch, not the step: a slow step with a cheap batch
+    # leaves the pool too little to save (trx50 Earth 256, 2026-12-12).
+    @test trial_after_serial(100.0 + 121.0; step=0.05, batch=0.002).decision === :serial
     short = trial_after_serial(100.0 + 119.0)
     @test short.decision === :serial
     @test PPol.next_option(short) === :serial

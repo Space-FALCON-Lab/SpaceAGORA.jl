@@ -429,8 +429,11 @@ function _gram_trial_prepare!(p, trial, workers::Int, t, tspan)
     built = p.shared_buffers.gram_pool_build_s[]
     build_s = isnan(built) ? _GRAM_POOL_BUILD_DEFAULT_S * workers : built
     trial.hurdle[pool] = _GRAM_PROCESS_EARN_FACTOR * build_s
+    # Before building, the bound is the serial GRAM batch time, not the whole
+    # step: the pool can save at most the batch. Whole-step time let Earth 256
+    # build 32 clones (1.6 s) the saving could not repay; trx50 gate, 2026-12-12.
     if isnan(built) && length(trial.samples[1]) >= trial.nsamples &&
-       !_gram_process_earns(ParallelPolicy.median_of(trial, first(trial.options)) * trial.remaining, build_s)
+       !_gram_process_earns(p.shared_buffers.gram_serial_batch_s[] * trial.remaining, build_s)
         ParallelPolicy.decide!(trial, first(trial.options))
     end
     return nothing

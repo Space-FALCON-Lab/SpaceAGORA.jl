@@ -718,11 +718,11 @@ export RhsEffectorDecision, RhsExecutionPlan
         # order of earlier queries on the same instance (native GRAM with
         # perturbed winds; see EnvironmentModels.density_model_history_dependent).
         # The density callback then evaluates its satellites serially in index
-        # order. Explicit SPACEAGORA_DENSITY_FREEZE_PER_STEP=auto
-        # resolves `density_freeze_per_step` to true, so that the dynamics'
-        # native queries are the ordered once-per-step ones. Without an explicit
-        # opt-in, per-stage sampling remains enabled and native query order
-        # may depend on thread scheduling. The control
+        # order. Native GRAM freezes by default (so does an explicit
+        # SPACEAGORA_DENSITY_FREEZE_PER_STEP=auto for this case), which makes
+        # the dynamics' native queries the ordered once-per-step ones. Only
+        # with freezing off (`0`) does per-stage sampling remain and native
+        # query order may depend on thread scheduling. The control
         # callback has no such guard: a control model that queries the density
         # model itself (E-EDG) stays ordered because it is not declared
         # thread-safe, and SPACEAGORA_CONTROL_ASSUME_THREADSAFE would lift

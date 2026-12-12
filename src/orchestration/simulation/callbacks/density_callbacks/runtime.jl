@@ -500,13 +500,20 @@ function get_density_callback(num_sats::Int, effectors::Tuple, args::SimulationC
             # whatever wind the model still returns.
             wind_requested = EnvironmentModels._environment_wind_enabled(p)
             t_now = Float64(integrator.t)
+            entry_ns = time_ns()
             trial = use_gram_isolated_pool && pool_allotment > 1 ?
                 _gram_auto_route_trial(
                     p.shared_buffers.densities, p.shared_buffers.temperatures, p.shared_buffers.winds,
                     batch_model, alts, lats, lons, t_now, wind_requested, p
                 ) : nothing
+            if trial !== nothing
+                _gram_close_step!(p, entry_ns)
+                _gram_trial_prepare!(
+                    p, trial, ParallelPolicy.thread_worker_count(num_sats, max(1, pool_allotment)),
+                    t_now, _gram_integrator_tspan(integrator)
+                )
+            end
             route = trial === nothing ? :pool : ParallelPolicy.next_option(trial)::Symbol
-            route_started_ns = time_ns()
             pooled = use_gram_isolated_pool && _gram_isolated_pool_batch_eval!(
                 p.shared_buffers.densities,
                 p.shared_buffers.temperatures,
@@ -549,22 +556,22 @@ function get_density_callback(num_sats::Int, effectors::Tuple, args::SimulationC
                     p
                 )
             end
-            # A sample counts only if the batch ran on the route it was timed
-            # for: a route that declined at run time would otherwise be filed
-            # under the wrong route.
+            # The sample is the whole step, from this entry to the next
+            # (`_gram_close_step!`), so costs outside the batch (clone
+            # construction, memory pressure) count. It counts only if the batch
+            # ran on the route it was timed for: a route that declined at run
+            # time would otherwise be filed under the wrong route.
             if trial !== nothing
                 ran = served_by_process ? :process : pooled ? :pool : :serial
-                elapsed = (time_ns() - route_started_ns) * 1e-9
                 if ran === route
-                    ParallelPolicy.record!(trial, route, elapsed)
-                elseif route === :process
+                    p.shared_buffers.gram_step_pending[] = (trial, route, entry_ns)
+                else
+                    p.shared_buffers.gram_step_pending[] = nothing
                     # Declined at run time: score it as a loss so the trial ends
                     # on the default instead of retrying a route that cannot run.
-                    ParallelPolicy.record!(trial, route, Inf)
+                    route === :process && ParallelPolicy.record!(trial, route, Inf)
                 end
-                # After recording: a started pool restarts the trial, which
-                # would drop this batch's route from its options.
-                p.shared_buffers.gram_batches_seen[] += 1
+                # After the sample is stored: a started pool restarts the trial.
                 _gram_process_consider!(
                     p, trial, batch_model, wind_requested, t_now, _gram_integrator_tspan(integrator)
                 )

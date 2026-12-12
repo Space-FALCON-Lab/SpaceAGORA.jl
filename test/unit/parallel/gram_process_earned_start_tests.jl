@@ -161,4 +161,62 @@ end
     end
 end
 
+# ---- the in-process trial: whole-step samples, warm-up, build charge ----
+
+stub_pending_p(batches; build=NaN) = (shared_buffers=(gram_batches_seen=Ref(batches),
+    gram_pool_build_s=Ref(build), gram_step_pending=Ref{Any}(nothing)),)
+
+@testset "a step's sample is the time from its entry to the next entry" begin
+    p = stub_pending_p(0)
+    tc = PPol.TimedChoice([:serial, :pool])
+    p.shared_buffers.gram_step_pending[] = (tc, :pool, UInt64(1_000_000_000))
+    CB._gram_close_step!(p, UInt64(1_250_000_000))
+    @test tc.samples[2] == [0.25]
+    @test p.shared_buffers.gram_step_pending[] === nothing
+    CB._gram_close_step!(p, UInt64(2_000_000_000))   # nothing pending: no sample
+    @test tc.samples[2] == [0.25]
+end
+
+@testset "an unprojectable run declines the pool trial" begin
+    tc = PPol.TimedChoice([:serial, :pool]; samples=5, warmup=2)
+    CB._gram_trial_prepare!(stub_pending_p(0), tc, 8, 10.0, nothing)
+    @test PPol.next_option(tc) === :serial
+end
+
+@testset "a short run declines the pool before it is built" begin
+    # 0.01 s per step serial; the default build for 8 clones is 0.4 s, so the
+    # pool is tried only if more than 3 x 0.4 / 0.01 = 120 steps remain.
+    function trial_after_serial(t_end)
+        tc = PPol.TimedChoice([:serial, :pool]; samples=5, warmup=0)
+        for _ in 1:5
+            PPol.record!(tc, :serial, 0.01)
+        end
+        CB._gram_trial_prepare!(stub_pending_p(99), tc, 8, 100.0, (0.0, t_end))
+        return tc
+    end
+    short = trial_after_serial(100.0 + 119.0)
+    @test short.decision === :serial
+    @test PPol.next_option(short) === :serial
+    long = trial_after_serial(100.0 + 121.0)
+    @test long.decision === nothing
+    @test PPol.next_option(long) === :pool
+    @test long.hurdle[2] ≈ 3 * 0.05 * 8
+end
+
+@testset "a built pool charges its measured build to the verdict" begin
+    # Built in 2 s: the pool must save 6 s over the remaining 100 steps, 0.06 s each.
+    function verdict(pool_step)
+        tc = PPol.TimedChoice([:serial, :pool]; samples=5, warmup=0)
+        p = stub_pending_p(100; build=2.0)
+        CB._gram_trial_prepare!(p, tc, 8, 100.0, (0.0, 200.0))
+        for _ in 1:5
+            PPol.record!(tc, :serial, 0.10)
+            PPol.record!(tc, :pool, pool_step)
+        end
+        return PPol.next_option(tc)
+    end
+    @test verdict(0.04) === :pool     # saves 0.06 s x 100 = 6 s
+    @test verdict(0.05) === :serial   # a 50% win per step that never repays 6 s
+end
+
 end # module

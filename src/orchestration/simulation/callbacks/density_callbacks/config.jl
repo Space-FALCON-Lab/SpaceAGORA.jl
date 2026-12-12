@@ -140,7 +140,7 @@ end
 Whether the density callback's batch route spreads native GRAM across per-worker
 instances instead of evaluating it serially behind the process-wide lock.
 
-Default `auto`, which times the pool against the locked route in the run and
+Default `auto`, which times whole steps on the pool against the locked route in the run and
 keeps the faster (`ParallelPolicy.TimedChoice`), except when requested winds
 depend on instance query history. The batch evaluator then retains the locked
 route. The pinned wrapper's default

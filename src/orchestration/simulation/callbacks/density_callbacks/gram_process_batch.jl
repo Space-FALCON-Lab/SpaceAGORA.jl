@@ -214,7 +214,7 @@ _gram_integrator_tspan(integrator) =
 
 Called by the density callback each batch. Once the bucket's in-process `trial`
 has decided, project the run's remaining GRAM time from the decided route's
-median batch time and start the pool if that is at least
+median step time and start the pool if that is at least
 `_GRAM_PROCESS_EARN_FACTOR` times the startup. When the pool is ready, restart
 the trial to time `:process` against the decided route.
 """

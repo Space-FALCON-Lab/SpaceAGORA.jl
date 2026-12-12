@@ -82,14 +82,8 @@ function check_sensor(sensor; fixture::Union{Nothing, ConformanceFixture}=nothin
         fields,
         requirements,
         shape,
-        _check(:repeatable_run, since, repeat_gap === nothing,
-            "two runs of the fixture with isolate_state=true differ: $(repeat_gap)"),
-        _check(:deepcopy_equivalent, since, copy_gap === nothing,
-            "a run of the sensor itself (isolate_state=false) and a run of its deep copy (isolate_state=true) " *
-            "differ: $(copy_gap)"),
-        _check(:global_rng_independent, since, seed_gap === nothing,
-            "runs with the global random number generator seeded 1 and 2 differ: $(seed_gap); draw noise only " *
-            "from the `rng` argument of sensor_measure, never from rand() or Random.default_rng()"),
+        _determinism_checks(since, repeat_gap, copy_gap, seed_gap; subject="sensor",
+            rng_hint="draw noise only from the `rng` argument of sensor_measure, never from rand() or Random.default_rng()")...,
         concurrency,
         seeding,
         _check(:custom_state_reset, since, reset_gap === nothing,

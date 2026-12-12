@@ -1,4 +1,4 @@
 # Exact wrapper revisions used by update_gramsuite_submodule.sh.
 # regular is the public wrapper; dev also supplies the licensed native assets.
-regular b3e06a33381380ad7b0b40c3b8aa29e643fa098c
-dev b6d76a9539d1ed8aac954a8f05fe37ece77889a7
+regular dddebefa8286fef06cf4a7ae82634cd7fa3be950
+dev 2bb499cf3d2ad4755ba9de8c8a0cdae020c64ed9

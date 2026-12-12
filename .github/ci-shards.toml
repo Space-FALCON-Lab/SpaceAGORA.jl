@@ -162,6 +162,7 @@ default_weight = { other = 1.2 }
 "unit:parallel/density_service_recipe_tests.jl" = 0.13
 "unit:parallel/earned_dispatch_tests.jl" = 0.05
 "unit:parallel/gram_memory_model_tests.jl" = 0.02
+"unit:parallel/gram_process_earned_start_tests.jl" = 0.03
 "unit:parallel/lock_width_cap_tests.jl" = 0.02
 "unit:parallel/machine_topology_tests.jl" = 0.02
 "unit:parallel/mixed_dispatch_tests.jl" = 0.02
@@ -377,6 +378,7 @@ grid = 1.00
 "unit:parallel/density_callback_light_work_tests.jl" = 0.07
 "unit:parallel/density_service_recipe_tests.jl" = 0.11
 "unit:parallel/gram_memory_model_tests.jl" = 0.03
+"unit:parallel/gram_process_earned_start_tests.jl" = 0.03
 "unit:parallel/lock_width_cap_tests.jl" = 0.02
 "unit:parallel/machine_topology_tests.jl" = 0.02
 "unit:parallel/mixed_dispatch_tests.jl" = 0.02

@@ -256,7 +256,6 @@ end
         args = wf_config(model; wind=wind, n_sats=4)
         p = SM.ODEParams(n_sats=4, args=args)
         withenv("SPACEAGORA_GRAM_PROCESS_POOL" => mode,
-                "SPACEAGORA_GRAM_PROCESS_POOL_THRESHOLD" => "1",
                 "SPACEAGORA_OUTER_PARALLEL_ACTIVE" => nothing,
                 "SPACEAGORA_VACUUM_GRAM_CACHE" => nothing,
                 "SPACEAGORA_GRAM_TRACK_CACHE" => "off") do
@@ -267,13 +266,17 @@ end
     for wind in (false, true), history in (false, true)
         @test !candidate("off"; wind=wind, history=history)
         @test candidate("on"; wind=wind, history=history)
-        @test candidate("auto"; wind=wind, history=history) == !(wind && history)
+        # The RHS prefill has no in-run trial, so `auto` keeps the in-process
+        # path there; the callback's earned start is covered in
+        # gram_process_earned_start_tests.jl.
+        @test !candidate("auto"; wind=wind, history=history)
+        @test CB._gram_process_pool_declines(:auto, wind, EM.GRAMAtmosphereModel(
+            WindHistoryCore(history, 0), ReentrantLock(), Dict{Symbol, Any}(:planet_name => "earth"))) == (wind && history)
     end
 
     # The batch evaluator declines under auto before it asks for workers or
     # writes an output.
     withenv("SPACEAGORA_GRAM_PROCESS_POOL" => "auto",
-            "SPACEAGORA_GRAM_PROCESS_POOL_THRESHOLD" => "1",
             "SPACEAGORA_OUTER_PARALLEL_ACTIVE" => nothing) do
         model = EM.GRAMAtmosphereModel(WindHistoryCore(true, 0), ReentrantLock(),
             Dict{Symbol, Any}(:planet_name => "earth"))
@@ -305,7 +308,6 @@ end
         p = SM.ODEParams(n_sats=n, args=args)
         withenv("SPACEAGORA_DENSITY_FREEZE_PER_STEP" => freeze,
                 "SPACEAGORA_GRAM_PROCESS_POOL" => "auto",
-                "SPACEAGORA_GRAM_PROCESS_POOL_THRESHOLD" => "1",
                 "SPACEAGORA_GRAM_ISOLATED_POOL" => "auto",
                 "SPACEAGORA_OUTER_PARALLEL_ACTIVE" => nothing,
                 "SPACEAGORA_VACUUM_GRAM_CACHE" => nothing,
@@ -316,7 +318,7 @@ end
             @test cfg.density_history_dependent == wind
             frozen = freeze === nothing || (freeze == "auto" && wind)
             @test cfg.density_freeze_per_step == frozen
-            @test CB._rhs_density_service_candidate(p, n) == (!wind && !frozen)
+            @test !CB._gram_process_pool_declines(:auto, wind, model) == !wind
 
             # The isolated pool's callers pass the run's wind flag to the
             # shared guard (`gram_isolated_pool_tests.jl` covers the batch

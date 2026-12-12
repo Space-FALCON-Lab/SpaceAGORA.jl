@@ -68,11 +68,16 @@ end
 """
     _gram_process_pool_mode() -> Symbol
 
-`SPACEAGORA_GRAM_PROCESS_POOL`: `off` (default), `auto` or `on`.
+`SPACEAGORA_GRAM_PROCESS_POOL`: `auto` (default), `on` or `off`.
 
 - `off`: never used.
-- `auto`: used at or above the batch-size threshold, since below it the
-  round-trip cost is not amortized, and only when the batch's winds do not
+- `auto`: the density callback starts the pool only when it will repay its
+  startup (`_gram_process_consider!`): after the in-process trial has decided,
+  when the run's projected remaining GRAM time is at least
+  `_GRAM_PROCESS_EARN_FACTOR` times the estimated startup. The pool is then
+  timed against the decided route and kept only if it is faster. Only the
+  per-step density callback takes this route under `auto`; the RHS prefill
+  keeps the in-process path. It is used only when the batch's winds do not
   depend on native call history. Each worker process runs its own native GRAM
   instance, and GRAM's perturbed winds are a random walk over each instance's
   own calls, so workers cannot reproduce the single locked instance's winds.
@@ -91,7 +96,7 @@ end
 @inline function _gram_process_pool_mode()::Symbol
     route = ParallelPolicy.forced_plan().gram_route
     route === nothing || return route === :process ? :on : :off
-    return ParallelPolicy.parse_parallel_mode_env("SPACEAGORA_GRAM_PROCESS_POOL"; default="off")
+    return ParallelPolicy.parse_parallel_mode_env("SPACEAGORA_GRAM_PROCESS_POOL"; default="auto")
 end
 
 @inline function _gram_process_pool_workers()::Int
@@ -101,16 +106,144 @@ end
     return parsed === nothing ? max(1, Sys.CPU_THREADS ÷ 2) : max(1, parsed)
 end
 
-# Below this many satellites in a batch, the per-round-trip cost is a larger
-# share of the batch than the GRAM work it displaces. 64 is a placeholder pending
-# the measurement described in the file header of density_service.jl; it is
-# deliberately conservative, because engaging too eagerly is a regression while
-# engaging too late merely leaves the old behaviour in place.
-@inline function _gram_process_pool_threshold()::Int
-    raw = strip(get(ENV, "SPACEAGORA_GRAM_PROCESS_POOL_THRESHOLD", ""))
-    isempty(raw) && return 64
-    parsed = tryparse(Int, raw)
-    return parsed === nothing ? 64 : max(1, parsed)
+# ---------------------------------------------------------------------------
+# Earned start under `auto`: the pool starts only when the run is long enough to
+# repay it. Same earn factor as the campaign dispatcher (`_POOL_EARN_FACTOR`).
+# ---------------------------------------------------------------------------
+const _GRAM_PROCESS_EARN_FACTOR = 3.0
+
+# ponytail: startup defaults measured once, on trx50 (64 logical CPUs), 2026-12-11,
+# W = 1..30: workers up 9 s + 0.14 s per worker, sequential model install ~1.0 s
+# per worker, so 9.0 + 1.15 W. Record: JAIS-2026-SpaceAGORA
+# data/raw/gram_pool_cold_start_20261211/README.md. Other machines differ; the
+# first real start in a process replaces this with its own measurement.
+@inline _gram_process_startup_default(width::Int)::Float64 = 9.0 + 1.15 * width
+
+# Guards the three tables below: the callback runs once per integrator and a
+# campaign may run many integrators in one process.
+const _GRAM_PROCESS_LOCK = ReentrantLock()
+const _GRAM_PROCESS_MEASURED_S = Dict{Int, Float64}()           # width => last measured start
+const _GRAM_PROCESS_STARTS = Dict{Tuple{Dict{Symbol, Any}, Int}, Bool}()  # (recipe, width) => ready
+const _GRAM_PROCESS_WIDTH = Ref(0)                               # width of the earned start, 0 if none
+
+"""
+    _gram_process_width() -> Int
+
+The earned pool's worker count: the configured count, capped by what fits in
+memory beside the workers already alive (about 1.6 GB each).
+"""
+function _gram_process_width()::Int
+    alive = length(ParallelProcess.density_process_pool().workers)
+    cap = ParallelPolicy.ParallelProfiles.memory_worker_cap(resident=alive)
+    return max(1, min(_gram_process_pool_workers(), cap))
+end
+
+"""
+    _gram_process_startup_estimate(width, warm) -> Float64
+
+Seconds a start would take: 0 if `warm`, else the last start measured in this
+process for `width`, else the trx50 default.
+"""
+function _gram_process_startup_estimate(width::Int, warm::Bool)::Float64
+    warm && return 0.0
+    measured = lock(() -> get(_GRAM_PROCESS_MEASURED_S, width, NaN), _GRAM_PROCESS_LOCK)
+    return isnan(measured) ? _gram_process_startup_default(width) : measured
+end
+
+"""
+    _gram_process_earns(remaining_s, startup_s) -> Bool
+"""
+@inline _gram_process_earns(remaining_s::Real, startup_s::Real)::Bool =
+    remaining_s >= _GRAM_PROCESS_EARN_FACTOR * startup_s
+
+# ponytail: remaining batches assume the batch rate per mission second so far
+# continues to the end of tspan. A run that ends early on an event or slows down
+# (denser atmosphere, smaller steps) is misjudged; project from the recent rate
+# if that shows up.
+function _gram_remaining_batches(t, t_start, t_end, batches_so_far::Int)::Float64
+    t > t_start && t_end > t || return 0.0
+    return (t_end - t) / (t - t_start) * batches_so_far
+end
+
+_gram_process_ready(recipe, width::Int)::Bool =
+    lock(() -> get(_GRAM_PROCESS_STARTS, (recipe, width), false), _GRAM_PROCESS_LOCK)
+
+"""
+    _gram_process_start!(recipe, width; ensure=ParallelProcess.ensure_density_workers!)
+        -> Union{Nothing, Task}
+
+Start the pool in the background and return its task, or `nothing` if a start
+for this recipe and width was already begun, so concurrent callers start it
+once. The callback never waits for it. A failure is recorded against the recipe
+(`record_density_service_failure!`), which stops later attempts.
+"""
+function _gram_process_start!(recipe, width::Int; ensure=ParallelProcess.ensure_density_workers!)
+    key = (recipe, width)
+    lock(_GRAM_PROCESS_LOCK) do
+        haskey(_GRAM_PROCESS_STARTS, key) && return nothing
+        _GRAM_PROCESS_STARTS[key] = false
+        _GRAM_PROCESS_WIDTH[] = width
+        return true
+    end === nothing && return nothing
+    return Threads.@spawn begin
+        started_ns = time_ns()
+        workers = try
+            ensure(width; constructor_kwargs=recipe)
+        catch err
+            ParallelProcess.record_density_service_failure!(recipe, sprint(showerror, err))
+            Int[]
+        end
+        if isempty(workers)
+            ParallelProcess.record_density_service_failure!(recipe, "no density worker could build the model")
+        else
+            lock(_GRAM_PROCESS_LOCK) do
+                _GRAM_PROCESS_MEASURED_S[width] = (time_ns() - started_ns) / 1.0e9
+                _GRAM_PROCESS_STARTS[key] = true
+            end
+        end
+    end
+end
+
+# The run's end time is what the projection needs; a stand-in integrator without
+# a solution (unit tests) has none, and the process service then declines.
+_gram_integrator_tspan(integrator) =
+    hasproperty(integrator, :sol) ? integrator.sol.prob.tspan : nothing
+
+"""
+    _gram_process_consider!(p, bucket, trial, density_model, wind, t, tspan; start=_gram_process_start!)
+
+Called by the density callback each batch. Once the bucket's in-process `trial`
+has decided, project the run's remaining GRAM time from the decided route's
+median batch time and start the pool if that is at least
+`_GRAM_PROCESS_EARN_FACTOR` times the startup. When the pool is ready, restart
+the trial to time `:process` against the decided route.
+"""
+function _gram_process_consider!(p, trial, density_model, wind::Bool, t, tspan; start=_gram_process_start!)
+    ParallelProcess === nothing && return nothing
+    tspan === nothing && return nothing
+    trial.decision === nothing && return nothing
+    :process in trial.options && return nothing
+    _gram_process_pool_mode() === :auto || return nothing
+    ParallelPolicy.outer_parallel_active() && return nothing
+    density_model isa EnvironmentModels.GRAMAtmosphereModel || return nothing
+    density_model.constructor_kwargs === nothing && return nothing
+    _gram_process_pool_declines(:auto, wind, density_model) && return nothing
+    recipe = deepcopy(density_model.constructor_kwargs)
+    ParallelProcess.density_service_failed(recipe) && return nothing
+
+    width = _gram_process_width()
+    if _gram_process_ready(recipe, width)
+        # Three batches of each route; process is kept only if 10% faster.
+        ParallelPolicy.restart!(trial, [trial.decision, :process])
+        return nothing
+    end
+    remaining_s = ParallelPolicy.decided_median(trial) *
+        _gram_remaining_batches(t, first(tspan), last(tspan), p.shared_buffers.gram_batches_seen[])
+    warm = ParallelProcess.density_workers_ready(width, recipe)
+    if _gram_process_earns(remaining_s, _gram_process_startup_estimate(width, warm))
+        start(recipe, width)
+    end
+    return nothing
 end
 
 # Each worker process keeps its own native history, so the process pool takes
@@ -120,7 +253,9 @@ end
            _gram_pool_declines_history_dependent_winds(mode, wind, model)
 end
 
-@inline function _gram_process_pool_enabled(num_items::Int)::Bool
+# Under `auto` the callback decides per batch (`auto_process`, from its trial);
+# callers with no trial (the RHS prefill) keep the in-process path.
+@inline function _gram_process_pool_enabled(auto_process::Bool=false)::Bool
     # No ParallelProcess in this module graph (standalone include): the service
     # cannot run, so it declines rather than erroring.
     ParallelProcess === nothing && return false
@@ -132,17 +267,17 @@ end
     # the inner thread budget.
     ParallelPolicy.outer_parallel_active() && return false
     mode === :on && return true
-    return num_items >= _gram_process_pool_threshold()
+    return auto_process
 end
 
 """
     _gram_process_pool_batch_eval!(rhos, Ts, winds, density_model,
-                                   hs, lats, lons, el_time, wind, p) -> Bool
+                                   hs, lats, lons, el_time, wind, p; auto_process=false) -> Bool
 
 Answer a whole batch of density queries from the distributed density service.
 
 Returns `true` if the batch was served and the output arrays are filled, `false`
-if the service declined (disabled, below threshold, history-dependent winds
+if the service declined (disabled, `auto` without `auto_process`, history-dependent winds
 under `auto` (see `_gram_process_pool_mode`), nested inside an outer
 process split, no live workers, a non-native-GRAM model, an unknown recipe, or a
 recipe the service is remembered as unable to serve), in which case the caller
@@ -155,6 +290,9 @@ A recipe whose worker setup or batch failed is remembered
 equal recipe decline at once instead of rebuilding native models on every
 worker at every RHS evaluation. `ParallelProcess.clear_density_service_failures!`
 or `shutdown_density_workers!` makes the service try again.
+
+`auto_process` is the callback's verdict for `auto` mode, as `auto_pool` is for
+the isolated pool.
 
 Signature deliberately mirrors `_gram_isolated_pool_batch_eval!` so the two can
 sit behind a single call site.
@@ -169,12 +307,13 @@ function _gram_process_pool_batch_eval!(
     lons::AbstractVector{<:Real},
     el_time::Union{Float64, AbstractVector{<:Real}},
     wind::Bool,
-    p,
+    p;
+    auto_process::Bool=false,
 )::Bool
     density_model isa EnvironmentModels.GRAMAtmosphereModel || return false
     density_model.constructor_kwargs === nothing && return false
     n = length(hs)
-    _gram_process_pool_enabled(n) || return false
+    _gram_process_pool_enabled(auto_process) || return false
     _gram_process_pool_declines(_gram_process_pool_mode(), wind, density_model) && return false
 
     recipe = deepcopy(density_model.constructor_kwargs)
@@ -182,7 +321,8 @@ function _gram_process_pool_batch_eval!(
 
     workers = try
         ParallelProcess.ensure_density_workers!(
-            _gram_process_pool_workers(); constructor_kwargs=recipe
+            auto_process && _GRAM_PROCESS_WIDTH[] > 0 ? _GRAM_PROCESS_WIDTH[] : _gram_process_pool_workers();
+            constructor_kwargs=recipe
         )
     catch err
         if ParallelProcess.record_density_service_failure!(recipe, sprint(showerror, err))
@@ -254,7 +394,7 @@ native-GRAM configuration is eligible.
 """
 @inline function _rhs_density_service_candidate(p, num_sats::Int)::Bool
     num_sats > 0 || return false
-    _gram_process_pool_enabled(num_sats) || return false
+    _gram_process_pool_enabled() || return false
     model = p.args.environment_model.density_model
     model isa EnvironmentModels.GRAMAtmosphereModel || return false
     model.constructor_kwargs === nothing && return false

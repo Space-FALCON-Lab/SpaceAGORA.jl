@@ -36,8 +36,7 @@ const MARS_START = SM.InitialTime(year=2001, month=11, day=6, hour=19, minute=0,
 gram_model(planet; start=START) = EM.GRAMAtmosphereModel(planet_name=planet,
     initial_time=start, gram_perturbation_scales=(0.0, 0.0, 0.0, 0.0))
 
-const ROUTE_ENV = ("SPACEAGORA_GRAM_PROCESS_POOL_THRESHOLD" => "1",
-                   "SPACEAGORA_GRAM_PROCESS_POOL_WORKERS" => "2",
+const ROUTE_ENV = ("SPACEAGORA_GRAM_PROCESS_POOL_WORKERS" => "2",
                    "SPACEAGORA_GRAM_ISOLATED_POOL" => "off",
                    "SPACEAGORA_GRAM_STATIC_GRID" => "0",
                    "SPACEAGORA_GRAM_OFFLINE_SURROGATE" => "off",
@@ -84,6 +83,15 @@ earth_args() = wind_case_args(gram_model("earth"); n=3, mission_time=60.0, wind=
                SM.Planets._FURNISHED_KERNELS)
     SpaceAGORA.TelemetryVerification._planet_from_name("earth")
     try
+        # Under the default `auto` a short run never earns the pool's startup, so
+        # no worker starts, whatever the in-process trial decides.
+        @testset "auto starts no pool for a short run" begin
+            auto = ("SPACEAGORA_GRAM_PROCESS_POOL" => "auto", "SPACEAGORA_GRAM_ISOLATED_POOL" => "auto")
+            solve(earth_args(); pool=false, rhs_mode="flat", extra=auto)
+            @test isempty(PP.density_process_pool().workers)
+            @test isempty(CB._GRAM_PROCESS_STARTS)
+        end
+
         # The RHS router moves constellations to :satellite_batch, which used to
         # query GRAM inside each satellite's RHS on the coordinator.
         @testset ":satellite_batch route" begin

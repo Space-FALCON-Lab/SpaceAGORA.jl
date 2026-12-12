@@ -94,33 +94,21 @@ end
 
 @testset "R6 coverage: GRAM process-batch gates" begin
     GPB = _R6_CB
-    withenv("SPACEAGORA_GRAM_PROCESS_POOL_THRESHOLD" => nothing) do
-        @test GPB._gram_process_pool_threshold() == 64
-    end
-    withenv("SPACEAGORA_GRAM_PROCESS_POOL_THRESHOLD" => "abc") do
-        @test GPB._gram_process_pool_threshold() == 64
-    end
-    withenv("SPACEAGORA_GRAM_PROCESS_POOL_THRESHOLD" => "0") do
-        @test GPB._gram_process_pool_threshold() == 1
-    end
-    withenv("SPACEAGORA_GRAM_PROCESS_POOL_THRESHOLD" => "7") do
-        @test GPB._gram_process_pool_threshold() == 7
-    end
     withenv("SPACEAGORA_GRAM_PROCESS_POOL" => "off", "SPACEAGORA_OUTER_PARALLEL_ACTIVE" => nothing) do
-        @test !GPB._gram_process_pool_enabled(1024)
+        @test !GPB._gram_process_pool_enabled()
     end
     # Nested inside an outer process split the pool always declines.
     withenv("SPACEAGORA_GRAM_PROCESS_POOL" => "on", "SPACEAGORA_OUTER_PARALLEL_ACTIVE" => "1") do
-        @test !GPB._gram_process_pool_enabled(1024)
+        @test !GPB._gram_process_pool_enabled()
     end
     if GPB.ParallelProcess !== nothing
         withenv("SPACEAGORA_GRAM_PROCESS_POOL" => "on", "SPACEAGORA_OUTER_PARALLEL_ACTIVE" => nothing) do
-            @test GPB._gram_process_pool_enabled(1)
+            @test GPB._gram_process_pool_enabled()
         end
-        withenv("SPACEAGORA_GRAM_PROCESS_POOL" => "auto", "SPACEAGORA_OUTER_PARALLEL_ACTIVE" => nothing,
-                "SPACEAGORA_GRAM_PROCESS_POOL_THRESHOLD" => "8") do
-            @test GPB._gram_process_pool_enabled(8)
-            @test !GPB._gram_process_pool_enabled(7)
+        # Under auto the callback's trial decides, not the caller.
+        withenv("SPACEAGORA_GRAM_PROCESS_POOL" => "auto", "SPACEAGORA_OUTER_PARALLEL_ACTIVE" => nothing) do
+            @test !GPB._gram_process_pool_enabled()
+            @test GPB._gram_process_pool_enabled(true)
         end
     end
     # A non-GRAM density model is never a service candidate, whatever the mode.

@@ -388,10 +388,13 @@ formation control).
 
 ## Optional native GRAM density workers
 
-`SPACEAGORA_GRAM_PROCESS_POOL` defaults to `off`. For a large batch of
-satellites using native GRAM, `auto` starts a separate pool of density worker
-processes once a batch reaches `SPACEAGORA_GRAM_PROCESS_POOL_THRESHOLD`
-satellites (default 64); `on` uses it for smaller batches too.
+`SPACEAGORA_GRAM_PROCESS_POOL` defaults to `auto`: a run starts a separate pool
+of density worker processes only when its projected remaining native GRAM time
+is at least three times the pool's startup (about `9 + 1.15 W` seconds for `W`
+workers on the 64-thread workstation where it was measured). The pool starts in
+the background, the run continues meanwhile, and the pool is kept only if it
+times at least 10% faster than the in-process route. Short runs never start it.
+`on` uses it from the first batch; `off` never.
 `SPACEAGORA_GRAM_PROCESS_POOL_WORKERS` defaults to half the logical CPU count,
 with a minimum of one; set it explicitly to control memory use and the number
 of processes. This service does not apply to surrogate models, and it declines

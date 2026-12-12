@@ -14,7 +14,7 @@ const _THIRD_BODY_MU = Dict{String, Float64}(
     "sun" => 1.32712440041279419e20,
     "mercury" => 2.2032e13,
     "venus" => 3.248585926e14,
-    "earth" => 3.986004418e14,
+    "earth" => EARTH_MU_M3S2,
     "moon" => 4.9028005821478e12,
     "mars" => _MARS_MU_M3S2,
     "jupiter" => 1.26686534e17,
@@ -248,22 +248,15 @@ end
     return metadata
 end
 
-@inline function _infer_harmonics_reference_radius_m(coefficients_file::String, planet::AbstractPlanet)::Float64
+# The coefficients are normalized to the model's own GM and reference radius, so
+# a potential computed with any other pair is inconsistent. There is no fallback
+# to the planet's values: a file without them (and no explicit keyword) is an error.
+function _harmonics_file_parameter(coefficients_file::String, key::String)::Float64
     metadata = _read_harmonics_source_metadata(coefficients_file)
-    haskey(metadata, "reference_radius_m") && return metadata["reference_radius_m"]
-    # No sourced metadata available for this file: fall back to the generic
-    # per-planet radius. This is a poor substitute for the file's own
-    # normalization radius (see the metadata header format above) and should
-    # be treated as a last resort, not a validated value.
-    return planet.Rp_e
-end
-
-@inline function _infer_harmonics_gm_m3s2(coefficients_file::String, planet::AbstractPlanet)::Float64
-    metadata = _read_harmonics_source_metadata(coefficients_file)
-    haskey(metadata, "gm_m3s2") && return metadata["gm_m3s2"]
-    # No sourced metadata available for this file: fall back to the generic
-    # per-planet GM. See _infer_harmonics_reference_radius_m.
-    return planet.μ
+    haskey(metadata, key) && return metadata[key]
+    throw(ArgumentError("Gravity coefficient file '$coefficients_file' has no '# $key:' metadata line " *
+        "and no explicit keyword was given; the harmonic potential needs the GM and reference radius the " *
+        "coefficients were solved with (see data/planets/gravity/README.md)."))
 end
 
 @inline function _make_harmonics_scratch_workspace(model::GravitationalHarmonicsModel)::HarmonicsScratchWorkspace

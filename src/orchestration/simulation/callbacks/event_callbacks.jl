@@ -144,7 +144,9 @@ function get_touchdown_callback(specs)
         values = zeros(num_sats)
         condition!(values, u, t, integrator)
         for i in 1:num_sats
-            if specs[i] !== nothing && integrator.p.is_active[i] && values[i] <= 0
+            # A landed craft resumed active sits on the event root (last-digit sign arbitrary): reject only starts below it by more than the position's resolution.
+            if specs[i] !== nothing && integrator.p.is_active[i] &&
+               values[i] < -eps(norm(first(_touchdown_fixed_state(u, t, integrator.p, i))))
                 throw(ArgumentError("spacecraft index $i must start above terrain plus touchdown clearance"))
             end
         end

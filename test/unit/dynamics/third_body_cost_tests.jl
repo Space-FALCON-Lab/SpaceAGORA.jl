@@ -57,6 +57,8 @@ EM.ephemerides_sun_ii(model::CountingEphemeridesModel, planet, et::Float64) =
 # Earth field; nothing here depends on their magnitude.
 function write_degree2_coefficients(path::String)
     open(path, "w") do io
+        println(io, "# gm_m3s2: $(SM.Earth().μ)")
+        println(io, "# reference_radius_m: $(SM.Earth().Rp_e)")
         println(io, "degree,order,C,S")
         println(io, "0,0,1.0,0.0")
         println(io, "1,0,0.0,0.0")

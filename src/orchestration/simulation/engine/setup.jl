@@ -3010,7 +3010,7 @@ function _prepare_run_execution_policy!(p, u_start, args)
 
     # Per-solve refresh of the multibody parallel mode the per-satellite
     # decision reads (see _multibody_parallel_mode).
-    SimulationModel.DynamicEffectors.AerodynamicEffectors.refresh_multibody_parallel_mode!()
+    SimulationModel.ParallelPolicy.refresh_multibody_parallel_mode!()
     # The sweep times whole plans with the barrier off; no probe may switch it.
     _spin_barrier_tuner_reset!(p.shared_buffers.spin_barrier_tuner, false)
     _calibrate_rhs_plan_if_needed!(p, u_start, args)

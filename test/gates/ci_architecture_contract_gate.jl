@@ -214,8 +214,12 @@ occursin("using ...GuidanceModels: AerobrakingCampaignPropulsiveManeuverGuidance
     error("DynamicEffectors split contract violation: child modules still live inline in force_torque_models.jl.")
 occursin("export aerobraking_gravity_force_ii, srp, srp_cannonball_accel", force_torque_src) ||
     error("DynamicEffectors is not re-exporting the flat helper symbols expected by SimulationModel.")
-occursin("using .AerodynamicEffectors: _threadid_capacity, _multibody_use_threads, _multibody_thread_decision", force_torque_src) ||
-    error("DynamicEffectors is not forwarding the multibody parallel helpers needed by package-owned callers.")
+occursin("SimulationModel.ParallelPolicy.refresh_multibody_parallel_mode!()", setup_src) ||
+    error("The engine does not refresh the multibody parallel mode through its canonical ParallelPolicy owner.")
+!occursin(r"ParallelPolicy\._multibody_\w+|ParallelPolicy\._threadid_capacity|ParallelPolicy\._parse_bool_env", _read(joinpath("src", "models", "dynamics", "effectors", "aerodynamic_wrench_models.jl"))) ||
+    error("AerodynamicEffectors re-binds ParallelPolicy helpers; callers must use ParallelPolicy directly.")
+!occursin(r"using \.AerodynamicEffectors:[^\n]*(_multibody_|_threadid_capacity|_parse_bool_env|refresh_multibody)", force_torque_src) ||
+    error("DynamicEffectors forwards multibody parallel helpers that ParallelPolicy owns.")
 occursin("using .PerturbationEffectors: srp, srp_cannonball_accel, _spice_query_name", force_torque_src) ||
     error("DynamicEffectors is not forwarding the perturbation helper symbols needed by package-owned callers.")
 

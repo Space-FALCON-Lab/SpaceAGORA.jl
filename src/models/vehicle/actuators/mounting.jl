@@ -169,18 +169,28 @@ function add_actuator!(model::SpacecraftModel, link::Link, actuator::AbstractAct
     return actuator
 end
 
+# The number of items in the per-link collection `getter` selects, summed over `model`'s links.
+function _mounted_count(getter, model::SpacecraftModel)::Int
+    n = 0
+    for link in model.links
+        n += length(getter(link))
+    end
+    return n
+end
+
+# Throw unless `levels` holds one level per mounted actuator of `model`.
+function _check_level_count(model::SpacecraftModel, levels::AbstractVector)
+    length(levels) == mounted_actuator_count(model) || throw(ArgumentError(
+        "Mounted actuation: $(length(levels)) actuator levels for the $(mounted_actuator_count(model)) actuators mounted on spacecraft $(model.id)."))
+    return nothing
+end
+
 """
     mounted_thruster_count(model::SpacecraftModel) -> Int
 
 The number of thrusters mounted on `model`'s links.
 """
-function mounted_thruster_count(model::SpacecraftModel)::Int
-    n = 0
-    for link in model.links
-        n += length(link.thrusters)
-    end
-    return n
-end
+mounted_thruster_count(model::SpacecraftModel)::Int = _mounted_count(link -> link.thrusters, model)
 
 """
     mounted_wheel_count(model::SpacecraftModel) -> Int
@@ -196,39 +206,21 @@ mounted_wheel_count(model::SpacecraftModel)::Int = length(model.root.rw_assembly
 
 The number of torque rods mounted on `model`'s links.
 """
-function mounted_magnetorquer_count(model::SpacecraftModel)::Int
-    n = 0
-    for link in model.links
-        n += length(link.magnetorquers)
-    end
-    return n
-end
+mounted_magnetorquer_count(model::SpacecraftModel)::Int = _mounted_count(link -> link.magnetorquers, model)
 
 """
     mounted_laser_count(model::SpacecraftModel) -> Int
 
 The number of laser terminals mounted on `model`'s links.
 """
-function mounted_laser_count(model::SpacecraftModel)::Int
-    n = 0
-    for link in model.links
-        n += length(link.laser_terminals)
-    end
-    return n
-end
+mounted_laser_count(model::SpacecraftModel)::Int = _mounted_count(link -> link.laser_terminals, model)
 
 """
     mounted_hinge_count(model::SpacecraftModel) -> Int
 
 The number of hinges mounted on `model`'s links.
 """
-function mounted_hinge_count(model::SpacecraftModel)::Int
-    n = 0
-    for link in model.links
-        n += length(link.hinges)
-    end
-    return n
-end
+mounted_hinge_count(model::SpacecraftModel)::Int = _mounted_count(link -> link.hinges, model)
 
 """
     apply_hinge_levels!(model::SpacecraftModel, levels, t) -> model
@@ -240,8 +232,7 @@ calls this after the control tick of an effector in `:mounted` actuation.
 """
 function apply_hinge_levels!(model::SpacecraftModel, levels::AbstractVector, t::Real)
     mounted_hinge_count(model) == 0 && return model
-    length(levels) == mounted_actuator_count(model) || throw(ArgumentError(
-        "Mounted actuation: $(length(levels)) actuator levels for the $(mounted_actuator_count(model)) actuators mounted on spacecraft $(model.id)."))
+    _check_level_count(model, levels)
     k = mounted_thruster_count(model) + mounted_wheel_count(model) + mounted_magnetorquer_count(model) + mounted_laser_count(model)
     for link in model.links, hinge in link.hinges
         k += 1
@@ -270,13 +261,7 @@ end
 
 The number of thruster gimbal axes mounted on `model`'s links.
 """
-function mounted_gimbal_count(model::SpacecraftModel)::Int
-    n = 0
-    for link in model.links
-        n += length(link.gimbals)
-    end
-    return n
-end
+mounted_gimbal_count(model::SpacecraftModel)::Int = _mounted_count(link -> link.gimbals, model)
 
 """
     apply_gimbal_levels!(model::SpacecraftModel, levels, t) -> model
@@ -289,8 +274,7 @@ reached. The engine calls this after the control tick of an effector in
 """
 function apply_gimbal_levels!(model::SpacecraftModel, levels::AbstractVector, t::Real)
     mounted_gimbal_count(model) == 0 && return model
-    length(levels) == mounted_actuator_count(model) || throw(ArgumentError(
-        "Mounted actuation: $(length(levels)) actuator levels for the $(mounted_actuator_count(model)) actuators mounted on spacecraft $(model.id)."))
+    _check_level_count(model, levels)
     k = mounted_thruster_count(model) + mounted_wheel_count(model) + mounted_magnetorquer_count(model) +
         mounted_laser_count(model) + mounted_hinge_count(model)
     for link in model.links, gimbal in link.gimbals

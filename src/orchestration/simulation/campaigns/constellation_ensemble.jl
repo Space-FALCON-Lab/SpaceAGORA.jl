@@ -236,8 +236,8 @@ The flag chooses the worker count itself, so combining it with an integer `threa
 throws an `ArgumentError`. Without the flag the ensemble is serial unless `threads`
 gives a fixed number of worker tasks, exactly as in [`run_monte_carlo`](@ref); Julia
 must be started with at least that many threads. While more than one worker is active
-the runner sets `SPACEAGORA_OUTER_PARALLEL_ACTIVE=1` so inner thread policies yield to
-the outer split, and an ensemble started inside another campaign's worker yields to
+the runner declares an outer split so inner thread policies yield to
+it, and an ensemble started inside another campaign's worker yields to
 the enclosing split.
 
 Isolation: when more than one worker is active, each member solves a `deepcopy` of its
@@ -399,7 +399,7 @@ function _run_constellation_members(args::SimulationConfiguration, member_config
         run_member = idx -> _constellation_member_run(
             deepcopy(member_configs[idx]), parallel_kwargs, merge_results
         )
-        return withenv("SPACEAGORA_OUTER_PARALLEL_ACTIVE" => "1") do
+        return ParallelProfiles.with_outer_split(nothing) do
             run_monte_carlo(run_member, spec)
         end
     end

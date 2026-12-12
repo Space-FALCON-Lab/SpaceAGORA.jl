@@ -225,13 +225,14 @@ from the configuration. What the dispatcher does depends on the workload
 and the machine; nothing guarantees it picks the fastest route. These
 names are internal: they are not exported and may change without notice.
 
-While the adaptive route runs threaded workers, the runner sets
-`SPACEAGORA_OUTER_PARALLEL_ACTIVE=1` and, unless you exported one yourself, an
-`SPACEAGORA_INNER_THREAD_BUDGET` of `nthreads() ÷ workers`, so per-sample inner
-threading and the outer campaign split the thread pool instead of
-oversubscribing it. A nested adaptive campaign (an `:auto` campaign running
-inside another campaign's worker, where `SPACEAGORA_OUTER_PARALLEL_ACTIVE` is
-already set) yields to the enclosing split: it runs serially.
+While the adaptive route runs threaded workers, the runner declares an outer
+split to its samples with an inner thread budget of `nthreads() ÷ workers`
+(or the budget you exported in `SPACEAGORA_INNER_THREAD_BUDGET`, if narrower), so
+per-sample inner threading and the outer campaign split the thread pool instead of
+oversubscribing it. The split is a scoped value, not an environment variable: only
+the samples of that campaign see it. A nested adaptive campaign (an `:auto` campaign
+running inside another campaign's worker, or under
+`SPACEAGORA_OUTER_PARALLEL_ACTIVE=1`) yields to the enclosing split: it runs serially.
 
 The spherical-harmonics gravity SIMD batch runs on every right-hand-side
 evaluation rather than once per sample, and its own nested worker batch

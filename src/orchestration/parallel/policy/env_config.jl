@@ -70,7 +70,10 @@ end
     return isempty(token) ? "default" : token
 end
 
-@inline outer_parallel_active()::Bool = parse_bool_env("SPACEAGORA_OUTER_PARALLEL_ACTIVE", false)
+# A campaign's split is scoped to its samples; the variable is the harness's and
+# a user's way of saying the same for a run no campaign wraps.
+@inline outer_parallel_active()::Bool =
+    ParallelProfiles.outer_split() !== nothing || parse_bool_env("SPACEAGORA_OUTER_PARALLEL_ACTIVE", false)
 
 @inline function _default_thread_pool_size()::Int
     try
@@ -86,7 +89,14 @@ end
 
 @inline function effective_inner_thread_budget()::Int
     forced = forced_plan().rhs_width
-    raw = forced === nothing ? strip(get(ENV, "SPACEAGORA_INNER_THREAD_BUDGET", "0")) : string(forced)
+    split = ParallelProfiles.outer_split()
+    raw = if forced !== nothing
+        string(forced)
+    elseif split !== nothing && split.inner_thread_budget !== nothing
+        string(split.inner_thread_budget)
+    else
+        strip(get(ENV, "SPACEAGORA_INNER_THREAD_BUDGET", "0"))
+    end
     budget = try
         parse(Int, raw)
     catch

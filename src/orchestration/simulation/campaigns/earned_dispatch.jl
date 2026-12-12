@@ -321,7 +321,7 @@ function _run_campaign_earned(f, seeds::Vector, features::OuterRouteFeatures,
                 local_slots=0, gc_first=true)
         return _run_campaign_with_route_env(f, MonteCarloSpec(seeds=seeds, threads=pool_cap, fail_fast=fail_fast), plan)
     end
-    return withenv(outer_split_env_pairs(locals)...) do
+    return with_outer_split_share(split_share(locals)) do
         _dispatch_earned(f, seeds, locals, pool_cap, features, tuning;
                          fail_fast=fail_fast, first_check=serialized ? 1 : locals)
     end

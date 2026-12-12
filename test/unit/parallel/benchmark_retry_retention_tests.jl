@@ -70,8 +70,7 @@ const MC_ENABLED = Ref(false)
 const SCENARIOS = Ref([(name="mc_retry", variant=:retry)])
 perf_parallel_backend() = BACKEND[]
 parallel_priority_plan(case, route) = ParallelPriorityPlan(outer_route=route)
-parallel_priority_env_pairs(plan) = Pair{String,String}[]
-case_env_pairs(case, plan) = Pair{String,String}[]
+with_priority_plan(f, plan, env_overrides=Pair{String,String}[]) = f()
 _case_outer_threads_safe(case) = !startswith(case.name, "unsafe")
 auto_backend_for_case(case; kwargs...) = startswith(case.name, "process") ? :process :
     startswith(case.name, "thread") ? :threads : :none
@@ -145,7 +144,7 @@ function measure_case(case, profile, rep; seed=missing, attempt=1, plan=nothing,
 end
 
 const ROUTES = joinpath(RUNTIME, "case_catalog", "env_workers_and_routes.jl")
-for name in (:_env_pairs_key, :_thread_plan_groups, :_split_threadsafe_indices)
+for name in (:_thread_plan_groups, :_split_threadsafe_indices)
     load_definition(ROUTES, name)
 end
 const BATCH = joinpath(RUNTIME, "measurement", "warmup_and_batch.jl")

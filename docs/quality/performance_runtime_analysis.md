@@ -34,13 +34,13 @@ state-changing runs.
 
 ## Parallel backend
 
-`SPACEAGORA_PERF_PARALLEL_BACKEND` selects `threads`, `process`, `none` or `auto`
+`SPACEAGORA_PERF_BACKEND` selects `threads`, `process`, `none` or `auto`
 (the default), and `SPACEAGORA_PERF_PROCS` the number of process workers:
 
 ```bash
-SPACEAGORA_PERF_PARALLEL_BACKEND=threads julia --startup-file=no --project=examples benchmarks/studies/performance_runtime_analysis.jl quick
-SPACEAGORA_PERF_PARALLEL_BACKEND=process SPACEAGORA_PERF_PROCS=2 julia --startup-file=no --project=examples benchmarks/studies/performance_runtime_analysis.jl quick
-JULIA_NUM_THREADS=4 SPACEAGORA_PERF_PARALLEL_BACKEND=auto SPACEAGORA_PERF_PROCS=2 julia --startup-file=no --project=examples benchmarks/studies/performance_runtime_analysis.jl quick
+SPACEAGORA_PERF_BACKEND=threads julia --startup-file=no --project=examples benchmarks/studies/performance_runtime_analysis.jl quick
+SPACEAGORA_PERF_BACKEND=process SPACEAGORA_PERF_PROCS=2 julia --startup-file=no --project=examples benchmarks/studies/performance_runtime_analysis.jl quick
+JULIA_NUM_THREADS=4 SPACEAGORA_PERF_BACKEND=auto SPACEAGORA_PERF_PROCS=2 julia --startup-file=no --project=examples benchmarks/studies/performance_runtime_analysis.jl quick
 ```
 
 With `threads` and a single Julia thread, the study warns and runs serially.

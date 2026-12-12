@@ -67,8 +67,7 @@ function measure_entry_duration_scenario(
         end
 
         if apply_env
-            env_pairs = parallel_priority_env_pairs(plan)
-            withenv(env_pairs...) do
+            with_priority_plan(plan) do
                 run_case()
             end
         else
@@ -157,8 +156,7 @@ function measure_per_orbit_scenario(
             end
         end
         if apply_env
-            env_pairs = parallel_priority_env_pairs(plan)
-            withenv(env_pairs...) do
+            with_priority_plan(plan) do
                 run_case()
             end
         else
@@ -220,8 +218,7 @@ function run_montecarlo_per_orbit!(
                 end
             elseif mc_backend == :threads
                 threaded_plan = parallel_priority_plan(orbit_case, :threads)
-                threaded_env = parallel_priority_env_pairs(threaded_plan)
-                withenv(threaded_env...) do
+                with_priority_plan(threaded_plan) do
                     Threads.@threads for i in eachindex(seeds)
                         seed = seeds[i]
                         attempt_rows, err = _measure_montecarlo_attempts(
@@ -320,8 +317,8 @@ function run_per_orbit_for_scenarios(spec::ProfileSpec, cases::Vector{BenchmarkC
         end
 
         if !isempty(thread_indices)
-            for (env_pairs, payload) in _thread_plan_groups(selected, thread_indices, :threads)
-                withenv(env_pairs...) do
+            for (in_plan, payload) in _thread_plan_groups(selected, thread_indices, :threads)
+                in_plan() do
                     Threads.@threads for j in eachindex(payload)
                         idx, _ = payload[j]
                         local_rows, local_logs = measure_per_orbit_scenario(
@@ -371,8 +368,8 @@ function run_per_orbit_for_scenarios(spec::ProfileSpec, cases::Vector{BenchmarkC
         scenario_rows = Vector{Vector{NamedTuple}}(undef, length(selected))
         scenario_logs = Vector{Vector{String}}(undef, length(selected))
         thread_indices, serial_indices = _split_threadsafe_indices(selected, collect(eachindex(selected)))
-        for (env_pairs, payload) in _thread_plan_groups(selected, thread_indices, :threads)
-            withenv(env_pairs...) do
+        for (in_plan, payload) in _thread_plan_groups(selected, thread_indices, :threads)
+            in_plan() do
                 Threads.@threads for j in eachindex(payload)
                     idx, _ = payload[j]
                     local_rows, local_logs = measure_per_orbit_scenario(

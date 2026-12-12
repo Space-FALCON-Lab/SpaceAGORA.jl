@@ -134,7 +134,7 @@ function run_mode(
     split_gate_report_path = nothing
     orbit_elapsed_s = 0.0
     entry_duration_elapsed_s = 0.0
-    withenv("SPACEAGORA_PERF_PARALLEL_BACKEND" => backend) do
+    withenv("SPACEAGORA_PERF_BACKEND" => backend) do
         bench_started_ns = time_ns()
         raw_df = run_benchmarks(config.profile, cases, planet)
         summary_df = summarize_results(raw_df)

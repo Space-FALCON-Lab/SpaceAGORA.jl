@@ -266,7 +266,7 @@ end
 
 
 @inline function perf_parallel_backend()::Symbol
-    mode = lowercase(strip(get(ENV, "SPACEAGORA_PERF_PARALLEL_BACKEND", "auto")))
+    mode = lowercase(strip(get(ENV, "SPACEAGORA_PERF_BACKEND", "auto")))
     if mode == "auto" && !isempty(_perf_case_name_filter())
         return :none
     end
@@ -280,7 +280,7 @@ end
             return :threads
         end
         if !_PERF_THREADS_BACKEND_WARNING_EMITTED[]
-            @warn "[perf] SPACEAGORA_PERF_PARALLEL_BACKEND=threads requested but JULIA_NUM_THREADS=$(Threads.nthreads()). Falling back to serial backend (:none). Set JULIA_NUM_THREADS>1 or use SPACEAGORA_PERF_PARALLEL_BACKEND=auto/process."
+            @warn "[perf] SPACEAGORA_PERF_BACKEND=threads requested but JULIA_NUM_THREADS=$(Threads.nthreads()). Falling back to serial backend (:none). Set JULIA_NUM_THREADS>1 or use SPACEAGORA_PERF_BACKEND=auto/process."
             _PERF_THREADS_BACKEND_WARNING_EMITTED[] = true
         end
         return :none
@@ -289,7 +289,7 @@ end
     elseif mode == "auto"
         return :auto
     else
-        throw(ArgumentError("Unsupported SPACEAGORA_PERF_PARALLEL_BACKEND='$mode'. Use one of: threads, process, none, auto."))
+        throw(ArgumentError("Unsupported SPACEAGORA_PERF_BACKEND='$mode'. Use one of: threads, process, none, auto."))
     end
 end
 

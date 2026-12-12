@@ -16,26 +16,16 @@ function _v2_feat(; samples = 64)
     )
 end
 
-@testset "R7 is the only adaptive profile and carries the V2 switch" begin
-    @test PPr.parse_parallel_profile("R7") === PPr.R7
-    @test PPr.parse_parallel_profile("r7_predictive") === PPr.R7
-    @test PPr.parse_parallel_profile("predictive") === PPr.R7
-    @test PPr.parallel_profile_name(PPr.R7) == "R7"
-    # The removed adaptive generations are rejected rather than aliased.
-    for removed in ("R4", "R5", "R6", "full_smart", "policy_v2")
-        @test_throws ArgumentError PPr.parse_parallel_profile(removed)
+@testset "The flag's policy carries the V2 switch and the adaptive policy" begin
+    withenv("SPACEAGORA_PARALLEL_POLICY_V2" => nothing, "SPACEAGORA_PARALLEL_POLICY_ADAPTIVE" => nothing) do
+        @test !PP.policy_v2_enabled() && !PP.adaptive_policy_enabled()
+        PPr.with_flag_policy() do
+            @test PP.policy_v2_enabled() && PP.adaptive_policy_enabled()
+            @test PP.snapshot_policy_decision_env().policy_v2
+            @test PPr.OuterRouteTuning().mc_route_by_core_budget
+        end
+        @test !PP.policy_v2_enabled() && !PP.adaptive_policy_enabled()
     end
-    r7 = PPr.profile_config(PPr.R7)
-    @test r7.label == "r7_predictive"
-    @test r7.policy_v2
-    @test r7.inner_adaptive
-    @test r7.inner_scheduler == "static"
-    pairs7 = Dict(PPr.profile_env_pairs(PPr.R7; preserve_existing = false))
-    @test pairs7["SPACEAGORA_PARALLEL_POLICY_V2"] == "1"
-    @test pairs7["SPACEAGORA_PARALLEL_PROFILE"] == "R7"
-    # The static profiles leave the switch off.
-    pairs3 = Dict(PPr.profile_env_pairs(PPr.R3; preserve_existing = false))
-    @test pairs3["SPACEAGORA_PARALLEL_POLICY_V2"] == "0"
 end
 
 @testset "The switch is snapshotted, default off" begin

@@ -116,11 +116,13 @@ end
 
 function engine_config()
     SE.SimulationEngineConfig(
-        parallel=SE.ParallelConfig(effector_parallel_mode="serial", rhs_batch_parallel_mode="serial",
-            density_callback_parallel_mode="serial", thermal_callback_parallel_mode="serial", control_callback_parallel_mode="serial"),
         runtime_policy=SE.RuntimePolicyConfig(srp_ephemeris_cache=false, nbody_ephemeris_cache=false,
             planet_frame_cache=false, spice_rhs_memo=true),
-        env_overrides=Dict("SPACEAGORA_DENSITY_FREEZE_PER_STEP"=>"0", "SPACEAGORA_VACUUM_GRAM_CACHE"=>"0",
+        env_overrides=Dict(
+            "SPACEAGORA_EFFECTOR_PARALLEL"=>"off", "SPACEAGORA_RHS_BATCH_PARALLEL"=>"off",
+            "SPACEAGORA_DENSITY_CALLBACK_PARALLEL"=>"off", "SPACEAGORA_THERMAL_CALLBACK_PARALLEL"=>"off",
+            "SPACEAGORA_CONTROL_CALLBACK_PARALLEL"=>"off",
+            "SPACEAGORA_DENSITY_FREEZE_PER_STEP"=>"0", "SPACEAGORA_VACUUM_GRAM_CACHE"=>"0",
             "SPACEAGORA_ENTRY_TARGET_COUNT"=>"0", "SPACEAGORA_RHS_CALIBRATE"=>"off",
             "SPACEAGORA_GRAM_TRACK_CACHE"=>"off", "SPACEAGORA_VISUALIZATION"=>"0",
             "SPACEAGORA_SOLVER_SAVE_EVERYSTEP"=>"1", "SPACEAGORA_SOLVER_SAVE_ON"=>"1",

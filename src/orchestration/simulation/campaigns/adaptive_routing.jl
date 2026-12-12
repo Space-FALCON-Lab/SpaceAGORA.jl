@@ -304,7 +304,7 @@ function _run_campaign_with_route_env(f, spec::MonteCarloSpec, plan;
         trace && println("[dispatch-trace] ensure_process_workers=$(round((start_ns - t_ensure) / 1e9; digits=3))s " *
             "workers=$(length(active_workers)) local_slots=$(local_slots) pool_size=$(length(worker_ids))")
         samples = if local_slots > 0
-            withenv(outer_split_env_pairs(local_slots)...) do
+            with_outer_split_share(split_share(local_slots)) do
                 _run_monte_carlo_mixed(f, spec.seeds, spec, active_workers, local_slots;
                                        class_sink=classes, take_sink=takes,
                                        ordinal_sink=ordinals,

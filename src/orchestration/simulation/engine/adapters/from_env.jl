@@ -189,26 +189,14 @@ environment itself.
 # Examples
 ```jldoctest
 julia> config = simulation_engine_config_from_env(Dict(
-           "SPACEAGORA_PARALLEL_PROFILE" => "R2",
            "SPACEAGORA_SAVE_BUNDLE" => "0",
        ));
 
-julia> (config.parallel.profile, config.artifacts.save_bundle)
-("R2", false)
+julia> config.artifacts.save_bundle
+false
 ```
 """
 function simulation_engine_config_from_env(env::AbstractDict{<:Any, <:Any}=ENV; solver_strict::Bool=false)::SimulationEngineConfig
-    parallel = ParallelConfig(
-        profile=String(get(env, "SPACEAGORA_PARALLEL_PROFILE", "")),
-        outer_parallel_active=_parse_bool(get(env, "SPACEAGORA_OUTER_PARALLEL_ACTIVE", nothing), false),
-        parallel_policy_adaptive=_parse_bool(get(env, "SPACEAGORA_PARALLEL_POLICY_ADAPTIVE", nothing), false),
-        effector_parallel_mode=String(get(env, "SPACEAGORA_EFFECTOR_PARALLEL", "auto")),
-        rhs_batch_parallel_mode=String(get(env, "SPACEAGORA_RHS_BATCH_PARALLEL", "auto")),
-        density_callback_parallel_mode=String(get(env, "SPACEAGORA_DENSITY_CALLBACK_PARALLEL", "auto")),
-        control_callback_parallel_mode=String(get(env, "SPACEAGORA_CONTROL_CALLBACK_PARALLEL", "auto")),
-        thermal_callback_parallel_mode=String(get(env, "SPACEAGORA_THERMAL_CALLBACK_PARALLEL", "auto"))
-    )
-
     env_get = (name, default) -> String(get(env, name, default))
     solver = _solver_config_from_env(env_get; strict=solver_strict)
 
@@ -228,7 +216,6 @@ function simulation_engine_config_from_env(env::AbstractDict{<:Any, <:Any}=ENV; 
     )
 
     return SimulationEngineConfig(
-        parallel=parallel,
         solver=solver,
         runtime_policy=runtime_policy,
         artifacts=artifacts
@@ -272,49 +259,7 @@ end
     return haskey(ENV, name)
 end
 
-const _PARALLEL_CONFIG_DEFAULTS = ParallelConfig()
-
-# The SPACEAGORA_* pairs a ParallelConfig contributes.
-#
-# Without a profile this is exactly the fixed set it always wrote. With one,
-# the profile is expanded the way `with_parallel_profile` would with
-# `preserve_existing=false` -- the whole bundle, not just
-# SPACEAGORA_PARALLEL_PROFILE, which nothing downstream expands on its own --
-# and a field then overrides the profile only where it was set to something
-# other than its default, so the defaults no longer clobber the profile's
-# adaptive policy and callback modes.
-function _parallel_config_env_pairs(parallel::ParallelConfig)::Vector{Pair{String, String}}
-    fixed = Pair{String, String}[
-        "SPACEAGORA_OUTER_PARALLEL_ACTIVE" => _env_bool(parallel.outer_parallel_active),
-        "SPACEAGORA_PARALLEL_POLICY_ADAPTIVE" => _env_bool(parallel.parallel_policy_adaptive),
-        "SPACEAGORA_EFFECTOR_PARALLEL" => parallel.effector_parallel_mode,
-        "SPACEAGORA_RHS_BATCH_PARALLEL" => parallel.rhs_batch_parallel_mode,
-        "SPACEAGORA_DENSITY_CALLBACK_PARALLEL" => parallel.density_callback_parallel_mode,
-        "SPACEAGORA_CONTROL_CALLBACK_PARALLEL" => parallel.control_callback_parallel_mode,
-        "SPACEAGORA_THERMAL_CALLBACK_PARALLEL" => parallel.thermal_callback_parallel_mode,
-    ]
-    isempty(strip(parallel.profile)) && return fixed
-    pairs = _parallel_profiles_module().profile_env_pairs(
-        parallel.profile;
-        preserve_existing=false,
-        outer_parallel_active=parallel.outer_parallel_active
-    )
-    defaults = _PARALLEL_CONFIG_DEFAULTS
-    explicit = Pair{String, String}[]
-    parallel.parallel_policy_adaptive != defaults.parallel_policy_adaptive &&
-        push!(explicit, fixed[2])
-    for (i, field) in enumerate((:effector_parallel_mode, :rhs_batch_parallel_mode,
-                                 :density_callback_parallel_mode, :control_callback_parallel_mode,
-                                 :thermal_callback_parallel_mode))
-        getfield(parallel, field) != getfield(defaults, field) && push!(explicit, fixed[2 + i])
-    end
-    return vcat(pairs, explicit)
-end
-
-function _engine_env_overrides(
-    config::SimulationEngineConfig;
-    parallel_flag::Bool=config.solver.parallel
-)::Dict{String, String}
+function _engine_env_overrides(config::SimulationEngineConfig)::Dict{String, String}
     overrides = Dict{String, String}(
         "SPACEAGORA_WARN_NORMALIZE" => _env_bool(config.runtime_policy.warn_normalize),
         "SPACEAGORA_ALLOW_TYPED_NORMALIZE" => _env_bool(config.runtime_policy.allow_typed_normalize),
@@ -334,25 +279,6 @@ function _engine_env_overrides(
         "SPACEAGORA_AUTO_STIFF_SWITCH_MAX" => string(config.solver.auto_stiff_switch_max),
     )
 
-    for (k, v) in _parallel_config_env_pairs(config.parallel)
-        overrides[k] = v
-    end
-    # SolverConfig(parallel=true) on the engine config: the flag's policy
-    # (see `_with_parallel_flag`) replaces whatever routing the ParallelConfig
-    # described. A nested call
-    # (inside an enclosing outer split or an already-resolved parallel run)
-    # contributes nothing; see `_parallel_flag_applies`.
-    if _parallel_flag_applies(parallel_flag)
-        prof = strip(config.parallel.profile)
-        if !isempty(prof) &&
-           _parallel_profiles_module().parse_parallel_profile(prof) != _parallel_profiles_module().PARALLEL_FLAG_PROFILE
-            throw(ArgumentError(
-                "SolverConfig(parallel=true) selects the parallel settings itself; " *
-                "it cannot be combined with ParallelConfig(profile=\"$(prof)\"). " *
-                "Set one or the other."
-            ))
-        end
-    end
     !(config.solver.maxiters === nothing) && (overrides["SPACEAGORA_SOLVER_MAXITERS"] = string(config.solver.maxiters))
     !(config.solver.symplectic_dt_s === nothing) && (overrides["SPACEAGORA_SYMPLECTIC_DT_S"] = string(config.solver.symplectic_dt_s))
     !(config.solver.gravity_backbone_dt_s === nothing) && (overrides["SPACEAGORA_GRAVITY_BACKBONE_DT_S"] = string(config.solver.gravity_backbone_dt_s))
@@ -362,12 +288,8 @@ function _engine_env_overrides(
     return overrides
 end
 
-function _with_engine_env_overrides(
-    config::SimulationEngineConfig,
-    f::Function;
-    parallel_flag::Bool=config.solver.parallel
-)
-    overrides = _engine_env_overrides(config; parallel_flag=_parallel_flag_applies(parallel_flag))
+function _with_engine_env_overrides(config::SimulationEngineConfig, f::Function)
+    overrides = _engine_env_overrides(config)
     previous_config = _engine_active_config_ref[]
     previous_overrides = _engine_active_overrides_ref[]
     _engine_active_config_ref[] = config
@@ -392,8 +314,8 @@ function _with_engine_env_overrides(
     end
 end
 
-@inline _with_engine_env_overrides(f::Function, config::SimulationEngineConfig; kwargs...) =
-    _with_engine_env_overrides(config, f; kwargs...)
+@inline _with_engine_env_overrides(f::Function, config::SimulationEngineConfig) =
+    _with_engine_env_overrides(config, f)
 
 # ── SolverConfig(parallel=true) ──────────────────────────────────────────────
 #

@@ -612,7 +612,6 @@ end
     @test occursin("include(joinpath(@__DIR__, \"precompile_workload.jl\"))", spaceagora_src)
 
     @test occursin("@compile_workload", precompile_src)
-    @test occursin("parse_parallel_profile(\"R2\")", precompile_src)
     @test occursin("simulation_engine_config_from_env", precompile_src)
     @test occursin("run_simulation(engine_config, args; return_solution=true)", precompile_src)
     @test occursin("SimpleEphemeridesModel()", precompile_src)
@@ -626,7 +625,7 @@ end
     @test nameof(typeof(precompile_args.environment_model.density_model)) == :ExponentialAtmosphereModel
     @test nameof(typeof(precompile_args.environment_model.ephemerides_model)) == :SimpleEphemeridesModel
     @test precompile_args.simulation_settings.results === false
-    @test SpaceAGORA._SPACEAGORA_PRECOMPILE_ENV["SPACEAGORA_PARALLEL_PROFILE"] == "R2"
+    @test !haskey(SpaceAGORA._SPACEAGORA_PRECOMPILE_ENV, "SPACEAGORA_PARALLEL_PROFILE")
 
     precompile_solution = SpaceAGORA._run_spaceagora_precompile_workload(workspace=tempdir())
     @test precompile_solution !== nothing

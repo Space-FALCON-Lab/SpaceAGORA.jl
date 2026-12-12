@@ -657,3 +657,22 @@ within a process (a deliberate re-pin), and tests need to observe env overrides
 taking effect.
 """
 refresh_machine_topology!()::NamedTuple = machine_topology(refresh = true)
+
+@inline function _machine_parallel_class()::Symbol
+    override_raw = lowercase(strip(get(ENV, "SPACEAGORA_PERF_HARDWARE_CLASS", "auto")))
+    if override_raw in ("small", "medium", "large")
+        return Symbol(override_raw)
+    end
+    # Cores this process may actually use, not logical CPUs the host advertises.
+    # The thresholds are unchanged, so what moves is only which machines meet
+    # them: the 12-physical/24-logical reference box classified :large on a
+    # count that included SMT siblings it measurably could not use, and a
+    # 4-core cgroup on a 64-core host classified :large outright.
+    cores = usable_core_budget()
+    if cores >= 24
+        return :large
+    elseif cores >= 12
+        return :medium
+    end
+    return :small
+end

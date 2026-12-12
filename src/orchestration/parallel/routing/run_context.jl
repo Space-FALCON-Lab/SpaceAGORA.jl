@@ -50,3 +50,20 @@ function with_outer_split(f, inner_thread_budget::Union{Nothing, Int})
     end
     return with(f, _OUTER_SPLIT => OuterSplit(inner_thread_budget))
 end
+
+"""
+    parallel_flag_nested() -> Bool
+
+Whether the current process is already inside an enclosing outer split: a
+campaign's threaded split, `SPACEAGORA_OUTER_PARALLEL_ACTIVE` set true, or a
+`Distributed` worker process (a process split; pool workers run one sample at
+a time on `--threads=1`). A nested run or campaign keeps the enclosing split's
+settings instead of applying the flag's, so the thread budget the split
+declared is not allocated a second time.
+"""
+function parallel_flag_nested()::Bool
+    Distributed.myid() == 1 || return true
+    _OUTER_SPLIT[] === nothing || return true
+    raw = lowercase(strip(get(ENV, "SPACEAGORA_OUTER_PARALLEL_ACTIVE", "")))
+    return raw in ("1", "true", "yes", "on")
+end

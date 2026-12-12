@@ -41,7 +41,7 @@ end
 
 cf_flag_entry(f) = CF_SE._with_parallel_flag(f, true)
 cf_engine_entry(f) = CF_SE._with_engine_env_overrides(
-    CF_SE.SimulationEngineConfig(), () -> CF_SE._with_parallel_flag(f, true); parallel_flag = true)
+    CF_SE.SimulationEngineConfig(), () -> CF_SE._with_parallel_flag(f, true))
 cf_plain_entry(f) = f()
 
 cf_finish(r) = (put!(r.release, nothing); fetch(r.task))
@@ -130,10 +130,9 @@ withenv((k => nothing for k in CF_KEYS)...) do
 
     @testset "the flag's policy wins over an env_overrides entry for a variable it pins" begin
         cfg = CF_SE.SimulationEngineConfig(env_overrides = Dict("SPACEAGORA_PARALLEL_POLICY_V2" => "0"))
-        seen = CF_SE._with_engine_env_overrides(cfg, cf_view; parallel_flag = true)
+        seen = CF_SE._with_engine_env_overrides(cfg, cf_view)
         @test !seen.flag   # the engine-config scope alone does not apply the flag
-        seen = CF_SE._with_engine_env_overrides(cfg, () -> CF_SE._with_parallel_flag(cf_view, true);
-                                                parallel_flag = true)
+        seen = CF_SE._with_engine_env_overrides(cfg, () -> CF_SE._with_parallel_flag(cf_view, true))
         @test seen.flag && seen.v2
         @test cf_env() == before
     end

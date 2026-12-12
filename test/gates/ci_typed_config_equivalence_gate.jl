@@ -8,7 +8,6 @@ const SE = SpaceAGORA.SimulationEngine
 
 @testset "typed_config_equivalence" begin
     cfg = SE.SimulationEngineConfig(
-        parallel=SE.ParallelConfig(profile="r7", effector_parallel_mode="on", rhs_batch_parallel_mode="off"),
         solver=SE.SolverConfig(solver_mode=:rodas5p, maxiters=12345, gravity_backbone_dt_s=4.0),
         runtime_policy=SE.RuntimePolicyConfig(
             warn_normalize=false,
@@ -22,13 +21,9 @@ const SE = SpaceAGORA.SimulationEngine
         artifacts=SE.ArtifactConfig(save_bundle=false, warn_deprecated_config=false)
     )
 
-    # The profile is expanded (the whole R7 bundle, not just its name), and the
-    # explicitly set fields still win over it.
+    # The engine config no longer carries parallelism: no parallel variable is written.
     overrides = SE._engine_env_overrides(cfg)
-    @test overrides["SPACEAGORA_PARALLEL_PROFILE"] == "R7"
-    @test overrides["SPACEAGORA_PARALLEL_POLICY_ADAPTIVE"] == "1"
-    @test overrides["SPACEAGORA_EFFECTOR_PARALLEL"] == "on"
-    @test overrides["SPACEAGORA_RHS_BATCH_PARALLEL"] == "off"
+    @test !any(k -> occursin("PARALLEL", k), keys(overrides))
 
     SE._with_engine_env_overrides(cfg, () -> begin
         @test SE._solver_policy_mode() == :rodas5p

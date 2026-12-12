@@ -185,6 +185,9 @@ end
             @test started[1] == (full_recipe(), width)
 
             empty!(started)
+            # Early steps are short: 5 batches by t = 0.5 project 1.2e4 more.
+            consider(decided_trial(1.0), 5, 0.5, 1200.0)
+            @test isempty(started)                                    # before 5% of the span
             consider(PPol.TimedChoice([:serial, :pool]), 100, 100.0, 1.0e6)
             @test isempty(started)                                    # trial undecided
             withenv("SPACEAGORA_GRAM_PROCESS_POOL" => "off") do

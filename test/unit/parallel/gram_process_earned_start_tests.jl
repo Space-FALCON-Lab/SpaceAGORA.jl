@@ -247,10 +247,15 @@ stub_pending_p(batches; build=NaN, serial_batch=Inf) = (shared_buffers=(gram_bat
     @test tc.samples[2] == [0.25]
 end
 
-@testset "an unprojectable run declines the pool trial" begin
+@testset "a stand-in integrator runs serial and leaves the run's trial alone" begin
     tc = PPol.TimedChoice([:serial, :pool]; samples=5, warmup=2)
-    CB._gram_trial_prepare!(stub_pending_p(0), tc, 8, 10.0, nothing)
-    @test PPol.next_option(tc) === :serial
+    p = stub_pending_p(0)
+    @test CB._gram_batch_route(p, tc, 8, 0.0, nothing) === :serial
+    @test tc.decision === nothing
+    @test p.shared_buffers.gram_batches_seen[] == 0
+    @test CB._gram_batch_route(p, nothing, 8, 0.0, nothing) === :pool   # explicit on
+    @test CB._gram_batch_route(p, tc, 8, 10.0, (0.0, 1000.0)) === :serial
+    @test p.shared_buffers.gram_batches_seen[] == 1
 end
 
 @testset "a short run declines the pool before it is built" begin

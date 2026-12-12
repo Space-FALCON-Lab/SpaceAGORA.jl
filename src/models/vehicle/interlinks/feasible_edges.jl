@@ -103,7 +103,7 @@ _check_range_rule(limit) = applicable(limit, 1.0) || throw(ArgumentError(
 function power_limited_range_m(limit::MinimumForceRange, link::LaserBeamLink, power_w::Real)
     power = Float64(power_w)
     isfinite(power) && power >= 0 || throw(ArgumentError("power_w must be finite and nonnegative; got $(power_w)."))
-    scale = link.magnification * power / SPEED_OF_LIGHT_MPS
+    scale = link.magnification * power / _SPEED_OF_LIGHT_MPS
     link.beam === nothing && return scale >= limit.min_force_n ? Inf : 0.0
     beam = link.beam
     beam isa GaussianBeam || throw(ArgumentError(

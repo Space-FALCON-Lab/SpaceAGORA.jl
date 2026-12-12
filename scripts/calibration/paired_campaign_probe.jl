@@ -178,7 +178,11 @@ function run_campaign_src(case_name::String, mode_name::String,
             SC.run_monte_carlo(sample, seeds; route_features=features,
                                route_tuning=tuning)
         elseif mode.backend == "threads"
-            SC.run_monte_carlo(sample, seeds; threads=Threads.nthreads())
+            # run_monte_carlo(threads=) is ignored now; force the route instead.
+            plan = (route=:threads, threads=Threads.nthreads(), inner_thread_budget=1, record=false,
+                    split_race=false, split_candidates=Int[])
+            SC._run_campaign_with_route_env(
+                sample, SC.MonteCarloSpec(seeds=seeds, threads=Threads.nthreads(), fail_fast=false), plan)
         else
             # Pinned process route through the SHIPPED pool, at the probe's
             # worker count: the reference the adaptive arm's process choice is

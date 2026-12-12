@@ -59,7 +59,7 @@ configuration:
 ```julia
 using SpaceAGORA
 
-result = run_monte_carlo(1:100; threads=8) do seed
+result = run_monte_carlo(1:100) do seed
     args = make_config_for_seed(seed)
     run_simulation(args)
 end

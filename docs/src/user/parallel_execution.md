@@ -202,11 +202,11 @@ always safe. Process-based campaigns (separate workers started with
 ### Automatic native GRAM pooling and wind histories
 
 The density callback's isolated pool, which spreads native GRAM queries across
-separate model instances, is selected automatically only when Julia has more
-than one thread and one callback batch holds at least
-`SPACEAGORA_GRAM_ISOLATED_POOL_THRESHOLD` native-GRAM queries (1024 by
-default); it uses up to `SPACEAGORA_GRAM_ISOLATED_POOL_MAX_WORKERS` instances
-(by default 4, or fewer with fewer threads). When a batch requests winds,
+separate model instances, is a candidate under `auto` only when Julia has more
+than one thread and one callback batch holds at least two native-GRAM queries.
+The run then times the locked route and the pool on real batches (three each,
+per power-of-two batch size) and keeps the pool only if its median is at least
+10% faster; its width is the callback's thread allotment. When a batch requests winds,
 automatic selection also requires nominal winds. The pinned GRAM wrapper's
 default wind mode (`auto`) selects perturbed winds, whose values depend on
 each model instance's query history, so such batches keep the locked route,

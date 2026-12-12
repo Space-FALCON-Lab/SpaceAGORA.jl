@@ -707,8 +707,6 @@ export RhsEffectorDecision, RhsExecutionPlan
         density_batch_mode::Symbol
         density_batch_threshold::Int
         gram_isolated_pool_mode::Symbol
-        gram_isolated_pool_threshold::Int
-        gram_isolated_pool_max_workers::Int
         control_parallel_mode::Symbol
         control_thread_threshold::Int
         control_allow_with_outer::Bool
@@ -894,6 +892,10 @@ export RhsEffectorDecision, RhsExecutionPlan
         gram_density_perturbation::Base.RefValue{Union{Nothing, GramDensityPerturbationState}} = Ref{Union{Nothing, GramDensityPerturbationState}}(nothing)
         gram_isolated_pool_models::Vector{GRAMAtmosphereModel} = GRAMAtmosphereModel[]
         gram_isolated_pool_locks::Vector{ReentrantLock} = ReentrantLock[]
+        # One `ParallelPolicy.TimedChoice{Symbol}` per power-of-two bucket of native
+        # items (see `_gram_auto_route_trial`). Typed `Any` because ParallelPolicy
+        # is defined after this file.
+        gram_route_trials::Dict{Int, Any} = Dict{Int, Any}()
         harmonics_workspaces::Vector{Union{Nothing, _HarmonicsWorkspaceMap}} = _typed_nothing_vector(_HarmonicsWorkspaceMap, n_sats)
         nbody_workspaces::Vector{Union{Nothing, NBodyScratchWorkspace}} = _typed_nothing_vector(NBodyScratchWorkspace, n_sats)
         aero_workspaces::Vector{Union{Nothing, AeroScratchWorkspace}} = _typed_nothing_vector(AeroScratchWorkspace, n_sats)

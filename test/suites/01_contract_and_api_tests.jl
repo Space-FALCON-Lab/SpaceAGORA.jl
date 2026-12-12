@@ -328,6 +328,7 @@ end
         Vector{Union{Nothing, SimulationModel.GramTrackCache}}
     @test fieldtype(shared_buffers_type, :gram_isolated_pool_models) ==
         Vector{SimulationModel.GRAMAtmosphereModel}
+    @test fieldtype(shared_buffers_type, :gram_route_trials) == Dict{Int, Any}
     @test fieldtype(shared_buffers_type, :harmonics_workspaces) ==
         Vector{Union{Nothing, Dict{UInt, SimulationModel.HarmonicsScratchWorkspace}}}
     @test fieldtype(shared_buffers_type, :nbody_workspaces) ==

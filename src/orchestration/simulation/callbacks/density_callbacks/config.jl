@@ -140,9 +140,10 @@ end
 Whether the density callback's batch route spreads native GRAM across per-worker
 instances instead of evaluating it serially behind the process-wide lock.
 
-Default `auto`, which means on above [`_gram_isolated_pool_threshold`](@ref)
-native-GRAM items, except when requested winds depend on instance query history.
-The batch evaluator then retains the locked route. The pinned wrapper's default
+Default `auto`, which times the pool against the locked route in the run and
+keeps the faster (`ParallelPolicy.TimedChoice`), except when requested winds
+depend on instance query history. The batch evaluator then retains the locked
+route. The pinned wrapper's default
 wind mode is perturbed; nominal winds must be selected explicitly for wind
 queries to use the automatic pool. Calls with `wind=false` remain eligible.
 
@@ -158,37 +159,8 @@ the private archive reference for the historical measurements.
     return ParallelPolicy.parse_parallel_mode_env("SPACEAGORA_GRAM_ISOLATED_POOL"; default="auto")
 end
 
-"""
-    _gram_isolated_pool_threshold() -> Int
-
-Minimum native-GRAM items in one callback batch for automatic pooling.
-
-Defaults to 1024; override with `SPACEAGORA_GRAM_ISOLATED_POOL_THRESHOLD`.
-The count applies to items that reach native GRAM in that invocation, not the
-mission length or total number of spacecraft. It is an automatic-routing
-threshold, not a performance guarantee. The original measurements are linked
-from `docs/architecture/gram_thread_scaling.md` in the private archive.
-"""
-@inline function _gram_isolated_pool_threshold()::Int
-    return ParallelPolicy.parse_thread_threshold_env("SPACEAGORA_GRAM_ISOLATED_POOL_THRESHOLD", 1024)
-end
-
-"""
-    _gram_isolated_pool_max_workers() -> Int
-
-Maximum native GRAM instances requested for the pool.
-
-Defaults to the smaller of 4 and the available Julia thread count, with a
-minimum of 1. Override with `SPACEAGORA_GRAM_ISOLATED_POOL_MAX_WORKERS`.
-Each additional instance occupies native memory; a wider pool is not
-necessarily faster. See `docs/architecture/gram_thread_scaling.md` for current
-pool controls and the private archive reference for the original comparisons.
-"""
-@inline function _gram_isolated_pool_max_workers()::Int
-    return ParallelPolicy.parse_thread_threshold_env(
-        "SPACEAGORA_GRAM_ISOLATED_POOL_MAX_WORKERS", min(4, max(1, Threads.nthreads()))
-    )
-end
+# Fewer than two native items leave nothing to spread across instances.
+const _GRAM_ISOLATED_POOL_MIN_ITEMS = 2
 
 @inline function _gram_isolated_pool_enabled(num_items::Int)::Bool
     mode = _gram_isolated_pool_mode()
@@ -197,7 +169,7 @@ end
     elseif mode == :on
         return num_items > 0
     end
-    return Threads.nthreads() > 1 && num_items >= _gram_isolated_pool_threshold()
+    return Threads.nthreads() > 1 && num_items >= _GRAM_ISOLATED_POOL_MIN_ITEMS
 end
 
 @inline function _control_callback_parallel_mode()::Symbol
@@ -353,8 +325,6 @@ function _snapshot_callback_env_config(; history_dependent::Bool=false, mean_his
         _density_batch_mode(),
         _density_batch_threshold(),
         _gram_isolated_pool_mode(),
-        _gram_isolated_pool_threshold(),
-        _gram_isolated_pool_max_workers(),
         _control_callback_parallel_mode(),
         _control_callback_thread_threshold(),
         _control_callback_allow_with_outer(),
@@ -418,7 +388,7 @@ end
     elseif mode == :on
         return num_items > 0
     end
-    return Threads.nthreads() > 1 && num_items >= env.gram_isolated_pool_threshold
+    return Threads.nthreads() > 1 && num_items >= _GRAM_ISOLATED_POOL_MIN_ITEMS
 end
 
 # `heavy_work` defaults to true because the cost of the loop body is a property

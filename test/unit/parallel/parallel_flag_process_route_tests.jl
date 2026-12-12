@@ -8,7 +8,6 @@ using SpaceAGORA
 # process route back as a candidate.
 
 const PRF_SC = SpaceAGORA.SimulationCampaigns
-const PRF_PC = SpaceAGORA.SimulationModel.ParallelCost
 const PRF_TMP = mktempdir()
 
 @testset "without route_features the flag withholds the process route" begin
@@ -32,15 +31,9 @@ const PRF_TMP = mktempdir()
         PRF_SC.campaign_route_features(samples = 64), withheld) < 2
 end
 
-withenv("SPACEAGORA_COST_CONSTANTS_PATH" => joinpath(PRF_TMP, "constants.toml"),
-        "SPACEAGORA_PARALLEL_POLICY_STATE_PATH" => joinpath(PRF_TMP, "policy_state.toml"),
+withenv("SPACEAGORA_PARALLEL_POLICY_STATE_PATH" => joinpath(PRF_TMP, "policy_state.toml"),
         "SPACEAGORA_RHS_CALIBRATION_PATH" => joinpath(PRF_TMP, "rhs_calibration.toml"),
-        "SPACEAGORA_CAMPAIGN_CORRECTIONS_PATH" => joinpath(PRF_TMP, "campaign_corrections.toml"),
         "SPACEAGORA_OUTER_PARALLEL_ACTIVE" => nothing) do
-    # Settle the constants path without measuring anything.
-    @test_logs (:warn,) (:info,) match_mode = :any PRF_PC.ensure_machine_constants!(
-        path = joinpath(PRF_TMP, "constants.toml"), calibrate = () -> error("no calibration in this test"))
-
     @testset "a script-defined sample function runs in this process" begin
         pool_before = length(SpaceAGORA.ParallelProcess.campaign_process_pool().workers)
         offset = 1000   # captured script state a worker process would not have

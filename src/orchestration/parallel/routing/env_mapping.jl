@@ -162,7 +162,7 @@ end
     PARALLEL_FLAG_PROFILE
 
 The profile `SolverConfig(parallel=true)` runs under: R7, the adaptive inner
-policy (V2) with the predictive campaign planner.
+policy (V2) with threads-first campaign dispatch.
 """
 const PARALLEL_FLAG_PROFILE = R7
 

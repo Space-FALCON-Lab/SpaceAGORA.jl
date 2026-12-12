@@ -4,21 +4,19 @@ using SpaceAGORA.SimulationModel
 
 # SolverConfig(parallel=true): the single user-facing switch for parallel
 # execution. It must (1) change nothing when off, (2) run a single simulation
-# and a campaign under the R7 profile scoped to the call, (3) calibrate the
-# machine once when its cost constants are missing, and (4) leave nested runs
+# and a campaign under the R7 profile scoped to the call, and (3) leave nested runs
 # inside an enclosing outer split alone.
 
 const PF_SM = SpaceAGORA.SimulationModel
 const PF_SE = SpaceAGORA.SimulationEngine
 const PF_SC = SpaceAGORA.SimulationCampaigns
 const PF_PR = SpaceAGORA.ParallelProfiles
-const PF_PC = SpaceAGORA.SimulationModel.ParallelCost
 const PF_DiscreteCallback = SpaceAGORA.SimulationEngine.DiffEqBase.DiscreteCallback
 
 # Everything a parallel profile writes, plus the two outer-split variables.
 const PF_WATCHED_KEYS = sort!(unique!(vcat(
     first.(PF_PR.profile_env_pairs(PF_PR.R7; preserve_existing = false)),
-    ["SPACEAGORA_INNER_THREAD_BUDGET", "SPACEAGORA_COST_CONSTANTS_PATH"],
+    ["SPACEAGORA_INNER_THREAD_BUDGET"],
 )))
 
 pf_env_snapshot() = Dict(k => get(ENV, k, nothing) for k in PF_WATCHED_KEYS)
@@ -78,21 +76,15 @@ pf_throwing_probe() = PF_DiscreteCallback((u, t, i) -> true,
                                           i -> error("parallel flag probe failure");
                                           save_positions = (false, false))
 
-# Every test below runs against a scratch constants path, so the real store
+# Every test below runs against a scratch directory, so the real store
 # under output/parallel_policy_state is never read or written.
 const PF_TMP = mktempdir()
-const PF_CONSTANTS_PATH = joinpath(PF_TMP, "cost_constants_test.toml")
-# A cheap calibration: the real kernels with the fewest repeats. The tests
-# assert when it runs, not what it measures.
-const PF_CALIBRATIONS = Ref(0)
-pf_calibrate() = (PF_CALIBRATIONS[] += 1; PF_PC.calibrate_machine(k = 1))
 
-# The flag turns on persisted policy state (hints, RHS calibration, planner
-# corrections); point all of it at the scratch directory too.
+# The flag turns on persisted policy state (hints, RHS calibration); point all
+# of it at the scratch directory too.
 const PF_ISOLATION = [
     "SPACEAGORA_PARALLEL_POLICY_STATE_PATH" => joinpath(PF_TMP, "policy_state.toml"),
     "SPACEAGORA_RHS_CALIBRATION_PATH" => joinpath(PF_TMP, "rhs_calibration.toml"),
-    "SPACEAGORA_CAMPAIGN_CORRECTIONS_PATH" => joinpath(PF_TMP, "campaign_corrections.toml"),
 ]
 
 withenv(PF_ISOLATION...) do
@@ -109,46 +101,8 @@ withenv(PF_ISOLATION...) do
     end
 end
 
-@testset "machine constants are calibrated once, and never when present" begin
-    path_a = joinpath(PF_TMP, "a", "constants.toml")
-    PF_CALIBRATIONS[] = 0
-    @test PF_PC.ensure_machine_constants!(path = path_a, calibrate = pf_calibrate) === :calibrated
-    @test PF_CALIBRATIONS[] == 1
-    @test isfile(path_a)
-    @test PF_PC.load_machine_constants(path_a) !== nothing
-    # Settled for this process: no second measurement, no second file read.
-    @test PF_PC.ensure_machine_constants!(path = path_a, calibrate = pf_calibrate) === :checked
-    @test PF_CALIBRATIONS[] == 1
-
-    # A current file written elsewhere is used as is.
-    path_b = joinpath(PF_TMP, "b", "constants.toml")
-    mkpath(dirname(path_b))
-    cp(path_a, path_b)
-    @test PF_PC.ensure_machine_constants!(path = path_b, calibrate = pf_calibrate) === :present
-    @test PF_CALIBRATIONS[] == 1
-
-    # A file of another schema is not current: it is recalibrated.
-    path_c = joinpath(PF_TMP, "c", "constants.toml")
-    mkpath(dirname(path_c))
-    write(path_c, "schema_version = 1\n")
-    @test PF_PC.ensure_machine_constants!(path = path_c, calibrate = pf_calibrate) === :calibrated
-    @test PF_CALIBRATIONS[] == 2
-
-    # A failing calibration does not fail the caller and is not retried.
-    path_d = joinpath(PF_TMP, "d", "constants.toml")
-    failing = () -> error("calibration unavailable")
-    @test (@test_logs (:warn,) match_mode = :any PF_PC.ensure_machine_constants!(path = path_d, calibrate = failing)) === :failed
-    @test !isfile(path_d)
-    @test PF_PC.ensure_machine_constants!(path = path_d, calibrate = failing) === :checked
-
-    # The planner's cached constants follow a newly written file.
-    generation = PF_PC.machine_constants_generation()
-    PF_PC.save_machine_constants(PF_PC.load_machine_constants(path_a), joinpath(PF_TMP, "e.toml"))
-    @test PF_PC.machine_constants_generation() == generation + 1
-end
-
 @testset "parallel=false is the default path: same environment, bit-identical trajectory" begin
-    withenv("SPACEAGORA_COST_CONSTANTS_PATH" => joinpath(PF_TMP, "never", "constants.toml")) do
+    let
         before = pf_env_snapshot()
         seen_nothing = Any[]
         seen_false = Any[]
@@ -161,16 +115,12 @@ end
         @test sol_nothing.u == sol_false.u
         @test only(seen_nothing) == only(seen_false) == before
         @test pf_env_snapshot() == before
-        # parallel=false never calibrates.
-        @test !isfile(joinpath(PF_TMP, "never", "constants.toml"))
     end
 end
 
 @testset "parallel=true runs one simulation under R7 and restores the environment" begin
-    path = joinpath(PF_TMP, "single", "constants.toml")
-    withenv("SPACEAGORA_COST_CONSTANTS_PATH" => path,
-            # Stale shell values the flag must override for the run and restore after.
-            "SPACEAGORA_PARALLEL_POLICY_V2" => "0",
+    # Stale shell values the flag must override for the run and restore after.
+    withenv("SPACEAGORA_PARALLEL_POLICY_V2" => "0",
             "SPACEAGORA_OUTER_PARALLEL_ACTIVE" => nothing) do
         before = pf_env_snapshot()
         seen = Any[]
@@ -184,9 +134,6 @@ end
         end
         @test inside["SPACEAGORA_PARALLEL_POLICY_V2"] == "1"
         @test pf_env_snapshot() == before
-        # First parallel run on a "machine" without constants: calibrated once.
-        @test isfile(path)
-        @test PF_PC.ensure_machine_constants!(path = path) === :checked
         # Same physics; the flag changes scheduling only (a one-satellite,
         # vacuum run threads nothing, so the answer is the same bits).
         @test sol_on.u[end] ≈ sol_off.u[end] rtol = 1e-9
@@ -205,9 +152,7 @@ end
 end
 
 @testset "parallel=true through a SimulationEngineConfig" begin
-    withenv("SPACEAGORA_COST_CONSTANTS_PATH" => PF_CONSTANTS_PATH,
-            "SPACEAGORA_PARALLEL_POLICY_V2" => nothing) do
-        PF_PC.ensure_machine_constants!(path = PF_CONSTANTS_PATH, calibrate = pf_calibrate)
+    withenv("SPACEAGORA_PARALLEL_POLICY_V2" => nothing) do
         before = pf_env_snapshot()
         engine_on = PF_SE.SimulationEngineConfig(solver = PF_SM.SolverConfig(parallel = true))
 
@@ -238,9 +183,7 @@ end
 end
 
 @testset "a nested parallel run keeps the enclosing split's environment" begin
-    path = joinpath(PF_TMP, "nested", "constants.toml")
-    withenv("SPACEAGORA_COST_CONSTANTS_PATH" => path,
-            "SPACEAGORA_OUTER_PARALLEL_ACTIVE" => "1",
+    withenv("SPACEAGORA_OUTER_PARALLEL_ACTIVE" => "1",
             "SPACEAGORA_INNER_THREAD_BUDGET" => "2",
             "SPACEAGORA_PARALLEL_POLICY_V2" => nothing) do
         before = pf_env_snapshot()
@@ -249,8 +192,6 @@ end
                        extra_callbacks = (pf_env_probe(seen),))
         @test only(seen) == before
         @test !PF_SE._parallel_flag_applies(true)
-        # A nested run never starts a calibration of its own.
-        @test !isfile(path)
     end
 end
 
@@ -290,12 +231,10 @@ end
 
 @testset "campaigns take the flag" begin
     no_pool = PF_PR.OuterRouteTuning(process_max_workers = 1)
-    withenv("SPACEAGORA_COST_CONSTANTS_PATH" => PF_CONSTANTS_PATH,
-            "SPACEAGORA_PARALLEL_POLICY_V2" => nothing,
+    withenv("SPACEAGORA_PARALLEL_POLICY_V2" => nothing,
             "SPACEAGORA_OUTER_PARALLEL_ACTIVE" => nothing,
             # Keep the campaign's route state out of the persisted store.
             "SPACEAGORA_PARALLEL_POLICY_STATE_PERSIST" => "0") do
-        PF_PC.ensure_machine_constants!(path = PF_CONSTANTS_PATH, calibrate = pf_calibrate)
         before = pf_env_snapshot()
 
         # run_monte_carlo: the keyword.

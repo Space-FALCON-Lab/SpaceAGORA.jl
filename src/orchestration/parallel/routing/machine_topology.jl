@@ -508,10 +508,8 @@ Effective CPU quota as a fractional core count, or `-1.0` when unlimited or
 unreadable. cgroup v2 (`cpu.max`) first, then v1
 (`cpu.cfs_quota_us` / `cpu.cfs_period_us`).
 
-This is the canonical implementation; `ParallelCost.machine_calibration` reads
-it through here so a container's quota cannot be described two ways in one
-process. Its value semantics are unchanged from that earlier copy, so machine
-fingerprints computed against it stay stable and cached constants remain valid.
+This is the canonical implementation, so a container's quota cannot be
+described two ways in one process.
 """
 function cgroup_cpu_quota()::Float64
     try

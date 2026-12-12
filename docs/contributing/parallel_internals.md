@@ -49,7 +49,7 @@ forces a serial right-hand side.
 | `R1_b` | process | off | Outer parallelism only, on worker processes |
 | `R2` | serial | auto | Inner parallelism only |
 | `R3` | auto | auto | Heuristic outer route with static inner widths |
-| `R7` | auto, adaptive | auto | The predictive campaign planner and `SPACEAGORA_PARALLEL_POLICY_V2` |
+| `R7` | auto, adaptive | auto | Campaigns start on threads and a process pool only when it earns its startup (see below), and `SPACEAGORA_PARALLEL_POLICY_V2` |
 
 `R4`, `R5` and `R6`, the earlier adaptive generations (the outer-route bandit,
 persistent hints with a measured-reward width chooser, and the V2 switch on
@@ -108,30 +108,18 @@ and keep the source revision, configuration, calibration state, the cold or
 warm distinction and the run records with any timing you report. Use paired
 measurements and their observed spread rather than a single number.
 
-### R7: the predictive planner
+### R7: threads first, a process pool when it earns its startup
 
-`R7` chooses the campaign route with a predictive planner. The planner scores the candidate routes for the campaign in front
-of it (its sample count, spacecraft count, force model and mission length)
-against per-machine calibration constants, and dispatches the route it prices
-as cheapest. The plan is chosen before the first sample. The dispatch guard
-can then narrow a mixed plan: it closes consumers before their next job,
-without interrupting a running sample or starting a second dispatch. The
-[planner and guard contract](../architecture/predictive_routing_r7.md#the-guard)
-explains those conditions and the route switch, which is off by default.
-
-The calibration constants are created automatically on the first
-`parallel=true` run on a machine, or explicitly with
-
-```bash
-julia --project=. --threads=<T> scripts/calibration/calibrate_machine.jl
-```
-
-run once per machine, at the thread count you intend to simulate at. It writes
-`output/parallel_policy_state/cost_constants_<fingerprint>.toml`, which every
-later run on that machine reads instead of measuring anything itself. `R7`
-applied through a profile, without the flag, does not calibrate; it then
-prices the routes with no model of contention, so run the script before
-comparing `R7` with a static profile on a new machine.
+`R7` runs a campaign's first wave of samples on this process's threads, one
+sample per thread. From that wave's rate it prices the rest of the campaign on
+threads. If that time is at least three times what starting the process pool
+costs, the pool starts in the background and its workers join the same queue.
+After every worker has finished a sample, the mixed rate over one more round is
+compared with the threads-only rate, and the pool is withdrawn if it is more
+than 10% slower. Short campaigns therefore never pay for a pool. The decision
+uses only this campaign's own measurements; nothing is calibrated per machine or
+persisted between runs. The dispatcher is
+`src/orchestration/simulation/campaigns/earned_dispatch.jl`.
 
 ## Environment variables
 
@@ -212,8 +200,8 @@ and thermal samples, quaternion projection) add no saves of their own.
 ## Adaptive campaign routing (`threads=:auto`)
 
 `parallel=true` passes `threads=:auto` to the campaign runners under `R7`.
-Passed directly, without the flag, `threads=:auto` uses the same predictive
-campaign planner. In the fragment below,
+Passed directly, without the flag, `threads=:auto` uses the same dispatcher
+(see the R7 section above). In the fragment below,
 `make_config_for_seed` and `args` stand for your own configuration code:
 
 ```julia
@@ -233,8 +221,8 @@ result = run_constellation_ensemble(args; threads=:auto, return_solution=true)
 `SpaceAGORA.SimulationCampaigns.campaign_route_features` describes the
 campaign shape (sample count, satellites per sample, density-model family,
 mission length); its `SimulationConfiguration` method derives those fields
-from the configuration. What the planner chooses depends on the workload
-and the machine constants; nothing guarantees it picks the fastest route. These
+from the configuration. What the dispatcher does depends on the workload
+and the machine; nothing guarantees it picks the fastest route. These
 names are internal: they are not exported and may change without notice.
 
 While the adaptive route runs threaded workers, the runner sets

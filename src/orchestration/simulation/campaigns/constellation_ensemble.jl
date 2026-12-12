@@ -222,9 +222,9 @@ earlier, `sat_1_id_1`) resumes from that folder and keeps writing to it.
 
 # Parallel execution
 
-When `args.solver_config` is `SolverConfig(parallel=true)`, the ensemble lets the
-predictive planner choose serial, threaded or process-worker execution for its
-members, under the flag's settings for the duration of the call:
+When `args.solver_config` is `SolverConfig(parallel=true)`, the ensemble starts its
+members on threads and adds process workers only when the remaining work earns
+their startup, under the flag's settings for the duration of the call:
 
 ```julia
 args = SimulationConfiguration(...; solver_config=SolverConfig(parallel=true))

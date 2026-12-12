@@ -260,15 +260,13 @@ rm -rf "$REMOTE_BASE"/shared_depot/compiled/v*/SpaceAGORA*
 echo "PURGED_PKGIMAGES=\$(date -Iseconds)" >> "$job_dir/job.meta"
 # Persist the adaptive policy's learned state ACROSS releases.
 #
-# Two subsystems write into pwd()/output/parallel_policy_state/ -- the
-# cost-model constants (cost/machine_calibration.jl) and the RHS plan
-# calibration (engine/rhs_calibration.jl). Every release gets a fresh output/,
-# so on a remote host both started empty on every job and the "learn across
-# runs" half of the policy could never accumulate anything.
+# The RHS plan calibration (engine/rhs_calibration.jl) writes into
+# pwd()/output/parallel_policy_state/. Every release gets a fresh output/, so on
+# a remote host it started empty on every job and the "learn across runs" half
+# of the policy could never accumulate anything.
 #
-# Symlinked at directory level rather than via the per-file env overrides
-# (SPACEAGORA_COST_CONSTANTS_PATH,
-# _RHS_CALIBRATION_PATH) so that any future state file
+# Symlinked at directory level rather than via the per-file env override
+# (SPACEAGORA_RHS_CALIBRATION_PATH) so that any future state file
 # is covered without a matching change here.
 mkdir -p "$REMOTE_BASE/policy_state"
 rm -rf "$release_dir/output/parallel_policy_state"

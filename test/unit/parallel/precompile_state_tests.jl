@@ -24,7 +24,7 @@ using SpaceAGORA
 # write/generation counters that only ever count up.
 const PS_VOLATILE = Set(["_NATIVE_LOCK_RESET_NS", "_native_lock_entry_ns", "_native_lock_entry_site",
                          "_native_lock_entry_wait_ns", "_ATOMIC_WRITE_COUNTER",
-                         "_MACHINE_CONSTANTS_GENERATION", "_SPICE_KERNEL_POOL_GENERATION"])
+                         "_SPICE_KERNEL_POOL_GENERATION"])
 
 function ps_describe(v)
     v isa Base.RefValue && return isassigned(v) ? "Ref " * repr(v[]; context = :limit => true) : "Ref #undef"
@@ -60,7 +60,7 @@ topology_at_load = SpaceAGORA.ParallelProfiles._TOPOLOGY_CACHE[]
 
 # The workload, exactly as the precompile block runs it, then its reset.
 SpaceAGORA._run_spaceagora_precompile_workload()
-SpaceAGORA._warm_predictive_campaign()
+SpaceAGORA._warm_campaign_entry()
 SpaceAGORA.SimulationCampaigns._warm_campaign_dispatchers()
 filled = SpaceAGORA.ParallelProfiles._TOPOLOGY_CACHE[] !== nothing
 SpaceAGORA.SimulationModel.Planets._reset_furnished_kernels!()

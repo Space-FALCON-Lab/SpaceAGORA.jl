@@ -12,7 +12,7 @@ configure outer-routing and inner callback/RHS policy.
     R3
     # The predictive profile that SolverConfig(parallel=true) applies: every
     # inner mode on auto, the static inner scheduler, SPACEAGORA_PARALLEL_POLICY_V2,
-    # and the predictive campaign planner. R4-R6 were the earlier adaptive
+    # and threads-first campaign dispatch. R4-R6 were the earlier adaptive
     # generations and were removed with the layers they exercised.
     R7
 end

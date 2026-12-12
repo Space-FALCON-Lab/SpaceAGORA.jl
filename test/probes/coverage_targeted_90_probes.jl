@@ -663,9 +663,7 @@ end
     # filled, since a pkgimage would otherwise serialize them. Mark each one
     # loaded beforehand so the block has to clear it; the workload itself then
     # runs against those caches as they stand.
-    campaigns = Main.SpaceAGORA.SimulationCampaigns
     planets = Main.SimulationModel.Planets
-    campaigns._PREDICTIVE_CONSTANTS_LOADED[] = true
     push!(planets._FURNISHED_KERNELS, "/nonexistent/stale_kernel.tls")
 
     precompile_probe = Module(:PrecompileCoverageProbe)
@@ -698,9 +696,7 @@ end
 
     @test isdefined(precompile_probe, :_run_spaceagora_precompile_workload)
     @test isdefined(precompile_probe, :_spaceagora_precompile_args)
-    @test isdefined(precompile_probe, :_warm_predictive_campaign)
-    @test !campaigns._PREDICTIVE_CONSTANTS_LOADED[]
-    @test campaigns._PREDICTIVE_CONSTANTS[] === nothing
+    @test isdefined(precompile_probe, :_warm_campaign_entry)
     @test isempty(planets._FURNISHED_KERNELS)
 end
 

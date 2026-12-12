@@ -94,6 +94,7 @@ end
 # assembled before ParallelPolicy, so it cannot borrow policy_v2_enabled. Read once per
 # OuterRouteTuning construction, i.e. once per campaign, never on a hot path.
 @inline function outer_route_policy_v2()::Bool
+    flag_policy_active() && return true
     raw = lowercase(strip(get(ENV, "SPACEAGORA_PARALLEL_POLICY_V2", "0")))
     return raw in ("1", "true", "yes", "on")
 end

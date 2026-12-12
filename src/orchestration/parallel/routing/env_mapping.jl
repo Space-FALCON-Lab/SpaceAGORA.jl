@@ -162,20 +162,10 @@ end
     PARALLEL_FLAG_PROFILE
 
 The profile `SolverConfig(parallel=true)` runs under: R7, the adaptive inner
-policy (V2) with threads-first campaign dispatch.
+policy (V2) with threads-first campaign dispatch. Its settings are applied by
+`with_flag_policy`, not written to the environment.
 """
 const PARALLEL_FLAG_PROFILE = R7
-
-"""
-    parallel_flag_env_pairs() -> Vector{Pair{String,String}}
-
-The complete environment `SolverConfig(parallel=true)` applies around one run or
-campaign: every pair `PARALLEL_FLAG_PROFILE` implies, with
-`preserve_existing=false` so a stale shell value cannot change which planner or
-policy the flag selects.
-"""
-parallel_flag_env_pairs()::Vector{Pair{String, String}} =
-    profile_env_pairs(PARALLEL_FLAG_PROFILE; preserve_existing=false, outer_parallel_active=false)
 
 """
     parallel_flag_nested() -> Bool

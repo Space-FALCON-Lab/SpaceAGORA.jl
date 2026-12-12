@@ -23,7 +23,17 @@ end
 
 const _OUTER_SPLIT = ScopedValue{Union{Nothing, OuterSplit}}(nothing)
 
+# True inside a run that `SolverConfig(parallel=true)` applies its settings to.
+# The settings are fixed (every inner mode on auto, the adaptive and V2 policy,
+# the static inner scheduler, no enclosing split), and they replace whatever
+# the shell exported, so a stale variable cannot change which policy the flag
+# selects.
+const _FLAG_POLICY = ScopedValue(false)
+
 @inline outer_split()::Union{Nothing, OuterSplit} = _OUTER_SPLIT[]
+@inline flag_policy_active()::Bool = _FLAG_POLICY[]
+
+with_flag_policy(f) = with(f, _FLAG_POLICY => true)
 
 """
     with_outer_split(f, inner_thread_budget)

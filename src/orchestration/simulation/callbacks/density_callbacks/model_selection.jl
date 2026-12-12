@@ -403,13 +403,28 @@ function _gram_close_step!(p, now_ns::UInt64)
 end
 
 """
+    _gram_batch_route(p, trial, workers, t, tspan) -> Symbol
+
+The route for this GRAM batch. No trial means an explicit pool (`on`). A call
+with no run to project (`tspan === nothing`) is a stand-in integrator, such as
+the pre-solve RHS plan sweep: it runs serial and leaves the trial alone. That
+sweep used to end the trial on serial before the solve began, so Mars 1024
+never tried a pool 16% faster (trx50 gate, 2026-12-12).
+"""
+function _gram_batch_route(p, trial, workers::Int, t, tspan)::Symbol
+    trial === nothing && return :pool
+    tspan === nothing && return :serial
+    _gram_trial_prepare!(p, trial, workers, t, tspan)
+    return ParallelPolicy.next_option(trial)::Symbol
+end
+
+"""
     _gram_trial_prepare!(p, trial, workers, t, tspan)
 
 Before the trial hands out a route: count the batch, project the remaining
-batches, and charge the pool's build to its hurdle. If the run cannot be
-projected, or serial for the rest of the run costs less than 3 builds (the
-earn factor of the process service's start), the pool is not worth trying
-and the trial ends on serial.
+batches, and charge the pool's build to its hurdle. If serial for the rest of
+the run costs less than 3 builds (the earn factor of the process service's
+start), the pool is not worth trying and the trial ends on serial.
 
 The step samples are whole-step times, so the serial median here is an upper
 bound on the GRAM time the pool could save; the margin and the hurdle test the
@@ -418,10 +433,6 @@ saving itself.
 function _gram_trial_prepare!(p, trial, workers::Int, t, tspan)
     p.shared_buffers.gram_batches_seen[] += 1
     trial.decision === nothing || return nothing
-    if tspan === nothing
-        ParallelPolicy.decide!(trial, first(trial.options))
-        return nothing
-    end
     trial.remaining = _gram_remaining_batches(
         t, first(tspan), last(tspan), p.shared_buffers.gram_batches_seen[])
     pool = findfirst(==(:pool), trial.options)

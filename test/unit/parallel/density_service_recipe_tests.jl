@@ -467,7 +467,6 @@ function with_local_density_pool(f, mode::String)
     try
         withenv("SPACEAGORA_GRAM_PROCESS_POOL" => mode,
                 "SPACEAGORA_GRAM_PROCESS_POOL_WORKERS" => "1",
-                "SPACEAGORA_GRAM_PROCESS_POOL_THRESHOLD" => "1",
                 "SPACEAGORA_OUTER_PARALLEL_ACTIVE" => nothing) do
             f()
         end
@@ -619,10 +618,11 @@ end
             # mode    core               wind   served
             ("on",   nothing,           true,  true),
             ("on",   nothing,           false, true),
-            ("auto", nothing,           true,  false), # history-dependent winds stay in process
-            ("auto", nothing,           false, true),  # density-only run stays eligible
-            ("auto", NominalWindCore(), true,  true),  # nominal winds stay eligible
-            ("auto", NominalWindCore(), false, true),
+            # The RHS prefill has no in-run trial, so `auto` keeps it in process
+            # whatever the winds; the callback's earned start is tested in
+            # gram_process_earned_start_tests.jl.
+            ("auto", nothing,           true,  false),
+            ("auto", NominalWindCore(), false, false),
             ("off",  NominalWindCore(), false, false),
         )
         for (mode, core, wind, served) in cases
@@ -662,7 +662,8 @@ end
                     rho, temp = fill(-1.0, 2), fill(-2.0, 2)
                     winds = fill(FILL_SENTINEL_WIND, 2)
                     @test CB._gram_process_pool_batch_eval!(rho, temp, winds, model,
-                        [11.0, 13.0], [0.5, 0.6], [0.7, 0.8], [5.0, 6.0], wind, p)
+                        [11.0, 13.0], [0.5, 0.6], [0.7, 0.8], [5.0, 6.0], wind, p;
+                        auto_process=true)
                     @test ctx.wind_flags == [wind, wind]
                     @test rho == [53.0, 53.0]
                     @test temp == [211.0, 213.0]

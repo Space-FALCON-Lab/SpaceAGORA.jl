@@ -531,7 +531,8 @@ function get_density_callback(num_sats::Int, effectors::Tuple, args::SimulationC
                 lons,
                 t_now,
                 wind_requested,
-                p,
+                p;
+                auto_process=(route === :process),
             )
             pooled = pooled || served_by_process
             if !pooled
@@ -549,10 +550,24 @@ function get_density_callback(num_sats::Int, effectors::Tuple, args::SimulationC
                 )
             end
             # A sample counts only if the batch ran on the route it was timed
-            # for: the process service or a pool that declined at run time
-            # would otherwise be filed under the wrong route.
-            if trial !== nothing && !served_by_process && pooled == (route === :pool)
-                ParallelPolicy.record!(trial, route, (time_ns() - route_started_ns) * 1e-9)
+            # for: a route that declined at run time would otherwise be filed
+            # under the wrong route.
+            if trial !== nothing
+                ran = served_by_process ? :process : pooled ? :pool : :serial
+                elapsed = (time_ns() - route_started_ns) * 1e-9
+                if ran === route
+                    ParallelPolicy.record!(trial, route, elapsed)
+                elseif route === :process
+                    # Declined at run time: score it as a loss so the trial ends
+                    # on the default instead of retrying a route that cannot run.
+                    ParallelPolicy.record!(trial, route, Inf)
+                end
+                # After recording: a started pool restarts the trial, which
+                # would drop this batch's route from its options.
+                p.shared_buffers.gram_batches_seen[] += 1
+                _gram_process_consider!(
+                    p, trial, batch_model, wind_requested, t_now, _gram_integrator_tspan(integrator)
+                )
             end
             # The batch evaluators fill mean densities directly; give them the
             # same opt-in perturbation factor the per-spacecraft path applies.

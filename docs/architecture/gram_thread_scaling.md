@@ -34,6 +34,26 @@ The pooled native call applies the same `-30.0` m altitude floor as the locked
 scalar path. The look-ahead refresh path does not run the trial and keeps the
 locked route under `auto`.
 
+### Earned start of the process service
+
+`SPACEAGORA_GRAM_PROCESS_POOL` defaults to `auto`. Once a bucket's trial has
+decided, the callback projects the run's remaining GRAM time: the decided
+route's median batch time times the remaining batches, where remaining batches
+are `(t_end - t) / (t - t_start)` times the batches so far in mission time. It
+starts the process service in the background when that is at least 3 times the
+estimated startup, and never waits for it. The estimate is 0 if the pool
+already has the configured number of workers with this model installed, else
+the last startup measured in the process for that width, else
+`9.0 + 1.15 W` seconds, measured on trx50
+(`data/raw/gram_pool_cold_start_20261211` in the paper repository; install is
+sequential at about 1 s per worker). The width `W` is
+`SPACEAGORA_GRAM_PROCESS_POOL_WORKERS`, capped by the memory model. When the
+workers are ready the bucket's trial restarts with the decided route and
+`:process`, and keeps the process service only if it is at least 10% faster.
+Workers that lose stay up until exit. A short run never starts a pool. Values
+are bit-identical on every route. `on`, `off` and a forced plan keep their
+meaning; the RHS prefill keeps the in-process path under `auto`.
+
 Mars needs a libGRAM whose instances are safe to run concurrently. The library
 proves it by exporting `gram_thread_safe_instances` returning 1;
 `SPACEAGORA_GRAM_MARS_THREAD_SAFE_LIB=1` asserts it for a library that does

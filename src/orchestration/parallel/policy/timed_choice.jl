@@ -48,3 +48,27 @@ function record!(tc::TimedChoice, option, seconds::Real)
     length(s) < TRIAL_SAMPLES && push!(s, Float64(seconds))
     return nothing
 end
+
+"""
+    decided_median(tc) -> Float64
+
+Median seconds of the option `tc` decided on, or `NaN` before the decision.
+"""
+function decided_median(tc::TimedChoice)::Float64
+    tc.decision === nothing && return NaN
+    s = tc.samples[findfirst(==(tc.decision), tc.options)]
+    return sort(s)[cld(length(s), 2)]
+end
+
+"""
+    restart!(tc, options)
+
+Discard the samples and decision and time `options` afresh. Lets a route that
+became available mid-run join a trial that has already decided.
+"""
+function restart!(tc::TimedChoice{T}, options::AbstractVector{T}) where {T}
+    tc.options = collect(options)
+    tc.samples = [Float64[] for _ in options]
+    tc.decision = nothing
+    return tc
+end

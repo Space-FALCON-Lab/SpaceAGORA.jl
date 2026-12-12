@@ -896,6 +896,9 @@ export RhsEffectorDecision, RhsExecutionPlan
         # items (see `_gram_auto_route_trial`). Typed `Any` because ParallelPolicy
         # is defined after this file.
         gram_route_trials::Dict{Int, Any} = Dict{Int, Any}()
+        # Batches the density callback has run, for projecting the run's remaining
+        # GRAM time (see `_gram_process_consider!`).
+        gram_batches_seen::Base.RefValue{Int} = Ref(0)
         harmonics_workspaces::Vector{Union{Nothing, _HarmonicsWorkspaceMap}} = _typed_nothing_vector(_HarmonicsWorkspaceMap, n_sats)
         nbody_workspaces::Vector{Union{Nothing, NBodyScratchWorkspace}} = _typed_nothing_vector(NBodyScratchWorkspace, n_sats)
         aero_workspaces::Vector{Union{Nothing, AeroScratchWorkspace}} = _typed_nothing_vector(AeroScratchWorkspace, n_sats)

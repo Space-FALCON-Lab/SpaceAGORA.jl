@@ -72,7 +72,6 @@ EM._gram_core_wind_is_history_dependent(core::WindHistoryCore) = core.history
         withenv("SPACEAGORA_DENSITY_FREEZE_PER_STEP" => raw) do
             @test CB._density_freeze_per_step_mode() === mode
             # Without a run, auto keeps the historical default: no freeze.
-            @test CB._density_freeze_per_step_enabled() == (mode === :on)
             @test CB._density_freeze_per_step_enabled(false) == (mode === :on)
             @test CB._density_freeze_per_step_enabled(true) == (mode !== :off)
             cfg = CB._snapshot_callback_env_config(; history_dependent=true)

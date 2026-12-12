@@ -441,10 +441,10 @@ end
 
     @testset "density callback helper branches" begin
         withenv("SPACEAGORA_DENSITY_BATCH_PARALLEL" => "off") do
-            @test _TARGET_CALLBACKS._density_batch_enabled(8) == false
+            @test _TARGET_CALLBACKS._density_batch_enabled(_TARGET_CALLBACKS._snapshot_callback_env_config(), 8) == false
         end
         withenv("SPACEAGORA_DENSITY_BATCH_PARALLEL" => "on") do
-            @test _TARGET_CALLBACKS._density_batch_enabled(1) == true
+            @test _TARGET_CALLBACKS._density_batch_enabled(_TARGET_CALLBACKS._snapshot_callback_env_config(), 1) == true
         end
 
         surrogate_no_gram = _TARGET_ENV.GRAMAtmosphereModelSurrogate(CoverageNoGramBase(), "unused", nothing)

@@ -307,6 +307,9 @@ error, so a campaign does not silently get different physics than it asked for.
     return true
 end
 
+# `maxlog` cannot be reset between tests, so the once-only guard is explicit.
+const _UNSAFE_POOL_WARNED = Threads.Atomic{Bool}(false)
+
 """
     _gram_isolated_pool_native_items(rhos, Ts, winds, density_model, hs, lats, lons, el_time, wind, p) -> Int
 
@@ -314,7 +317,8 @@ How many native-GRAM items the isolated pool could take from this batch, or 0 if
 it must not run at all: not a GRAM model, instances unsafe to run concurrently,
 history-dependent mean or winds, mismatched lengths, a single thread, or fewer
 than two native items. Explicit `on` throws for a history-dependent mean rather
-than decline.
+than decline, and warns once before declining instances that are unsafe to run
+concurrently.
 """
 @inline function _gram_isolated_pool_native_items(
     rhos, Ts, winds, density_model, hs, lats, lons, el_time, wind::Bool, p
@@ -337,7 +341,17 @@ function _gram_isolated_pool_native_items(
     n = length(hs)
     env = _callback_env_config(p)
     _gram_isolated_pool_enabled(env, n) || return 0
-    EnvironmentModels._gram_concurrent_instances_safe(density_model) || return 0
+    if !EnvironmentModels._gram_concurrent_instances_safe(density_model)
+        # An explicit `on` that cannot be honored must not pass silently, as
+        # Venus's does not (_gram_pool_declines_history_dependent_mean).
+        env.gram_isolated_pool_mode === :on && !Threads.atomic_xchg!(_UNSAFE_POOL_WARNED, true) && @warn(
+            "SPACEAGORA_GRAM_ISOLATED_POOL=on is ignored for Mars: this libGRAM does not report " *
+            "thread-safe instances, and stock Mars-GRAM aborts the process when two threads " *
+            "update it. Rebuild GRAM 2.2.0 (GRAMSuite.jl's build), or set " *
+            "SPACEAGORA_GRAM_MARS_THREAD_SAFE_LIB=1 if the library is already patched. " *
+            "The run keeps the process-wide lock.")
+        return 0
+    end
     _gram_pool_declines_history_dependent_mean(env.gram_isolated_pool_mode, density_model) && return 0
     # Separate instances advance separate wind histories. Under automatic
     # routing, decline before constructing/warming clones or writing outputs.

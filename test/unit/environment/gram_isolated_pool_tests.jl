@@ -128,6 +128,38 @@ end
     end
 end
 
+# Stock Mars-GRAM: the library does not report thread-safe instances, so no pool
+# can run. Nothing here reaches native code; the pool declines first.
+struct StockMarsCore
+    planet_name::String
+    gram::Any
+end
+EM._gram_core_wind_is_history_dependent(::StockMarsCore) = false
+
+@testset "explicit pool on warns once and declines stock Mars" begin
+    n = 8
+    hs, lats, lons = fill(150_000.0, n), zeros(n), zeros(n)
+    rhos, temps, winds = fill(-1.0, n), fill(-2.0, n), fill(SVector{3,Float64}(-3, -4, -5), n)
+    mars = EM.GRAMAtmosphereModel(StockMarsCore("Mars", nothing))
+    CB._UNSAFE_POOL_WARNED[] = false
+    eval_batch(p) = CB._gram_isolated_pool_batch_eval!(rhos, temps, winds, mars,
+        hs, lats, lons, 0.0, false, p; allotment_hint=2)
+    withenv("SPACEAGORA_GRAM_MARS_THREAD_SAFE_LIB" => nothing) do
+        # auto declines without a word
+        withenv("SPACEAGORA_GRAM_ISOLATED_POOL" => "auto") do
+            @test_logs (@test !eval_batch(wind_guard_params()))
+        end
+        withenv("SPACEAGORA_GRAM_ISOLATED_POOL" => "on") do
+            p = wind_guard_params()
+            @test_logs (:warn, r"GRAM_ISOLATED_POOL=on is ignored for Mars.*GRAM_MARS_THREAD_SAFE_LIB") (
+                @test !eval_batch(p))
+            @test isempty(p.shared_buffers.gram_isolated_pool_models)
+            # once per process
+            @test_logs (@test !eval_batch(p))
+        end
+    end
+end
+
 # Nominal winds, but the mean density depends on the previous query, as Venus-GRAM's does.
 mutable struct PoolMeanCore
     calls::Int

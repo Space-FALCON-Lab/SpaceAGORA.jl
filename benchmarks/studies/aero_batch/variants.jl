@@ -137,7 +137,7 @@ function main()
     # below are post-JIT. The warm-up solves are never timed and never dumped.
     if AB_WARMUP
         for key in AB_CASES
-            withenv(envpairs...) do
+            ppc_with_envpairs(mode, envpairs) do
                 ab_solve(key, "test")
             end
         end
@@ -146,7 +146,7 @@ function main()
 
     rows = Dict{String, Vector{NamedTuple}}()
     for rep in 1:AB_REPEATS, key in AB_CASES
-        r = withenv(envpairs...) do
+        r = ppc_with_envpairs(mode, envpairs) do
             ab_solve(key, AB_PROFILE_NAME)
         end
         if !isempty(AB_DUMP) && rep == 1

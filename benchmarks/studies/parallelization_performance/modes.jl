@@ -114,9 +114,8 @@ function ppc_mode_specs()::Dict{String, PPCModeSpec}
             effector="auto",
             allow_inner_with_outer=true
         ),
-        # R7, the only adaptive profile. Its knobs arrive through
-        # ppc_mode_env_pairs' call to profile_env_pairs(mode.profile); the
-        # parity gate checks this block against R7.
+        # R7, the only adaptive profile: the mode `SolverConfig(parallel=true)`
+        # corresponds to.
         "predictive" => PPCModeSpec(
             name="predictive",
             profile="R7",
@@ -303,21 +302,11 @@ function ppc_mode_env_pairs(
     multibody_mode = inner_override === nothing ? mode.multibody : inner_override
     effector_mode = inner_override === nothing ? mode.effector : inner_override
 
-    # Start from what the profile actually ships, then override only what this
-    # harness legitimately controls.
-    #
-    # This table used to construct the whole environment by hand, and it drifted
-    # from the shipped profiles in ways no test could see. ci_ppc_mode_profile_parity_gate
-    # now compares every mode with its profile, and this function starts from
-    # the source of truth (profile_env_pairs) rather than re-deriving it.
     merged = Dict{String, Union{Nothing, String}}()
     order = String[]
     put!(k::String, v::Union{Nothing, String}) = begin
         haskey(merged, k) || push!(order, k)
         merged[k] = v
-    end
-    for (k, v) in SpaceAGORA.ParallelProfiles.profile_env_pairs(mode.profile; preserve_existing=false)
-        put!(String(k), String(v))
     end
 
     for (k, v) in Pair{String, Union{Nothing, String}}[
@@ -326,6 +315,8 @@ function ppc_mode_env_pairs(
         "SPACEAGORA_PERF_PROCS" => string(cfg.process_workers),
         "SPACEAGORA_OUTER_PARALLEL_ACTIVE" => (outer_active ? "1" : "0"),
         "SPACEAGORA_PARALLEL_POLICY_ADAPTIVE" => (mode.policy_adaptive ? "1" : "0"),
+        # The V2 policy switch is what the R7 profile adds to its modes.
+        "SPACEAGORA_PARALLEL_POLICY_V2" => (mode.profile == "R7" ? "1" : "0"),
         "SPACEAGORA_RHS_BATCH_PARALLEL" => mode.rhs_batch,
         "SPACEAGORA_DENSITY_CALLBACK_PARALLEL" => density_mode,
         "SPACEAGORA_CONTROL_CALLBACK_PARALLEL" => control_mode,
@@ -355,8 +346,6 @@ function ppc_mode_env_pairs(
         # i.e. 0.96x vs 4.2x against the serial baseline. Every "multi-effector
         # constellations do not scale" measurement taken with the blanket-off
         # setting understated the shipped configuration by that factor.
-        "SPACEAGORA_RHS_CALIBRATE" => (mode.calibrate === nothing ?
-            (mode.policy_adaptive ? "auto" : "off") : mode.calibrate),
         "SPACEAGORA_SOLVER_MODE" => cfg.solver_mode,
         "SPACEAGORA_SAVE_BUNDLE" => "0",
         "SPACEAGORA_WARN_DEPRECATED_CONFIG" => "0",
@@ -364,6 +353,11 @@ function ppc_mode_env_pairs(
         "GKSwstype" => "100"
     ]
         put!(k, v)
+    end
+    # The static modes run the default RHS plan with the pre-solve trial off;
+    # that is a forced plan (ppc_mode_forced_plan), not a variable.
+    if mode.calibrate !== nothing || mode.policy_adaptive
+        put!("SPACEAGORA_RHS_CALIBRATE", mode.calibrate === nothing ? "auto" : mode.calibrate)
     end
     # The threads backend runs every sample of the batch concurrently
     # (Threads.@threads over sample_indices in ppc_run_sample_batch), so each
@@ -397,6 +391,30 @@ function ppc_mode_env_pairs(
 end
 
 function ppc_effective_env_string(mode::PPCModeSpec, cfg::PPCConfig; outer_tasks::Int=-1)::String
-    pairs = ppc_mode_env_pairs(mode, cfg; outer_tasks=outer_tasks)
-    return join(["$(p.first)=$(p.second)" for p in pairs], ";")
+    env = ppc_mode_env_pairs(mode, cfg; outer_tasks=outer_tasks)
+    forced = ["forced_$(k)=$(v)" for (k, v) in pairs(ppc_mode_forced_plan(mode))]
+    return join(vcat(["$(p.first)=$(p.second)" for p in env], forced), ";")
 end
+
+# The fixed baselines (serial and the four static profiles' modes) run the
+# default RHS plan with the pre-solve trial off, so the router cannot move
+# what they measure. Adaptive modes leave the trial to the policy. The campaign
+# route and width of a static mode are the harness's own dispatch (`backend`),
+# so the plan fixes nothing else.
+ppc_mode_forced_plan(mode::PPCModeSpec) =
+    (mode.policy_adaptive || mode.calibrate !== nothing) ? NamedTuple() : (trial=false,)
+
+"""
+    ppc_with_envpairs(f, mode, envpairs)
+
+Run `f` under `envpairs` and the forced plan of `mode`. Tasks `f` spawns
+(the threaded sample batch) inherit the plan.
+"""
+function ppc_with_envpairs(f, mode::PPCModeSpec, envpairs)
+    return withenv(envpairs...) do
+        SpaceAGORA.ParallelProfiles.with_forced_plan(f; ppc_mode_forced_plan(mode)...)
+    end
+end
+
+ppc_with_mode(f, mode::PPCModeSpec, cfg::PPCConfig; outer_tasks::Int=-1) =
+    ppc_with_envpairs(f, mode, ppc_mode_env_pairs(mode, cfg; outer_tasks=outer_tasks))

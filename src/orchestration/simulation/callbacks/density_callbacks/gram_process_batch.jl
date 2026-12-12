@@ -111,6 +111,9 @@ end
 # repay it. Same earn factor as the campaign dispatcher (`_POOL_EARN_FACTOR`).
 # ---------------------------------------------------------------------------
 const _GRAM_PROCESS_EARN_FACTOR = 3.0
+# ponytail: a fixed share of the run before projecting; project from the recent
+# step size if runs with long ramp-ups need the service sooner.
+const _GRAM_PROCESS_PROJECTION_SPAN = 0.05
 
 # ponytail: startup defaults measured once, on trx50 (64 logical CPUs), 2026-12-11,
 # W = 1..30: workers up 9 s + 0.14 s per worker, sequential model install ~1.0 s
@@ -259,6 +262,11 @@ function _gram_process_consider!(p, trial, density_model, wind::Bool, t, tspan; 
         ParallelPolicy.restart!(trial, [trial.decision, :process])
         return nothing
     end
+    # The projection scales the batches so far by the time ratio, and the
+    # integrator's first steps are short, so early on it overstates the rest of
+    # the run many times over: Mars and Earth 1024 started 64 workers for a run
+    # of about 40 s (trx50 gate, 2026-12-12). Wait for a share of the span.
+    t - first(tspan) >= _GRAM_PROCESS_PROJECTION_SPAN * (last(tspan) - first(tspan)) || return nothing
     started_width = _gram_process_started_width(recipe)
     width = started_width > 0 ? started_width : _gram_process_width()
     remaining_s = ParallelPolicy.decided_median(trial) *

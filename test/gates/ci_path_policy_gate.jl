@@ -175,7 +175,6 @@ const REQUIRED_PATHS = (
     joinpath("benchmarks", "studies", "performance_smart_parallel_ladder.jl"),
     joinpath("benchmarks", "studies", "parallelization_performance.jl"),
     joinpath("benchmarks", "studies", "performance", "performance_split_imex_compare.jl"),
-    joinpath("benchmarks", "studies", "performance", "performance_static_vs_parallel.jl"),
     joinpath("benchmarks", "studies", "performance", "performance_effector_reduction_microbench.jl"),
     joinpath("benchmarks", "scripts", "performance_paper_pipeline.jl"),
     joinpath("benchmarks", "studies", "telemetry_orbit_accuracy_study.jl"),

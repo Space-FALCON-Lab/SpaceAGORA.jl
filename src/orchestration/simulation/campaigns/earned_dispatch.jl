@@ -6,7 +6,7 @@
 # on threads. If that is at least `_POOL_EARN_FACTOR` times what the pool costs
 # to start, the pool starts in the background while the threads keep working;
 # once it is ready its workers join the same queue and the coordinator parks
-# the threads they displace. After every worker has finished a sample, the
+# the threads they displace. After as many worker samples as workers have finished, the
 # mixed allocation's rate over one more round is compared with the
 # threads-only rate, and the pool is withdrawn if it is slower.
 #
@@ -20,12 +20,12 @@
 # ponytail: one startup price per process, measured on the last start;
 # per-workload prices if the first start's default misprices real campaigns.
 const _POOL_STARTUP_DEFAULT_S = 15.0
-const _POOL_STARTUP_S = Ref(NaN)
+const _POOL_STARTUP_S = Base.Threads.Atomic{Float64}(NaN)  # written by the join task, read by every campaign
 const _POOL_EARN_FACTOR = 3.0
 const _POOL_KEEP_MARGIN = 1.1
 
 function _pool_startup_estimate(pool::ProcessPool, workers::Int)::Float64
-    length(pool.workers) >= workers && return 0.0
+    lock(() -> length(pool.workers), pool.lock) >= workers && return 0.0
     measured = _POOL_STARTUP_S[]
     return isnan(measured) ? _POOL_STARTUP_DEFAULT_S : measured
 end
@@ -40,6 +40,7 @@ mutable struct _EarnedDispatch
     const stop::Base.Threads.Atomic{Bool}
     const done::Base.Threads.Atomic{Int}
     const worker_done::Base.Threads.Atomic{Int}
+    const live_feeders::Base.Threads.Atomic{Int}   # worker feeders that have not returned
     const started_ns::UInt64
     const lock::ReentrantLock
     # Guarded by `lock` from here on.
@@ -64,19 +65,51 @@ function _EarnedDispatch(seeds::Vector, locals::Int; first_check::Int=locals)
         jobs, Vector{Union{Nothing, MonteCarloSampleResult}}(nothing, length(seeds)), locals, first_check,
         Base.Threads.Atomic{Int}(locals), Base.Threads.Atomic{Bool}(true),
         Base.Threads.Atomic{Bool}(false), Base.Threads.Atomic{Int}(0), Base.Threads.Atomic{Int}(0),
-        time_ns(), ReentrantLock(),
+        Base.Threads.Atomic{Int}(0), time_ns(), ReentrantLock(),
         :threads, 0.0, UInt64(0), 0, Int[], Task[], nothing, false, false)
 end
 
 @inline _seconds_since(ns::UInt64)::Float64 = (time_ns() - ns) / 1.0e9
 
-function _earned_consume!(d::_EarnedDispatch, run, class::Symbol, ordinal::Int, fail_fast::Bool, step)
+# A feeder's remote call throws only for a transport or worker failure (a
+# killed worker, a closure that cannot be deserialized there): the sample
+# function's own exception is caught by `_run_monte_carlo_sample` on the worker
+# and comes back as a failed sample value. So any throw here is the pool's
+# fault, not the sample's, and the campaign finishes on threads.
+function _pool_failed!(d::_EarnedDispatch, err)
+    lock(d.lock) do
+        d.phase = :final
+        d.kept = false
+        if d.workers_open[]
+            d.workers_open[] = false
+            d.allowed_locals[] = d.locals
+            @warn "A process-pool worker failed; the campaign continues on threads." exception=err
+        end
+    end
+    return nothing
+end
+
+function _earned_consume!(d::_EarnedDispatch, run, class::Symbol, ordinal::Int, fail_fast::Bool, step;
+                          fallback=run)
+    try
+        _earned_consume_loop!(d, run, class, ordinal, fail_fast, step, fallback)
+    finally
+        if class === :worker && Base.Threads.atomic_sub!(d.live_feeders, 1) == 1 && isready(d.jobs)
+            # No feeder is left to drain the queue, so parked threads must.
+            d.allowed_locals[] = d.locals
+        end
+    end
+    return nothing
+end
+
+function _earned_consume_loop!(d::_EarnedDispatch, run, class::Symbol, ordinal::Int, fail_fast::Bool, step, fallback)
     while true
         fail_fast && d.stop[] && return nothing
         if class === :local
             # ponytail: a parked thread polls; use a Condition if it shows in profiles.
             while ordinal > d.allowed_locals[]
                 isready(d.jobs) || return nothing
+                fail_fast && d.stop[] && return nothing
                 sleep(0.02)
             end
         else
@@ -88,14 +121,23 @@ function _earned_consume!(d::_EarnedDispatch, run, class::Symbol, ordinal::Int, 
             return nothing
         end
         index, seed = job
-        sample = _stamp_finished(run(index, seed))
+        pool_failed = false
+        sample = try
+            _stamp_finished(run(index, seed))
+        catch err
+            class === :worker || rethrow()
+            pool_failed = true
+            _pool_failed!(d, err)
+            _stamp_finished(fallback(index, seed))
+        end
         d.samples[index] = sample
         Base.Threads.atomic_add!(d.done, 1)
-        class === :worker && Base.Threads.atomic_add!(d.worker_done, 1)
+        class === :worker && !pool_failed && Base.Threads.atomic_add!(d.worker_done, 1)
         if fail_fast && !sample.success
             d.stop[] = true
             return nothing
         end
+        pool_failed && return nothing
         step()
         # A sample rarely yields, so without this the task that starts the
         # pool, and the workers' feeders, would wait for the queue to drain.
@@ -167,9 +209,10 @@ function _earned_join!(d::_EarnedDispatch, f, workers::Int, features::OuterRoute
         _dispatch_trace_enabled() && println(
             "[earned] pool joined workers=$(length(active)) locals=$(d.allowed_locals[]) " *
             "startup=$(round(_seconds_since(t0); digits=2))s remaining=$(Base.n_avail(d.jobs))")
+        d.live_feeders[] = length(active)
         for (ordinal, _) in enumerate(active)
             run = (index, seed) -> remotecall_fetch(runner, caching_pool, index, seed)
-            push!(d.pool_tasks, Base.Threads.@spawn _earned_consume!(d, run, :worker, ordinal, fail_fast, step))
+            push!(d.pool_tasks, Base.Threads.@spawn _earned_consume!(d, run, :worker, ordinal, fail_fast, step; fallback=runner))
         end
     end
     return nothing

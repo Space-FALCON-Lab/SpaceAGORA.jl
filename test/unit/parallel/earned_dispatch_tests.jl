@@ -107,4 +107,45 @@ end
     end
 end
 
+# A hang regresses to a timeout instead of stalling the suite.
+finishes(tasks; seconds=30.0) = timedwait(() -> all(istaskdone, tasks), seconds) === :ok
+
+@testset "a fail-fast stop releases the parked threads" begin
+    d = SC._EarnedDispatch(collect(1:50), 2)
+    d.allowed_locals[] = 0                      # the pool took every core
+    run = SC._make_dispatch_runner(x -> x)
+    tasks = [Threads.@spawn SC._earned_consume!(d, run, :local, k, true, () -> nothing) for k in 1:2]
+    sleep(0.1)
+    d.stop[] = true
+    @test finishes(tasks)
+end
+
+@testset "a feeder whose remote call throws hands its samples to the threads" begin
+    n = 20
+    d = SC._EarnedDispatch(collect(1:n), 2)
+    d.allowed_locals[] = 0
+    d.live_feeders[] = 1
+    local_run = SC._make_dispatch_runner(x -> 2x)
+    broken = (_, _) -> throw(ErrorException("worker died"))
+    feeder = Threads.@spawn SC._earned_consume!(d, broken, :worker, 1, false, () -> nothing;
+                                                fallback=local_run)
+    locals = [Threads.@spawn SC._earned_consume!(d, local_run, :local, k, false, () -> nothing) for k in 1:2]
+    @test finishes([feeder; locals])
+    @test [s.value for s in d.samples] == 2 .* (1:n)
+    @test !d.workers_open[]
+    @test d.allowed_locals[] == d.locals
+    @test !d.kept
+end
+
+@testset "a sample error from a feeder is a sample failure, not a pool failure" begin
+    d = SC._EarnedDispatch(collect(1:4), 1)
+    d.live_feeders[] = 1
+    failing = SC._make_dispatch_runner(_ -> error("bad sample"))
+    feeder = Threads.@spawn SC._earned_consume!(d, failing, :worker, 1, true, () -> nothing)
+    @test finishes([feeder])
+    @test d.workers_open[]
+    @test d.stop[]
+    @test !d.samples[1].success
+end
+
 end # module

@@ -177,7 +177,21 @@ end
 # subsequent `remotecall_wait` closures defined inside the package work
 # normally, since SpaceAGORA.ParallelProcess now exists on the worker to
 # resolve against.
+# A worker outlives a coordinator that dies without running its exit hooks
+# (SIGKILL, the OOM killer): Distributed does not notice, and the worker sits
+# idle holding its memory. Measured on trx50 2026-12-12: 115 idle pool workers
+# at about 1.7 GB each after a benchmark series. The worker therefore exits
+# once its parent process is gone. Plain Base code, so it is installed before
+# SpaceAGORA loads and also covers a worker orphaned during its bootstrap.
+const _EXIT_WITH_PARENT = :(let parent = ccall(:getppid, Cint, ())
+    Timer(2.0; interval=2.0) do _
+        ccall(:getppid, Cint, ()) == parent || exit(0)
+    end
+    nothing
+end)
+
 function _bootstrap_process_worker!(worker::Int, project_path::String)::Nothing
+    Sys.isunix() && Distributed.remotecall_eval(Main, [worker], _EXIT_WITH_PARENT)
     Distributed.remotecall_eval(Main, [worker], :(using SpaceAGORA))
     _preload_worker_packages!(worker)
     # GRAMSuite is a weak/optional dependency (only in [weakdeps]/[extras]),

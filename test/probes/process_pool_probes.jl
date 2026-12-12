@@ -33,6 +33,27 @@ end
         @test p1 isa ProcessPool
     end
 
+    Sys.isunix() && @testset "a worker exits when its coordinator is killed" begin
+        # The coordinator is a plain child Julia; SIGKILL runs no exit hook.
+        script = """
+            using Distributed
+            w = only(addprocs(1; exeflags=`--threads=1 --startup-file=no`))
+            remotecall_eval(Main, [w], $(repr(ParallelProcess._EXIT_WITH_PARENT)))
+            println(remotecall_fetch(getpid, w)); flush(stdout)
+            sleep(600)
+            """
+        coordinator = open(`$(Base.julia_cmd()) --startup-file=no -e $script`)
+        worker_pid = parse(Int32, readline(coordinator))
+        alive(pid) = ccall(:kill, Cint, (Int32, Cint), pid, 0) == 0
+        @test alive(worker_pid)
+        kill(coordinator, Base.SIGKILL)
+        deadline = time() + 20
+        while alive(worker_pid) && time() < deadline
+            sleep(0.5)
+        end
+        @test !alive(worker_pid)
+    end
+
     @testset "ensure_process_workers! real bootstrap" begin
         pool = ProcessPool(_WP_REPO_ROOT)
         try

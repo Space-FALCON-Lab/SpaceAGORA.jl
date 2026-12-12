@@ -159,6 +159,7 @@ default_weight = { other = 1.2 }
 "unit:parallel/flat_queue_predicates_tests.jl" = 0.12
 "unit:parallel/density_callback_light_work_tests.jl" = 0.09
 "unit:parallel/density_service_recipe_tests.jl" = 0.13
+"unit:parallel/earned_dispatch_tests.jl" = 0.05
 "unit:parallel/gram_memory_model_tests.jl" = 0.02
 "unit:parallel/inner_speedup_curve_outer_tests.jl" = 0.02
 "unit:parallel/inner_speedup_curve_tests.jl" = 0.02

@@ -9,6 +9,7 @@ using Distributed: remotecall_fetch, CachingPool
 include(joinpath(@__DIR__, "monte_carlo.jl"))
 include(joinpath(@__DIR__, "predictive_planner.jl"))
 include(joinpath(@__DIR__, "adaptive_routing.jl"))
+include(joinpath(@__DIR__, "earned_dispatch.jl"))
 include(joinpath(@__DIR__, "constellation_ensemble.jl"))
 include(joinpath(@__DIR__, "constellation_results.jl"))
 include(joinpath(@__DIR__, "monte_carlo_visualization.jl"))

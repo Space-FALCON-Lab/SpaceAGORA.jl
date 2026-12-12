@@ -70,9 +70,8 @@ const PP = SpaceAGORA.ParallelProfiles
         end
         @test result isa SC.MonteCarloResult
         @test length(result.successful) == 16
-        # With worker threads the plan is :threads; on a single-threaded run it
-        # falls through to :none. Neither is :process, which is the property
-        # under test.
+        # A short campaign never earns the pool's startup: :threads, or :none
+        # on a single-threaded run.
         @test result.route in (:threads, :none)
         # The process route must remain a CANDIDATE even though it is no longer
         # the default, or the planner could never rediscover it where it wins.
@@ -82,20 +81,30 @@ const PP = SpaceAGORA.ParallelProfiles
         )
     end
 
-    @testset "campaign still plans :process for native GRAM density" begin
-        # Native GRAM is not thread-safe, so there the process route is a
-        # correctness requirement rather than a performance preference, and
-        # _is_native_gram_point_density decides it before the Monte Carlo rule
-        # is consulted. This keeps the process path covered end-to-end now
-        # that analytic-density campaigns no longer exercise it.
+    @testset "native GRAM campaigns start on threads and still reach the pool" begin
+        # The default GRAM lock is process-wide, so native GRAM samples on
+        # threads are safe but serialized; whether the pool is worth starting
+        # is the earn rule's call, measured on the samples. A short campaign
+        # never earns it.
         tuning = PP.OuterRouteTuning(process_max_workers=2)
         features = SC.campaign_route_features(samples=16, density_family="gram_point", mission_time_s=1000.0)
         result = withenv("SPACEAGORA_PERF_HARDWARE_CLASS" => "large") do
             SC._run_campaign_adaptive(seed -> seed, 1:16; fail_fast=false, features=features, tuning=tuning)
         end
-        @test result isa SC.MonteCarloResult
         @test length(result.successful) == 16
-        @test result.threads <= 2
-        @test result.route === :process
+        @test result.route in (:threads, :none)
+        @test :process in PP.outer_route_candidates(
+            features; tuning=tuning, machine_class=:large,
+            threads_available=true, parallel_enabled=true
+        )
+        # The process dispatch itself, end to end, through a forced plan.
+        forced = withenv("SPACEAGORA_PERF_HARDWARE_CLASS" => "large") do
+            PP.with_forced_plan(campaign="process@w2") do
+                SC._run_campaign_adaptive(seed -> seed, 1:16; fail_fast=false, features=features, tuning=tuning)
+            end
+        end
+        @test length(forced.successful) == 16
+        @test forced.route === :process
+        @test forced.threads <= 2
     end
 end

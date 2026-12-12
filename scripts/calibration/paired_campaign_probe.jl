@@ -55,7 +55,7 @@ profile    = "smoke"
 # assess settling before interpreting the timed pairs as steady-state routing.
 warm_campaigns = 1
 # --src-runner dispatches each campaign through the SHIPPED campaign runner,
-# SimulationCampaigns.run_monte_carlo(threads=:auto), instead of the harness's
+# SimulationCampaigns.run_monte_carlo, instead of the harness's
 # own batch dispatcher. The harness resolves a route and then runs the batch
 # itself, so it never exercises the runner's campaign planner or its
 # process pool. Adaptive modes only.
@@ -150,7 +150,7 @@ function run_campaign_src(case_name::String, mode_name::String,
     cold_calib && _drop_calibration_memo!()
     seeds = [cfg.worker_seed + i - 1 for i in 1:mc_samples]
     base_seed = cfg.worker_seed
-    # outer_tasks=1: the runner sets SPACEAGORA_OUTER_PARALLEL_ACTIVE itself
+    # outer_tasks=1: the runner marks the run as inside an outer split itself
     # around its threaded workers, and refuses to route at all if it finds the
     # flag already set.
     env_pairs = ppc_mode_env_pairs(mode, cfg; outer_tasks=1)
@@ -175,7 +175,7 @@ function run_campaign_src(case_name::String, mode_name::String,
         trace_route && println("  [$(mode_name)] campaign start")
         SC = SpaceAGORA.SimulationCampaigns
         result = if mode.backend == "auto"
-            SC.run_monte_carlo(sample, seeds; threads=:auto, route_features=features,
+            SC.run_monte_carlo(sample, seeds; route_features=features,
                                route_tuning=tuning)
         elseif mode.backend == "threads"
             SC.run_monte_carlo(sample, seeds; threads=Threads.nthreads())

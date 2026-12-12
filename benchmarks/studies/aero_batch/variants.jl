@@ -123,9 +123,8 @@ function main()
     mode = ppc_mode_specs()[AB_MODE]
     cfg = PPCConfig(profile=AB_PROFILE_NAME, solver_mode=AB_SOLVER)
     envpairs = copy(ppc_mode_env_pairs(mode, cfg; outer_tasks=1))
-    if AB_RHS != "auto"
-        push!(envpairs, "SPACEAGORA_RHS_EXECUTION_MODE" => AB_RHS)
-    end
+    # A pinned RHS plan is a forced plan field, not a variable.
+    rhs_forced = AB_RHS == "auto" ? (;) : (rhs_mode=PPC_RHS_MODE_SYMBOLS[AB_RHS],)
 
     @printf("host=%s threads=%d cases=%s profile=%s solver=%s rhs_mode=%s parallel_mode=%s\n",
             gethostname(), Threads.nthreads(), join(AB_CASES, ","),
@@ -137,7 +136,7 @@ function main()
     # below are post-JIT. The warm-up solves are never timed and never dumped.
     if AB_WARMUP
         for key in AB_CASES
-            ppc_with_envpairs(mode, envpairs) do
+            ppc_with_envpairs(mode, envpairs; outer_tasks=1, rhs_forced...) do
                 ab_solve(key, "test")
             end
         end
@@ -146,7 +145,7 @@ function main()
 
     rows = Dict{String, Vector{NamedTuple}}()
     for rep in 1:AB_REPEATS, key in AB_CASES
-        r = ppc_with_envpairs(mode, envpairs) do
+        r = ppc_with_envpairs(mode, envpairs; outer_tasks=1, rhs_forced...) do
             ab_solve(key, AB_PROFILE_NAME)
         end
         if !isempty(AB_DUMP) && rep == 1

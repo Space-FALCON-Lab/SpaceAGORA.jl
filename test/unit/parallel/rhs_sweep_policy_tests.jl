@@ -1,5 +1,6 @@
 using Test
 using SpaceAGORA
+include(joinpath(@__DIR__, "..", "..", "helpers", "withenv_plan.jl"))
 const SEng = SpaceAGORA.SimulationEngine
 
 @testset "skip-by-prediction decision is pure and off by default" begin
@@ -143,16 +144,16 @@ end
     @test f(nothing, 3.0e8, true) == 3.0e8
     @test f(Dict{String, Any}(), 3.0e8, true) == 3.0e8
     # unset: on under the adaptive policy, off otherwise; explicit values win both ways
-    withenv("SPACEAGORA_RHS_CALIBRATE_SWEEP_NS_FLOOR" => nothing, "SPACEAGORA_PARALLEL_POLICY_ADAPTIVE" => "1") do
+    withenv_plan("SPACEAGORA_RHS_CALIBRATE_SWEEP_NS_FLOOR" => nothing) do
         @test SEng._rhs_calibrate_sweep_ns_floor()
     end
-    withenv("SPACEAGORA_RHS_CALIBRATE_SWEEP_NS_FLOOR" => nothing, "SPACEAGORA_PARALLEL_POLICY_ADAPTIVE" => nothing) do
+    withenv_plan("SPACEAGORA_RHS_CALIBRATE_SWEEP_NS_FLOOR" => nothing; adaptive = false) do
         @test !SEng._rhs_calibrate_sweep_ns_floor()
     end
-    withenv("SPACEAGORA_RHS_CALIBRATE_SWEEP_NS_FLOOR" => "0", "SPACEAGORA_PARALLEL_POLICY_ADAPTIVE" => "1") do
+    withenv_plan("SPACEAGORA_RHS_CALIBRATE_SWEEP_NS_FLOOR" => "0") do
         @test !SEng._rhs_calibrate_sweep_ns_floor()
     end
-    withenv("SPACEAGORA_RHS_CALIBRATE_SWEEP_NS_FLOOR" => "1", "SPACEAGORA_PARALLEL_POLICY_ADAPTIVE" => nothing) do
+    withenv_plan("SPACEAGORA_RHS_CALIBRATE_SWEEP_NS_FLOOR" => "1"; adaptive = false) do
         @test SEng._rhs_calibrate_sweep_ns_floor()
     end
     # store path: second (cheap) sweep keeps the first sweep's sweep_ns when on
@@ -194,13 +195,12 @@ end
 end
 
 @testset "A/B confirmation: env parsing, off unchanged, kept, demoted, heuristic skip, restart" begin
-    withenv("SPACEAGORA_RHS_CALIBRATE_CONFIRM" => nothing, "SPACEAGORA_RHS_CALIBRATE_CONFIRM_SOLVES" => nothing,
-            "SPACEAGORA_RHS_CALIBRATE_CONFIRM_MARGIN" => nothing, "SPACEAGORA_PARALLEL_POLICY_ADAPTIVE" => "1") do
+    withenv_plan("SPACEAGORA_RHS_CALIBRATE_CONFIRM" => nothing, "SPACEAGORA_RHS_CALIBRATE_CONFIRM_SOLVES" => nothing, "SPACEAGORA_RHS_CALIBRATE_CONFIRM_MARGIN" => nothing) do
         @test SEng._rhs_calibrate_confirm()   # unset + adaptive policy: on
         withenv("SPACEAGORA_RHS_CALIBRATE_CONFIRM" => "0") do
             @test !SEng._rhs_calibrate_confirm()
         end
-        withenv("SPACEAGORA_PARALLEL_POLICY_ADAPTIVE" => nothing) do
+        withenv_plan(; adaptive = false) do
             @test !SEng._rhs_calibrate_confirm()   # unset, not adaptive: off
         end
         @test SEng._rhs_calibrate_confirm_solves() == 2

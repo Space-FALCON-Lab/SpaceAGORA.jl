@@ -27,21 +27,37 @@ history; it does not verify the older record after the fact. Clearing a
 checkpoint also removes the active history file, and leaves the renamed
 copies in place.
 
+### No parallel flag; removed variables warn
+
+Parallel execution is the default and serial is a policy outcome, so there is
+nothing to switch on:
+
+- `SolverConfig(parallel=)`, `run_monte_carlo(...; parallel=, threads=)` and
+  `run_constellation_ensemble(...; threads=)` are removed. Scripts that still
+  pass them run, with one warning per process, and the keyword is ignored. For a
+  fixed worker count use `MonteCarloSpec(threads=N)`; for exactly serial runs
+  start Julia with `--threads=1`.
+- `SPACEAGORA_PARALLEL_PROFILE` (including the `R0` serial switch), the
+  per-surface `SPACEAGORA_*_PARALLEL` modes, `SPACEAGORA_RHS_EXECUTION_MODE`,
+  the `SPACEAGORA_PARALLEL_POLICY_*` and `SPACEAGORA_PREDICTIVE_*` variables,
+  the outer-route and regret variables, and the GRAM pool threshold variables
+  are no longer read. If one is set, the first run warns once, naming it.
+  `SPACEAGORA_CORE_BUDGET` and `SPACEAGORA_MEMORY_BUDGET_GB` remain.
+
 ### Machine calibration constants are no longer measured
 
 The predictive campaign planner is removed, and with it the per-machine cost
-constants only it read. Campaigns started with `threads=:auto` or
-`SolverConfig(parallel=true)` start on threads and start the process pool only
+constants only it read. Campaigns start on threads and start the process pool only
 when the remaining work earns its startup, so there is nothing to calibrate:
 
-- `SolverConfig(parallel=true)` no longer measures constants on its first run,
+- A run no longer measures constants on its first run,
   and `scripts/calibration/calibrate_machine.jl` is deleted. Existing
   `output/parallel_policy_state/cost_constants_*.toml` files are ignored and can
   be removed.
 - `SPACEAGORA_COST_CONSTANTS_PATH`, `SPACEAGORA_CAMPAIGN_CORRECTIONS`,
   `SPACEAGORA_CAMPAIGN_CORRECTIONS_PATH`, the
   `SPACEAGORA_CAMPAIGN_CORRECTION_*` variables, the `SPACEAGORA_PREDICTIVE_*`
-  tuning variables (all except `SPACEAGORA_PREDICTIVE_FORCE_PLAN`) and
+  tuning variables, `SPACEAGORA_PREDICTIVE_FORCE_PLAN` and
   `SPACEAGORA_INNER_CURVE_SUPERLINEAR_SLACK` are no longer read.
 - `PredictivePlannerConfig`, `PredictivePlan`, `PredictivePlanning` and
   `predictive_plan` are no longer exported from `SimulationCampaigns`.

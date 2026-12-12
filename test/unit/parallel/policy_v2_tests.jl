@@ -1,6 +1,7 @@
 using Test
 using SpaceAGORA
 
+include(joinpath(@__DIR__, "..", "..", "helpers", "withenv_plan.jl"))
 # SPACEAGORA_PARALLEL_POLICY_V2 / profile R7: the revised inner-policy and
 # outer-route behaviours, each asserted against the shipped behaviour it
 # replaces so the switch is demonstrably the only difference.
@@ -16,28 +17,17 @@ function _v2_feat(; samples = 64)
     )
 end
 
-@testset "The flag's policy carries the V2 switch and the adaptive policy" begin
-    withenv("SPACEAGORA_PARALLEL_POLICY_V2" => nothing, "SPACEAGORA_PARALLEL_POLICY_ADAPTIVE" => nothing) do
-        @test !PP.policy_v2_enabled() && !PP.adaptive_policy_enabled()
-        PPr.with_flag_policy() do
-            @test PP.policy_v2_enabled() && PP.adaptive_policy_enabled()
-            @test PP.snapshot_policy_decision_env().policy_v2
-            @test PPr.OuterRouteTuning().mc_route_by_core_budget
-        end
-        @test !PP.policy_v2_enabled() && !PP.adaptive_policy_enabled()
+@testset "The policy is on by default and a forced plan turns it off" begin
+    @test PP.policy_v2_enabled() && PP.adaptive_policy_enabled()
+    @test PP.snapshot_policy_decision_env().policy_v2
+    @test PPr.OuterRouteTuning().mc_route_by_core_budget
+    withenv("SPACEAGORA_PARALLEL_POLICY_V2" => "0") do   # removed variable: ignored
+        @test PP.policy_v2_enabled()
     end
-end
-
-@testset "The switch is snapshotted, default off" begin
-    withenv("SPACEAGORA_PARALLEL_POLICY_V2" => nothing) do
-        @test !PP.policy_v2_enabled()
+    PPr.with_forced_plan(adaptive = false) do
+        @test !PP.policy_v2_enabled() && !PP.adaptive_policy_enabled()
         @test !PP.snapshot_policy_decision_env().policy_v2
         @test !PPr.OuterRouteTuning().mc_route_by_core_budget
-    end
-    withenv("SPACEAGORA_PARALLEL_POLICY_V2" => "1") do
-        @test PP.policy_v2_enabled()
-        @test PP.snapshot_policy_decision_env().policy_v2
-        @test PPr.OuterRouteTuning().mc_route_by_core_budget
     end
 end
 
@@ -79,9 +69,9 @@ end
             (3, 4, :process), (2, 6, :process), (1, 12, :process),
             (12, 12, :process), (8, 12, :process)]
     for (t, w, expect) in rows
-        revised = PPr.OuterRouteTuning(mc_route_by_core_budget = true,
+        revised = PPr.OuterRouteTuning(mixed_dispatch = false, mc_route_by_core_budget = true,
                                        process_max_workers = w, outer_thread_budget = t)
-        shipped = PPr.OuterRouteTuning(mc_route_by_core_budget = false,
+        shipped = PPr.OuterRouteTuning(mixed_dispatch = false, mc_route_by_core_budget = false,
                                        process_max_workers = w, outer_thread_budget = t)
         for class in (:medium, :small)
             # The rule is the same on every machine class under V2: the class
@@ -93,9 +83,9 @@ end
         @test PPr.default_outer_route(feat; tuning = shipped, machine_class = :medium,
                                       threads_available = t > 1) === (t > 1 ? :threads : :process)
     end
-    wide = PPr.OuterRouteTuning(mc_route_by_core_budget = true,
+    wide = PPr.OuterRouteTuning(mixed_dispatch = false, mc_route_by_core_budget = true,
                                 process_max_workers = 12, outer_thread_budget = 4)
-    narrow = PPr.OuterRouteTuning(mc_route_by_core_budget = false,
+    narrow = PPr.OuterRouteTuning(mixed_dispatch = false, mc_route_by_core_budget = false,
                                   process_max_workers = 12, outer_thread_budget = 4)
     # A small machine with a wide pool takes the process route under V2, and
     # the process arm is a candidate there; the shipped rule still never
@@ -117,9 +107,9 @@ end
 
 @testset "Memory bounds the process route under V2" begin
     feat = _v2_feat()
-    wide = PPr.OuterRouteTuning(mc_route_by_core_budget = true, memory_aware = true,
+    wide = PPr.OuterRouteTuning(mixed_dispatch = false, mc_route_by_core_budget = true, memory_aware = true,
                                 process_max_workers = 12, outer_thread_budget = 4)
-    shipped = PPr.OuterRouteTuning(mc_route_by_core_budget = false, memory_aware = false,
+    shipped = PPr.OuterRouteTuning(mixed_dispatch = false, mc_route_by_core_budget = false, memory_aware = false,
                                    process_max_workers = 12, outer_thread_budget = 4)
     # Plenty of memory: the core comparison decides, as before.
     withenv("SPACEAGORA_MEMORY_BUDGET_GB" => "1024", "SPACEAGORA_PERF_WORKER_MEMORY_GB" => "0.001") do
@@ -162,22 +152,22 @@ end
             @test PPr.usable_core_budget() == 3
             @test PPr.memory_worker_cap() >= 3
             # The request binds when it is below the core budget.
-            withenv("SPACEAGORA_PARALLEL_POLICY_V2" => "1", "SPACEAGORA_PERF_PROCS" => "2") do
+            withenv_plan("SPACEAGORA_PERF_PROCS" => "2") do
                 @test PPr.OuterRouteTuning().process_max_workers == 2
             end
             # Cores bind when the request exceeds them.
-            withenv("SPACEAGORA_PARALLEL_POLICY_V2" => "1", "SPACEAGORA_PERF_PROCS" => "10") do
+            withenv_plan("SPACEAGORA_PERF_PROCS" => "10") do
                 @test PPr.OuterRouteTuning().process_max_workers == 3
             end
             # An unusable request leaves the other two bounds in charge.
             for raw in ("junk", "0", "-1")
-                withenv("SPACEAGORA_PARALLEL_POLICY_V2" => "1", "SPACEAGORA_PERF_PROCS" => raw) do
+                withenv_plan("SPACEAGORA_PERF_PROCS" => raw) do
                     @test PPr.OuterRouteTuning().process_max_workers == 3
                 end
             end
             # Without V2 the cap is the core budget alone: neither memory nor
             # the request applies.
-            withenv("SPACEAGORA_PARALLEL_POLICY_V2" => nothing, "SPACEAGORA_PERF_PROCS" => "2") do
+            withenv_plan("SPACEAGORA_PERF_PROCS" => "2"; adaptive = false) do
                 @test PPr.OuterRouteTuning().process_max_workers == 3
             end
         end
@@ -186,14 +176,14 @@ end
             @test PPr.memory_worker_cap() == 0
             # Memory is applied before the request: a request of two cannot
             # raise a cap that memory has already cut to the one-worker floor.
-            withenv("SPACEAGORA_PARALLEL_POLICY_V2" => "1", "SPACEAGORA_PERF_PROCS" => "2") do
+            withenv_plan("SPACEAGORA_PERF_PROCS" => "2") do
                 @test PPr.OuterRouteTuning().process_max_workers == 1
             end
-            withenv("SPACEAGORA_PARALLEL_POLICY_V2" => "1", "SPACEAGORA_PERF_PROCS" => "junk") do
+            withenv_plan("SPACEAGORA_PERF_PROCS" => "junk") do
                 @test PPr.OuterRouteTuning().process_max_workers == 1
             end
             # And without V2 memory is not consulted at all.
-            withenv("SPACEAGORA_PARALLEL_POLICY_V2" => nothing, "SPACEAGORA_PERF_PROCS" => "2") do
+            withenv_plan("SPACEAGORA_PERF_PROCS" => "2"; adaptive = false) do
                 @test PPr.OuterRouteTuning().process_max_workers == 3
             end
         end
@@ -206,14 +196,10 @@ end
 
 @testset "The per-call width is the static one with or without V2" begin
     if Threads.nthreads() >= 4
-        env_v2 = withenv("SPACEAGORA_PARALLEL_POLICY_V2" => "1",
-                         "SPACEAGORA_PARALLEL_POLICY_ADAPTIVE" => "1",
-                         "SPACEAGORA_INNER_THREAD_BUDGET" => nothing) do
+        env_v2 = withenv_plan("SPACEAGORA_INNER_THREAD_BUDGET" => nothing) do
             PP.snapshot_policy_decision_env()
         end
-        env_r5 = withenv("SPACEAGORA_PARALLEL_POLICY_V2" => nothing,
-                         "SPACEAGORA_PARALLEL_POLICY_ADAPTIVE" => "1",
-                         "SPACEAGORA_INNER_THREAD_BUDGET" => nothing) do
+        env_r5 = withenv_plan("SPACEAGORA_INNER_THREAD_BUDGET" => nothing; adaptive = false) do
             PP.snapshot_policy_decision_env()
         end
         PP.with_policy_context() do
@@ -226,6 +212,7 @@ end
         PP.with_policy_context() do
             d = PP.thread_policy_decision(8; mode = :auto, threshold = 1,
                                           source = :r5_probe, env = env_r5)
+            @test !d.adaptive_enabled
             @test d.use_threads
             @test d.allotment == env_r5.inner_thread_budget
         end

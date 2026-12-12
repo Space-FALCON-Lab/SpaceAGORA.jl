@@ -1,6 +1,7 @@
 using Test
 using SpaceAGORA
 
+include(joinpath(@__DIR__, "..", "..", "helpers", "withenv_plan.jl"))
 # A threaded outer split must tell each concurrent sample its share of the
 # thread pool. Left unset, a sample resolves its inner budget to the WHOLE pool
 # and, under the V2 static width rule, threads its callbacks at that width
@@ -19,8 +20,7 @@ end
 
 @testset "an outer split advertises the per-sample share" begin
     n = Base.Threads.nthreads()
-    withenv("SPACEAGORA_INNER_THREAD_BUDGET" => nothing,
-            "SPACEAGORA_OUTER_PARALLEL_ACTIVE" => nothing) do
+    withenv_plan("SPACEAGORA_INNER_THREAD_BUDGET" => nothing) do
         view = split_view(8)
         @test view.outer
         @test view.budget == max(1, fld(n, 8))
@@ -61,14 +61,13 @@ end
     n = Base.Threads.nthreads()
     probe = seed -> (budget = PPol.effective_inner_thread_budget(),
                      outer  = PPol.outer_parallel_active())
-    withenv("SPACEAGORA_INNER_THREAD_BUDGET" => nothing,
-            "SPACEAGORA_OUTER_PARALLEL_ACTIVE" => nothing) do
+    withenv_plan("SPACEAGORA_INNER_THREAD_BUDGET" => nothing) do
         # Serial: no split, no advertisement.
-        r1 = SCamp.run_monte_carlo(probe, [1]; threads = 1)
+        r1 = SCamp.run_monte_carlo(probe, SCamp.MonteCarloSpec(seeds = [1], threads = 1))
         @test r1.samples[1].value.outer == false
         @test r1.samples[1].value.budget == n
         if n >= 2
-            r2 = SCamp.run_monte_carlo(probe, 1:4; threads = 2)
+            r2 = SCamp.run_monte_carlo(probe, SCamp.MonteCarloSpec(seeds = 1:4, threads = 2))
             for s in r2.samples
                 @test s.value.outer == true
                 @test s.value.budget == max(1, fld(n, 2))

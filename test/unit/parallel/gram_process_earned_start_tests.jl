@@ -8,6 +8,7 @@ module GramProcessEarnedStartTests
 using Test
 using SpaceAGORA
 
+include(joinpath(@__DIR__, "..", "..", "helpers", "withenv_plan.jl"))
 const SM = SpaceAGORA.SimulationModel
 const EM = SM.EnvironmentModels
 const CB = SM.SimulationCallbacks
@@ -166,8 +167,7 @@ end
 end
 
 @testset "the callback starts the service only for a run that repays it" begin
-    withenv("SPACEAGORA_GRAM_PROCESS_POOL" => "auto", "SPACEAGORA_GRAM_PROCESS_POOL_WORKERS" => "2",
-            "SPACEAGORA_OUTER_PARALLEL_ACTIVE" => nothing) do
+    withenv_plan("SPACEAGORA_GRAM_PROCESS_POOL" => "auto", "SPACEAGORA_GRAM_PROCESS_POOL_WORKERS" => "2") do
         clean!()
         width = CB._gram_process_width()
         startup = CB._gram_process_startup_estimate(width, false)
@@ -204,8 +204,7 @@ end
 end
 
 @testset "a ready service joins the trial against the decided route" begin
-    withenv("SPACEAGORA_GRAM_PROCESS_POOL" => "auto", "SPACEAGORA_GRAM_PROCESS_POOL_WORKERS" => "2",
-            "SPACEAGORA_OUTER_PARALLEL_ACTIVE" => nothing) do
+    withenv_plan("SPACEAGORA_GRAM_PROCESS_POOL" => "auto", "SPACEAGORA_GRAM_PROCESS_POOL_WORKERS" => "2") do
         clean!()
         try
             lock(CB._GRAM_PROCESS_LOCK) do

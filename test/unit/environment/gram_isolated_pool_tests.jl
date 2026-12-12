@@ -13,6 +13,7 @@ module GramIsolatedPoolTests
 # runs everywhere.
 using Test
 using SpaceAGORA
+include(joinpath(@__DIR__, "..", "..", "helpers", "withenv_plan.jl"))
 using StaticArrays
 
 const SM = SpaceAGORA.SimulationModel
@@ -77,7 +78,7 @@ function wind_guard_params()
     return (args=(environment_model=(EI=600.0, planet=(T_ref=200.0,)),
                   mission_configuration=(keplerian=true,)),
             shared_buffers=(gram_isolated_pool_models=EM.GRAMAtmosphereModel[],
-                            gram_isolated_pool_locks=ReentrantLock[], gram_pool_build_s=Ref(NaN),
+                            gram_isolated_pool_locks=ReentrantLock[], gram_pool_build_s=Ref(NaN), gram_serial_batch_s=Ref(Inf),
                             callback_env_config=Ref(CB._snapshot_callback_env_config())))
 end
 
@@ -342,10 +343,7 @@ else
             @test_throws ArgumentError EM._gram_core_wind_is_history_dependent(POOL_MODEL.core)
         end
         function callback_samples(pool_mode)
-            withenv("SPACEAGORA_GRAM_ISOLATED_POOL" => pool_mode,
-                    "SPACEAGORA_DENSITY_BATCH_PARALLEL" => "on",
-                    "SPACEAGORA_DENSITY_CALLBACK_PARALLEL" => "off",
-                    "SPACEAGORA_GRAM_WIND_MODE" => "perturbed") do
+            withenv_plan("SPACEAGORA_GRAM_ISOLATED_POOL" => pool_mode, "SPACEAGORA_DENSITY_BATCH_PARALLEL" => "on", "SPACEAGORA_GRAM_WIND_MODE" => "perturbed"; density=:off) do
                 original, _ = pool_params(4)
                 env = SM.EnvironmentModel(planet=original.environment_model.planet,
                     EI=600.0, density_model=deepcopy(POOL_MODEL), wind=true,
@@ -382,10 +380,7 @@ else
                 thermal_model=original.environment_model.thermal_model,
                 ephemerides_model=SM.SimpleEphemeridesModel())
             args = SM.SimConfig._with_configuration(original; environment_model=env)
-            withenv("SPACEAGORA_GRAM_ISOLATED_POOL" => "auto",
-                    "SPACEAGORA_DENSITY_BATCH_PARALLEL" => "on",
-                    "SPACEAGORA_DENSITY_CALLBACK_PARALLEL" => "on",
-                    "SPACEAGORA_GRAM_WIND_MODE" => "nominal") do
+            withenv_plan("SPACEAGORA_GRAM_ISOLATED_POOL" => "auto", "SPACEAGORA_DENSITY_BATCH_PARALLEL" => "on", "SPACEAGORA_GRAM_WIND_MODE" => "nominal"; density=:on) do
                 p = SM.ODEParams(n_sats=n, args=args)
                 p.shared_buffers.et_start[] = SM.ephemerides_epoch_seconds(env.ephemerides_model, args.initial_time)
                 p.shared_buffers.callback_env_config[] = CB._snapshot_callback_env_config()
@@ -547,22 +542,20 @@ else
                 gram_perturbation_scales=(0.0, 0.0, 0.0, 0.0))
             function solve(rhs_mode, pool)
                 env = ("SPACEAGORA_DENSITY_FREEZE_PER_STEP" => "off",
-                       "SPACEAGORA_RHS_EXECUTION_MODE" => rhs_mode,
                        "SPACEAGORA_GRAM_ISOLATED_POOL" => pool,
                        "SPACEAGORA_GRAM_PROCESS_POOL" => "off",
-                       # Four spacecraft are below the policy's width floor,
-                       # which would decline the pool at run time.
-                       "SPACEAGORA_DENSITY_CALLBACK_PARALLEL" => "on",
                        "SPACEAGORA_GRAM_WIND_MODE" => "nominal")
-                withenv(env...) do
+                # Four spacecraft are below the policy's width floor, which
+                # would decline the pool at run time: force the density surface on.
+                withenv(env...) do; SpaceAGORA.ParallelProfiles.with_forced_plan(; rhs_mode=rhs_mode, density=:on) do
                     PRE_RS.reset_native_lock_stats!()
                     args = wind_case_args(nominal; n=4, mission_time=30.0, wind=false)
                     sol = SpaceAGORA.run_simulation(args; isolate_state=false, return_solution=true)
                     calls = PRE_RS.native_lock_stats_snapshot().sites.gram_density.acquisitions
                     return (t=copy(sol.t), u=collect(sol.u[end]), calls=calls)
-                end
+                end; end
             end
-            for rhs_mode in ("satellite", "flat")
+            for rhs_mode in (:satellite_batch, :flat_constellation_effector_queue)
                 serial = solve(rhs_mode, "off")
                 pooled = solve(rhs_mode, "on")
                 @test serial.calls > 0

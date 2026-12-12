@@ -1,6 +1,7 @@
 using Test
 using SpaceAGORA
 
+include(joinpath(@__DIR__, "..", "..", "helpers", "withenv_plan.jl"))
 # `allow_inner_with_outer` is permission, not instruction.
 #
 # Nested under an active outer split, the shipped rule threaded the inner work
@@ -16,11 +17,7 @@ using SpaceAGORA
 
 const PP = SpaceAGORA.SimulationModel.ParallelPolicy
 
-_nit_env(; v2::Bool, budget::Union{Nothing, Int}) = withenv(
-    "SPACEAGORA_PARALLEL_POLICY_V2" => v2 ? "1" : nothing,
-    "SPACEAGORA_PARALLEL_POLICY_ADAPTIVE" => "1",
-    "SPACEAGORA_INNER_THREAD_BUDGET" => budget === nothing ? nothing : string(budget),
-) do
+_nit_env(; v2::Bool, budget::Union{Nothing, Int}) = withenv_plan("SPACEAGORA_INNER_THREAD_BUDGET" => budget === nothing ? nothing : string(budget); adaptive=(v2 ? nothing : false)) do
     PP.snapshot_policy_decision_env()
 end
 

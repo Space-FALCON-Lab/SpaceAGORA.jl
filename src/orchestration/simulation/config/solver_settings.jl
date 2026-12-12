@@ -66,48 +66,44 @@ kept so existing constructor calls still work.
 
 # Parallel execution
 
-`parallel = true` is the one switch for parallel execution. It lets SpaceAGORA
-choose how to use the threads Julia was started with, for this run only:
+Parallel execution is the default and is not configured here. SpaceAGORA
+chooses, for each run, how to use the threads Julia was started with
+(`julia --threads=auto`), and serial is one of the choices:
 
 - a single `run_simulation` call threads its callbacks, effectors and
-  right-hand side where the adaptive inner policy predicts a gain;
-- `run_constellation_ensemble` (whose members carry this configuration) and
-  `run_monte_carlo(...; parallel=true)` start samples on threads and add process
-  workers only when the remaining work earns their startup.
+  right-hand side where the policy predicts a gain;
+- `run_constellation_ensemble` and `run_monte_carlo` start samples on threads
+  and add process workers only when the remaining work earns their startup.
 
-Start Julia with threads (`julia --threads=auto`) for the flag to have
-anything to use. Settings are scoped
-to the call: nothing is left behind in the process environment afterwards.
-With `parallel = false` (the default) behavior is unchanged: runs and
-campaigns are serial unless a thread count is given explicitly.
+Settings are scoped to the call: nothing is left behind in the process
+environment afterwards. The only limits are the machine's:
+`SPACEAGORA_CORE_BUDGET` and `SPACEAGORA_MEMORY_BUDGET_GB` cap the cores and the
+memory a job may use, for example on a shared workstation.
 
-```julia
-args = SimulationConfiguration(...; solver_config=SolverConfig(parallel=true))
-run_simulation(args)
-```
+`SolverConfig(parallel=...)` was removed. The keyword is still accepted: it is
+ignored, with a one-time warning.
 """
-Base.@kwdef struct SolverConfig
-    solver_mode::Symbol = :tsit5
-    maxiters::Union{Nothing, Int} = nothing
-    symplectic_dt_s::Union{Nothing, Float64} = nothing
-    gravity_backbone_dt_s::Union{Nothing, Float64} = nothing
-    split_imex_solver::Symbol = :kencarp4
-    multirate_slow_dt_s::Union{Nothing, Float64} = nothing
-    multirate_fast_substeps::Int = 8
-    multirate_slow_solver::Symbol = :tsit5
-    multirate_fast_solver::Symbol = :auto_stiff
-    auto_stiff_gravity_tsit5::Bool = true
-    auto_stiff_switch_max::Int = 50
-    parallel::Bool = false
+struct SolverConfig
+    solver_mode::Symbol
+    maxiters::Union{Nothing, Int}
+    symplectic_dt_s::Union{Nothing, Float64}
+    gravity_backbone_dt_s::Union{Nothing, Float64}
+    split_imex_solver::Symbol
+    multirate_slow_dt_s::Union{Nothing, Float64}
+    multirate_fast_substeps::Int
+    multirate_slow_solver::Symbol
+    multirate_fast_solver::Symbol
+    auto_stiff_gravity_tsit5::Bool
+    auto_stiff_switch_max::Int
 
     function SolverConfig(solver_mode, maxiters, symplectic_dt_s, gravity_backbone_dt_s,
                           split_imex_solver, multirate_slow_dt_s, multirate_fast_substeps,
                           multirate_slow_solver, multirate_fast_solver, auto_stiff_gravity_tsit5,
-                          auto_stiff_switch_max, parallel)
+                          auto_stiff_switch_max)
         cfg = new(solver_mode, maxiters, symplectic_dt_s, gravity_backbone_dt_s,
                   split_imex_solver, multirate_slow_dt_s, multirate_fast_substeps,
                   multirate_slow_solver, multirate_fast_solver, auto_stiff_gravity_tsit5,
-                  auto_stiff_switch_max, parallel)
+                  auto_stiff_switch_max)
         cfg.solver_mode === :symplectic && throw(ArgumentError(
             "SolverConfig.solver_mode=:symplectic is not supported: " * _SYMPLECTIC_MODE_MESSAGE))
         _check_solver_name("solver_mode", cfg.solver_mode, _SOLVER_MODES)
@@ -121,6 +117,25 @@ Base.@kwdef struct SolverConfig
         _check_positive("multirate_slow_dt_s", cfg.multirate_slow_dt_s)
         return cfg
     end
+end
+
+# `parallel` was a field until parallel execution became the default. Callers
+# that still pass it keep working: the keyword is dropped with a one-time
+# warning. The keyword constructor is written by hand rather than by `@kwdef`
+# so that it can take the extra keyword.
+function SolverConfig(; parallel=nothing, solver_mode=:tsit5, maxiters=nothing,
+                      symplectic_dt_s=nothing, gravity_backbone_dt_s=nothing,
+                      split_imex_solver=:kencarp4, multirate_slow_dt_s=nothing,
+                      multirate_fast_substeps=8, multirate_slow_solver=:tsit5,
+                      multirate_fast_solver=:auto_stiff, auto_stiff_gravity_tsit5=true,
+                      auto_stiff_switch_max=50)
+    parallel === nothing || ParallelProfiles.warn_removed_setting_once(
+        "SolverConfig(parallel=)",
+        "parallel execution is the default and the policy chooses serial or parallel for each run.")
+    return SolverConfig(solver_mode, maxiters, symplectic_dt_s, gravity_backbone_dt_s,
+                        split_imex_solver, multirate_slow_dt_s, multirate_fast_substeps,
+                        multirate_slow_solver, multirate_fast_solver, auto_stiff_gravity_tsit5,
+                        auto_stiff_switch_max)
 end
 
 # 2.3. Integration Tolerances

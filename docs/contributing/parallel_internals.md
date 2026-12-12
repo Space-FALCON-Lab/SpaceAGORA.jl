@@ -1,56 +1,60 @@
 # Parallel runtime internals
 
-This page documents the machinery that `SolverConfig(parallel=true)` drives:
-the routing and policy settings and the environment variables behind them.
-They are kept for the paper benchmark harness, which needs fixed routes to
-reproduce its measurements, and for diagnosing performance. None of it is a supported interface, and it may
-change without notice; users should start from
+This page documents the machinery behind the default parallel policy: the
+routing and policy settings and the scoped plan that pins them. They are kept
+for the paper benchmark harness, which needs fixed routes to reproduce its
+measurements, and for diagnosing performance. None of it is a supported
+interface, and it may change without notice; users should start from
 [Parallel Execution](../src/user/parallel_execution.md). The routing functions
 are not exported; reach them as `SpaceAGORA.ParallelProfiles.<name>`.
 
 ## Runtime controls
 
-The parallel runtime is controlled along these axes:
+Parallel execution is the default and there is no flag. The runtime decides
+along these axes, and each can be pinned only by a forced plan
+(`ParallelProfiles.with_forced_plan`), never by an environment variable:
 
-| Axis | Values | Set with | Purpose |
-|---|---|---|---|
-| Outer route | `none`, `threads`, `process`, `auto` | the campaign runner's `threads` keyword (an integer or `:auto`) or `parallel=true`; `SPACEAGORA_PERF_PARALLEL_BACKEND` for the benchmark harness | Whether campaign or constellation work runs serially, on Julia threads, or on process workers |
-| Callback and effector modes | `off`, `auto`, `on` | `SPACEAGORA_DENSITY_CALLBACK_PARALLEL`, `SPACEAGORA_CONTROL_CALLBACK_PARALLEL`, `SPACEAGORA_THERMAL_CALLBACK_PARALLEL`, `SPACEAGORA_MULTIBODY_PARALLEL`, `SPACEAGORA_EFFECTOR_PARALLEL` | Inner parallelism of the density, control and thermal callbacks, the multibody work and the dynamic effectors |
-| RHS execution mode | `auto`, `serial`, `satellite`, `per_satellite`, `flat` | `SPACEAGORA_RHS_EXECUTION_MODE` | The dominant threading strategy of the right-hand side |
-| Inner scheduler | `static`, `dynamic` | `SPACEAGORA_PARALLEL_POLICY_INNER_SCHEDULER` | Fixed worker assignment or dynamic work stealing |
-| Adaptive policy | `0`, `1` | `SPACEAGORA_PARALLEL_POLICY_ADAPTIVE` | Lets measured run times adjust worker counts and route choices |
+| Axis | Forced-plan field | Purpose |
+|---|---|---|
+| Outer route | `campaign` | Whether campaign or constellation work runs serially, on Julia threads, or on process workers |
+| Callback and effector modes | `density`, `control`, `thermal`, `multibody`, `effector`, `rhs_batch` (`:off`, `:auto`, `:on`) | Inner parallelism of the density, control and thermal callbacks, the multibody work, the dynamic effectors and the batched RHS terms |
+| RHS execution mode | `rhs_mode`, `rhs_width` | The dominant threading strategy of the right-hand side and its width |
+| Inner scheduler | `scheduler` (`:static`, `:dynamic`) | Fixed worker assignment or dynamic work stealing |
+| Adaptive policy | `adaptive` | `false` turns off the measured adjustment of worker counts and route choices |
+| Enclosing split | `outer_active` | Pretend the run sits inside an outer split |
+| GRAM route, trial, machine | `gram_route`, `trial`, `cores`, `memory_gb` | The GRAM route, the pre-solve trial on or off, and a pretend machine |
 
-`SPACEAGORA_PERF_PARALLEL_BACKEND` is read only by the benchmark harness
-(`benchmarks/studies/performance_runtime_analysis/`). The package itself takes the outer route from the campaign runners'
-keywords.
+`ParallelProfiles.serial_plan()` returns the exactly serial plan: serial RHS,
+width one, every inner mode off, the adaptive policy and the pre-solve trial
+off. It is the harness's `serial` mode, and the baseline the default policy is
+compared against.
 
-On a machine with many cores running a multi-satellite campaign, start with
-`auto` outer routing, `auto` inner modes and the default `auto` RHS execution
-mode. Check the results against a forced serial run before using them in a
-performance study.
+Two environment variables bound the policy, because they describe the machine
+and not a route: `SPACEAGORA_CORE_BUDGET` and `SPACEAGORA_MEMORY_BUDGET_GB`.
+The other `SPACEAGORA_*` parallelism variables of earlier releases
+(`SPACEAGORA_PARALLEL_PROFILE`, the `*_PARALLEL` surface modes,
+`SPACEAGORA_RHS_EXECUTION_MODE`, `SPACEAGORA_PARALLEL_POLICY_*`, the
+`SPACEAGORA_PREDICTIVE_*` tuning, the outer-route, regret and GRAM pool
+threshold variables) are removed. They warn once per process, naming each, and
+are ignored; the list is in `routing/removed_settings.jl`.
 
 ## How a run is told what to do
 
 Parallelism decisions travel in the run, not in the process environment:
 
-- `SolverConfig(parallel=true)` sets a scoped policy
-  (`ParallelProfiles.with_flag_policy`) around one run or campaign. Under it
-  every inner mode is `auto`, the adaptive policy and
-  `SPACEAGORA_PARALLEL_POLICY_V2` are on, the inner scheduler is `static` and
-  no outer split is assumed, whatever the shell exported. The policy is
-  inherited by the tasks the run spawns and is gone when the run returns.
+- With nothing forced, every inner mode is `auto`, the adaptive policy is on,
+  the inner scheduler is `static` and no outer split is assumed, whatever the
+  shell exported.
 - A campaign that runs samples side by side declares an outer split to them
   (`ParallelProfiles.with_outer_split`): each sample sees an active split and
-  an inner thread budget of at most its share of the thread pool.
+  an inner thread budget of at most its share of the thread pool. A process
+  worker, and any run inside a split, counts as inside an outer split
+  (`ParallelProfiles.inside_outer_split`).
 - The benchmark harness and tests force a plan with
-  `ParallelProfiles.with_forced_plan` (campaign route and width, RHS mode and
-  width, GRAM route, the pre-solve trial on or off, a pretend machine). The
-  harness's static baselines (`outer_threads`, `outer_process`, `inner_only`,
-  `outer_inner_static`) run the default RHS plan with the trial forced off.
-
-Outside those scopes the `SPACEAGORA_*` variables in the tables above are read
-as before. Setting `SPACEAGORA_PARALLEL_PROFILE=R0` forces a serial
-right-hand side; any other value only names the run in the telemetry.
+  `ParallelProfiles.with_forced_plan`. The plan is inherited by the tasks the
+  run spawns and is gone when the run returns. The harness's static baselines
+  (`outer_threads`, `outer_process`, `inner_only`, `outer_inner_static`) run
+  the default RHS plan with the adaptive policy and the trial forced off.
 
 `R4`, `R5` and `R6`, the earlier adaptive generations (the outer-route bandit,
 persistent hints with a measured-reward width chooser, and the V2 switch on
@@ -65,17 +69,16 @@ some dynamic effectors and at least two active spacecraft
 (`_calibrate_rhs_plan_if_needed!` in `engine/rhs_calibration.jl`), and reuses
 a cached result when one exists.
 
-### The V2 switch
+### The default policy
 
-`SolverConfig(parallel=true)` turns on `SPACEAGORA_PARALLEL_POLICY_V2`; the
-harness's static modes leave it off, so a paired comparison of
-`outer_inner_static` against `predictive` includes the switch. Under it:
+The default policy includes the V2 behaviours below; the harness's static modes
+force `adaptive=false`, so a paired comparison of `outer_inner_static` against
+`predictive` includes them. Under it:
 
 - A Monte Carlo campaign defaults to the outer route that finishes it in fewer
   rounds of concurrent samples. The process route counts its affordable
   workers plus the coordinator's spare threads, which it also fills with
-  samples (mixed dispatch; `SPACEAGORA_PARALLEL_MIXED_DISPATCH=0` turns that
-  off); the threads route counts the thread budget. `SPACEAGORA_PERF_PROCS`
+  samples (mixed dispatch, which a forced `adaptive=false` turns off); the threads route counts the thread budget. `SPACEAGORA_PERF_PROCS`
   caps the pool. A campaign too small to amortize a dispatch round stays on
   threads, and native GRAM point density takes the process route, as it does
   without the switch.
@@ -125,69 +128,38 @@ uses only this campaign's own measurements; nothing is calibrated per machine or
 persisted between runs. The dispatcher is
 `src/orchestration/simulation/campaigns/earned_dispatch.jl`.
 
-## Environment variables
+## Pinning a route for validation
 
-For CLI runs or scripted batches, set the controls before Julia starts. The
-examples run in the examples environment; prepare it once with
-`julia --startup-file=no examples/setup.jl`. In a POSIX shell:
+The remaining controls are read when `run_simulation` starts. To force an
+exactly serial baseline for validation, run under the serial plan:
 
-```bash
-export SPACEAGORA_DENSITY_CALLBACK_PARALLEL=auto
-export SPACEAGORA_CONTROL_CALLBACK_PARALLEL=auto
-export SPACEAGORA_THERMAL_CALLBACK_PARALLEL=auto
-export SPACEAGORA_MULTIBODY_PARALLEL=auto
-export SPACEAGORA_EFFECTOR_PARALLEL=auto
-export SPACEAGORA_RHS_BATCH_PARALLEL=auto
-export SPACEAGORA_RHS_EXECUTION_MODE=auto
-export SPACEAGORA_RHS_CALIBRATE=auto
-export SPACEAGORA_PARALLEL_POLICY_ADAPTIVE=1
-julia --project=examples examples/AGORA_Basic_Quickstart.jl
-```
-
-In PowerShell write each line as `$env:SPACEAGORA_EFFECTOR_PARALLEL = "auto"`,
-and in `cmd.exe` as `set SPACEAGORA_EFFECTOR_PARALLEL=auto`.
-
-To force a serial baseline for validation:
-
-```bash
-export SPACEAGORA_DENSITY_CALLBACK_PARALLEL=off
-export SPACEAGORA_CONTROL_CALLBACK_PARALLEL=off
-export SPACEAGORA_THERMAL_CALLBACK_PARALLEL=off
-export SPACEAGORA_MULTIBODY_PARALLEL=off
-export SPACEAGORA_EFFECTOR_PARALLEL=off
-export SPACEAGORA_RHS_BATCH_PARALLEL=off
-export SPACEAGORA_RHS_EXECUTION_MODE=serial
-export SPACEAGORA_RHS_CALIBRATE=off
-export SPACEAGORA_PARALLEL_POLICY_ADAPTIVE=0
-julia --project=examples examples/AGORA_Basic_Quickstart.jl
+```julia
+using SpaceAGORA
+SpaceAGORA.ParallelProfiles.with_forced_plan(; SpaceAGORA.ParallelProfiles.serial_plan()...) do
+    run_simulation(args)
+end
 ```
 
 In automatic mode the effector loop runs serially while at most one satellite
-is active, which avoids per-step task overhead.
-`SPACEAGORA_EFFECTOR_PARALLEL=on` forces threading when the remaining
-eligibility checks allow it. Threaded and serial evaluation give bit-identical
-results either way.
+is active, which avoids per-step task overhead. Threaded and serial evaluation
+give bit-identical results within one RHS execution route.
 
-That guarantee holds within one RHS execution route. The flat constellation
-route (`SPACEAGORA_RHS_EXECUTION_MODE=flat`, also one of the candidates the
-start-up calibration sweep may pick for two or more satellites) evaluates the
-batched gravity terms through SIMD kernels and sums the contributions in a
-different order, so its trajectories agree with the serial and per-satellite
-routes to rounding, not bit for bit. For runs that must be reproducible across
-machines and thread counts, pin the route and skip the sweep:
-
-```bash
-export SPACEAGORA_RHS_CALIBRATE=off
-export SPACEAGORA_RHS_EXECUTION_MODE=per_satellite   # or serial
-```
+That guarantee holds within one route. The flat constellation route (also one
+of the candidates the start-up calibration sweep may pick for two or more
+satellites) evaluates the batched gravity terms through SIMD kernels and sums
+the contributions in a different order, so its trajectories agree with the
+serial and per-satellite routes to rounding, not bit for bit. For runs that
+must be reproducible across machines and thread counts, force the route
+(`rhs_mode=:per_satellite_effector_reduce` or `:serial`) and skip the sweep
+(`trial=false`, or `SPACEAGORA_RHS_CALIBRATE=off`).
 
 To run several scenarios with different settings in one process, scope the
-variables with `withenv`. The parallelism and cache settings are read once,
-when `run_simulation` starts, into a run-scoped snapshot (together with any
-active `SimulationEngineConfig` overrides), so the right-hand side and the
-callbacks never read `ENV` during integration. Wrap the whole `run_simulation`
-call in `withenv`; changing a variable while a run is in flight does not
-affect that run.
+variables that remain with `withenv`. The parallelism and cache settings are
+read once, when `run_simulation` starts, into a run-scoped snapshot (together
+with any active `SimulationEngineConfig` overrides), so the right-hand side and
+the callbacks never read `ENV` during integration. Wrap the whole
+`run_simulation` call in `withenv`; changing a variable while a run is in flight
+does not affect that run.
 
 Per-step solution storage is kept only when something reads the trajectory:
 `return_solution=true`, or the gravity-backbone split mode. Otherwise the
@@ -201,15 +173,14 @@ interpolant stages) per accepted step, and the before and after saves of
 continuous events; the per-step housekeeping callbacks (planet frame, density
 and thermal samples, quaternion projection) add no saves of their own.
 
-## Adaptive campaign routing (`threads=:auto`)
+## Adaptive campaign routing
 
-`parallel=true` passes `threads=:auto` to the campaign runners.
-Passed directly, without the flag, `threads=:auto` uses the same dispatcher
-(see the section above). In the fragment below,
+The campaign runners use the dispatcher described above by default; a fixed
+width is available through `MonteCarloSpec(threads=N)`. In the fragment below,
 `make_config_for_seed` and `args` stand for your own configuration code:
 
 ```julia
-result = run_monte_carlo(1:100; threads=:auto,
+result = run_monte_carlo(1:100;
                          route_features=SpaceAGORA.SimulationCampaigns.campaign_route_features(
                              samples=100, n_sats=1,
                              density_family="exponential",
@@ -219,7 +190,7 @@ result = run_monte_carlo(1:100; threads=:auto,
 end
 
 # Constellation ensembles derive their features from the configuration itself:
-result = run_constellation_ensemble(args; threads=:auto, return_solution=true)
+result = run_constellation_ensemble(args; return_solution=true)
 ```
 
 `SpaceAGORA.SimulationCampaigns.campaign_route_features` describes the
@@ -234,9 +205,8 @@ split to its samples with an inner thread budget of `nthreads() ÷ workers`
 (or the budget you exported in `SPACEAGORA_INNER_THREAD_BUDGET`, if narrower), so
 per-sample inner threading and the outer campaign split the thread pool instead of
 oversubscribing it. The split is a scoped value, not an environment variable: only
-the samples of that campaign see it. A nested adaptive campaign (an `:auto` campaign
-running inside another campaign's worker, or under
-`SPACEAGORA_OUTER_PARALLEL_ACTIVE=1`) yields to the enclosing split: it runs serially.
+the samples of that campaign see it. A nested adaptive campaign (a campaign
+running inside another campaign's worker, or under a forced `outer_active=true`) yields to the enclosing split: it runs serially.
 
 The spherical-harmonics gravity SIMD batch runs on every right-hand-side
 evaluation rather than once per sample, and its own nested worker batch

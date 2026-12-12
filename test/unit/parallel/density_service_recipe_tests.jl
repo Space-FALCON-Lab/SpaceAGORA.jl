@@ -6,6 +6,7 @@ using Logging
 using StaticArrays
 using SpaceAGORA
 
+include(joinpath(@__DIR__, "..", "..", "helpers", "withenv_plan.jl"))
 const PP = SpaceAGORA.ParallelProcess
 # What the coordinator sends and remembers for a model: its constructor
 # arguments plus this process's SPICE kernels in load order.
@@ -256,9 +257,7 @@ batch(kwargs; hs=[11.0, 12.0, 13.0]) = PP.density_batch_remote(
             end
             PP._DENSITY_ATEXIT_REGISTERED[] = true
             try
-                withenv("SPACEAGORA_GRAM_PROCESS_POOL" => "on",
-                        "SPACEAGORA_GRAM_PROCESS_POOL_WORKERS" => "1",
-                        "SPACEAGORA_OUTER_PARALLEL_ACTIVE" => nothing) do
+                withenv_plan("SPACEAGORA_GRAM_PROCESS_POOL" => "on", "SPACEAGORA_GRAM_PROCESS_POOL_WORKERS" => "1") do
                     model = EM.GRAMAtmosphereModel(nothing, ReentrantLock(), bad)
                     rho, temp = fill(-1.0, 4), fill(-2.0, 4)
                     winds = fill(SVector(-3.0, -3.0, -3.0), 4)
@@ -318,9 +317,7 @@ batch(kwargs; hs=[11.0, 12.0, 13.0]) = PP.density_batch_remote(
             end
             PP._DENSITY_ATEXIT_REGISTERED[] = true
             try
-                withenv("SPACEAGORA_GRAM_PROCESS_POOL" => "on",
-                        "SPACEAGORA_GRAM_PROCESS_POOL_WORKERS" => "1",
-                        "SPACEAGORA_OUTER_PARALLEL_ACTIVE" => nothing) do
+                withenv_plan("SPACEAGORA_GRAM_PROCESS_POOL" => "on", "SPACEAGORA_GRAM_PROCESS_POOL_WORKERS" => "1") do
                     r = recipe(seed=31)
                     model = EM.GRAMAtmosphereModel(nothing, ReentrantLock(), r)
                     @test isempty(PP.density_service_failures())
@@ -395,8 +392,7 @@ batch(kwargs; hs=[11.0, 12.0, 13.0]) = PP.density_batch_remote(
             rho, temp, winds = [-1.0], [-2.0], [SVector(-3.0, -3.0, -3.0)]
             existing = copy(PP.density_process_pool().workers)
             processes = procs()
-            withenv("SPACEAGORA_GRAM_PROCESS_POOL" => "on",
-                    "SPACEAGORA_OUTER_PARALLEL_ACTIVE" => nothing) do
+            withenv_plan("SPACEAGORA_GRAM_PROCESS_POOL" => "on") do
                 @test_logs min_level=Logging.Warn begin
                     @test !CB._gram_process_pool_batch_eval!(rho, temp, winds, raw,
                         [11.0], [0.0], [0.0], 0.0, true, nothing)
@@ -468,9 +464,7 @@ function with_local_density_pool(f, mode::String)
     end
     PP._DENSITY_ATEXIT_REGISTERED[] = true
     try
-        withenv("SPACEAGORA_GRAM_PROCESS_POOL" => mode,
-                "SPACEAGORA_GRAM_PROCESS_POOL_WORKERS" => "1",
-                "SPACEAGORA_OUTER_PARALLEL_ACTIVE" => nothing) do
+        withenv_plan("SPACEAGORA_GRAM_PROCESS_POOL" => mode, "SPACEAGORA_GRAM_PROCESS_POOL_WORKERS" => "1") do
             f()
         end
     finally

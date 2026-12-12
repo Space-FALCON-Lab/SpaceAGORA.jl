@@ -4,6 +4,7 @@ using LinearAlgebra
 using StaticArrays
 using SpaceAGORA
 
+include(joinpath(@__DIR__, "..", "..", "helpers", "withenv_plan.jl"))
 const RWM = SpaceAGORA.SimulationModel
 
 @testset "ReactionWheelMomentum" begin
@@ -181,6 +182,7 @@ end
 # No native GRAM, SPICE assets, output files or performance measurements required.
 module ReactionWheelMomentumIntegrationTests
 using Test
+include(joinpath(@__DIR__, "..", "..", "helpers", "withenv_plan.jl"))
 using LinearAlgebra
 using StaticArrays
 using ComponentArrays
@@ -262,10 +264,7 @@ function run_recorded(args)
         SaveField(:wheel_h, saved_wheel_momentum; per_satellite=true),
     ]
     recorder = TrajectoryRecorder(args; save_fields=fields)
-    metadata = withenv(
-        "SPACEAGORA_RHS_EXECUTION_MODE"=>"serial",
-        "SPACEAGORA_RHS_CALIBRATE"=>"off", "SPACEAGORA_RHS_IDENTIFY"=>"0",
-    ) do
+    metadata = withenv_plan("SPACEAGORA_RHS_CALIBRATE"=>"off", "SPACEAGORA_RHS_IDENTIFY"=>"0"; rhs_mode=:serial) do
         # Intentionally omit isolate_state: this tests the public default.
         run_simulation(args; return_solver_metadata=true, visualization=false,
             extra_callbacks=(get_trajectory_recorder_callback(recorder),))
@@ -347,7 +346,7 @@ end
     u = SE.build_initial_conditions(args)
     serial_p = ODEParams(n_sats=2, args=deepcopy(args))
     serial_du = zero(u)
-    serial_p.shared_buffers.rhs_env_config[] = withenv("SPACEAGORA_RHS_EXECUTION_MODE"=>"serial") do
+    serial_p.shared_buffers.rhs_env_config[] = SpaceAGORA.ParallelProfiles.with_forced_plan(; rhs_mode=:serial) do
         SE._snapshot_rhs_plan_env_config()
     end
     SE.spacecraft_dynamics!(serial_du, u, serial_p, 1.25)

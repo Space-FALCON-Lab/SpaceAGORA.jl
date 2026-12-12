@@ -105,7 +105,7 @@ end
 end
 
 @inline function _density_callback_parallel_mode()::Symbol
-    return ParallelPolicy.policy_mode_env("SPACEAGORA_DENSITY_CALLBACK_PARALLEL")
+    return ParallelPolicy.policy_mode(:density)
 end
 
 @inline function _density_callback_thread_threshold()::Int
@@ -173,7 +173,7 @@ const _GRAM_ISOLATED_POOL_MIN_ITEMS = 2
 end
 
 @inline function _control_callback_parallel_mode()::Symbol
-    return ParallelPolicy.policy_mode_env("SPACEAGORA_CONTROL_CALLBACK_PARALLEL")
+    return ParallelPolicy.policy_mode(:control)
 end
 
 @inline function _control_callback_thread_threshold()::Int
@@ -185,10 +185,8 @@ end
 end
 
 @inline function _thermal_callback_parallel_mode()::Symbol
-    if ParallelPolicy.flag_policy_active() || haskey(ENV, "SPACEAGORA_THERMAL_CALLBACK_PARALLEL")
-        return ParallelPolicy.policy_mode_env("SPACEAGORA_THERMAL_CALLBACK_PARALLEL")
-    end
-    return _density_callback_parallel_mode()
+    ParallelPolicy.forced_plan().thermal === nothing && return _density_callback_parallel_mode()
+    return ParallelPolicy.policy_mode(:thermal)
 end
 
 @inline function _thermal_callback_thread_threshold()::Int

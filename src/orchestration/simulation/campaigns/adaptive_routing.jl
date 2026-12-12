@@ -1030,7 +1030,7 @@ function _run_campaign_adaptive(
     if ParallelPolicy.outer_parallel_active()
         return run_monte_carlo(f, MonteCarloSpec(seeds=seed_values, threads=1, fail_fast=fail_fast))
     end
-    return _run_campaign_predictive(
+    return _run_campaign_earned(
         f, seed_values,
         _campaign_features_for_routing(features, length(seed_values)),
         tuning; fail_fast=fail_fast)

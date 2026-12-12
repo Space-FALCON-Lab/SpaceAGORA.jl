@@ -1,0 +1,100 @@
+module EarnedDispatchTests
+
+# The campaign allocation: threads first, the process pool only when the
+# remaining work earns its startup, withdrawn when it is measured slower.
+# No test here starts a worker; the join is driven through the dispatch state.
+
+using Test
+using SpaceAGORA
+
+const SC = SpaceAGORA.SimulationCampaigns
+const PP = SpaceAGORA.ParallelProfiles
+
+const T = Threads.nthreads()
+
+@testset "a short campaign runs on threads and never starts the pool" begin
+    pool_before = length(SC.campaign_process_pool().workers)
+    n = max(2, T)
+    r = SC.run_monte_carlo(x -> 2x, 1:n; threads=:auto)
+    @test [s.value for s in r.samples] == 2 .* (1:n)
+    @test r.threads == (T > 1 ? min(n, T) : 1)
+    @test r.route in (:threads, :none)
+    @test length(SC.campaign_process_pool().workers) == pool_before
+end
+
+@testset "one sample runs serially" begin
+    r = SC.run_monte_carlo(x -> x, [7]; threads=:auto)
+    @test r.threads == 1
+    @test r.samples[1].value == 7
+end
+
+@testset "an unearned pool leaves every sample on threads, in order" begin
+    saved = SC._POOL_STARTUP_S[]
+    SC._POOL_STARTUP_S[] = 1.0e9
+    try
+        n = 4T + 3
+        r = SC.run_monte_carlo(x -> x + 1, 1:n; threads=:auto)
+        @test [s.value for s in r.samples] == (1:n) .+ 1
+        @test r.route in (:threads, :none)
+    finally
+        SC._POOL_STARTUP_S[] = saved
+    end
+end
+
+@testset "the earn rule prices a warm pool at zero" begin
+    pool = SC.campaign_process_pool()
+    @test SC._pool_startup_estimate(pool, length(pool.workers)) == 0.0
+    @test SC._pool_startup_estimate(pool, length(pool.workers) + 1) > 0.0
+end
+
+# Drives the compare phase with fabricated rates: a pool slower than the
+# threads by more than the margin is withdrawn and the parked threads return.
+function compared(threads_rate, mixed_samples, mixed_seconds)
+    d = SC._EarnedDispatch(collect(1:100), 4)
+    d.phase = :compare
+    d.threads_rate = threads_rate
+    d.workers = [101, 102]
+    d.allowed_locals[] = 1
+    d.window_done = 0
+    d.window_ns = time_ns() - round(UInt64, mixed_seconds * 1e9)
+    d.done[] = mixed_samples
+    SC._earned_step!(d, (_, _) -> false)
+    return d
+end
+
+@testset "the pool is kept only where it is measured faster" begin
+    slow = compared(10.0, 4, 1.0)     # 4/s against 10/s
+    @test !slow.kept
+    @test !slow.workers_open[]
+    @test slow.allowed_locals[] == 4
+    @test slow.phase === :final
+    fast = compared(10.0, 40, 1.0)    # 40/s against 10/s
+    @test fast.kept
+    @test fast.workers_open[]
+    @test fast.allowed_locals[] == 1
+end
+
+@testset "the first wave decides whether to start the pool" begin
+    d = SC._EarnedDispatch(collect(1:20), 4)
+    asked = Ref{Any}(nothing)
+    d.done[] = 3
+    SC._earned_step!(d, (rem, rate) -> (asked[] = (rem, rate); true))
+    @test asked[] === nothing                   # wave not finished
+    d.done[] = 4
+    for _ in 1:4; take!(d.jobs); end
+    SC._earned_step!(d, (rem, rate) -> (asked[] = (rem, rate); true))
+    @test asked[][1] == 16
+    @test d.phase === :starting
+end
+
+@testset "a forced campaign plan replaces the decision" begin
+    r = PP.with_forced_plan(campaign="threads@w1") do
+        SC.run_monte_carlo(x -> x, 1:6; threads=:auto)
+    end
+    @test r.threads == 1
+    @test_throws ArgumentError PP.with_forced_plan(campaign="pool@3") do
+        SC.run_monte_carlo(x -> x, 1:6; threads=:auto)
+    end
+end
+
+end # module

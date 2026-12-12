@@ -119,50 +119,6 @@ end
     @test forced.makespan == expected.makespan
 end
 
-@testset "a forced campaign neither folds nor saves the corrections" begin
-    path = joinpath(mktempdir(), "campaign_corrections_forced.toml")
-    seeds = collect(1:8)
-    # A pool of two is affordable, so the campaign loads the corrections; the
-    # forced serial plan then runs without ever spawning a worker.
-    features = FPCamp.campaign_route_features(samples = length(seeds), n_sats = 1,
-                                              density_family = "exponential", mission_time_s = 1.0e6)
-    tuning = FPPP.OuterRouteTuning(process_max_workers = 2, process_workers_resident = 0,
-                                   memory_aware = false, mixed_dispatch = false,
-                                   mc_route_by_core_budget = true)
-    result = nothing
-    FPCamp.reset_campaign_corrections!()
-    try
-        out = mktemp() do tmp, io
-            redirect_stdout(io) do
-                withenv("SPACEAGORA_CAMPAIGN_DISPATCH_TRACE" => "1",
-                        "SPACEAGORA_PREDICTIVE_INNER_CURVE" => "0",
-                        "SPACEAGORA_CAMPAIGN_CORRECTIONS" => "on",
-                        "SPACEAGORA_CAMPAIGN_CORRECTIONS_PATH" => path,
-                        FP_VAR => "none@w1+l0") do
-                    result = FPCamp.run_monte_carlo(x -> x + 1, seeds; threads = :auto,
-                                                    route_features = features,
-                                                    route_tuning = tuning)
-                end
-            end
-            close(io)
-            read(tmp, String)
-        end
-        @test [s.value for s in result.samples] == seeds .+ 1
-        # The precondition: the shape had a pool, so corrections were in play.
-        @test occursin("pool=2", out)
-        @test occursin("corrections=on", out)
-        @test occursin("[predictive] forced none@w1+l0", out)
-        @test !occursin("[predictive] corrections campaigns=", out)
-        @test !isfile(path)
-        withenv("SPACEAGORA_CAMPAIGN_CORRECTIONS" => "on",
-                "SPACEAGORA_CAMPAIGN_CORRECTIONS_PATH" => path) do
-            @test FPCamp.campaign_corrections().campaigns == 0
-        end
-    finally
-        FPCamp.reset_campaign_corrections!()
-    end
-end
-
 @testset "a single consumer on one thread runs the sample as the serial route does" begin
     probe(_) = (ADAPTIVE = ENV["SPACEAGORA_PARALLEL_POLICY_ADAPTIVE"],
                 CALIB = ENV["SPACEAGORA_RHS_CALIBRATE"],

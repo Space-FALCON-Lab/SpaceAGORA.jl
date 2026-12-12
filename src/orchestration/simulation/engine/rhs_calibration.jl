@@ -74,7 +74,7 @@
 # The sweep covers (scheduler x allotment) for the flat route, not allotment
 # alone. The scheduler used to come from SPACEAGORA_PARALLEL_POLICY_INNER_SCHEDULER
 # and was therefore a profile constant the sweep held fixed while it optimised
-# around it: R5 declares `dynamic`, which costs an atomic RMW per chunk on work
+# around it: the deleted R5 profile declared `dynamic`, which costs an atomic RMW per chunk on work
 # items that are uniform by construction, and calibration could not discover
 # that `static` was faster for the same allotment.
 

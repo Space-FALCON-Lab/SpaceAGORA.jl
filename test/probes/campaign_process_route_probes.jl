@@ -81,18 +81,19 @@ const PP = SpaceAGORA.ParallelProfiles
         )
     end
 
-    @testset "native GRAM campaigns start on threads and still reach the pool" begin
+    @testset "native GRAM campaigns use a warm pool, and otherwise start on threads" begin
         # The default GRAM lock is process-wide, so native GRAM samples on
-        # threads are safe but serialized; whether the pool is worth starting
-        # is the earn rule's call, measured on the samples. A short campaign
-        # never earns it.
+        # threads are safe but serialized. A warm pool is used at once; a cold
+        # one only when the earn rule says so, which a short campaign never does.
         tuning = PP.OuterRouteTuning(process_max_workers=2)
         features = SC.campaign_route_features(samples=16, density_family="gram_point", mission_time_s=1000.0)
-        result = withenv("SPACEAGORA_PERF_HARDWARE_CLASS" => "large") do
+        run_gram() = withenv("SPACEAGORA_PERF_HARDWARE_CLASS" => "large") do
             SC._run_campaign_adaptive(seed -> seed, 1:16; fail_fast=false, features=features, tuning=tuning)
         end
+        warm_before = length(SC.campaign_process_pool().workers) >= 2
+        result = run_gram()
         @test length(result.successful) == 16
-        @test result.route in (:threads, :none)
+        @test (result.route === :process) == warm_before
         @test :process in PP.outer_route_candidates(
             features; tuning=tuning, machine_class=:large,
             threads_available=true, parallel_enabled=true
@@ -106,5 +107,6 @@ const PP = SpaceAGORA.ParallelProfiles
         @test length(forced.successful) == 16
         @test forced.route === :process
         @test forced.threads <= 2
+        @test run_gram().route === :process     # the pool is warm now
     end
 end

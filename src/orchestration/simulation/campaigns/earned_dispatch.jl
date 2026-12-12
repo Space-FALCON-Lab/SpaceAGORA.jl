@@ -34,6 +34,7 @@ mutable struct _EarnedDispatch
     const jobs::Channel{Tuple{Int, Any}}
     const samples::Vector{Union{Nothing, MonteCarloSampleResult}}
     const locals::Int
+    const first_check::Int   # samples done before the earn check
     const allowed_locals::Base.Threads.Atomic{Int}
     const workers_open::Base.Threads.Atomic{Bool}
     const stop::Base.Threads.Atomic{Bool}
@@ -53,14 +54,14 @@ mutable struct _EarnedDispatch
     finished::Bool
 end
 
-function _EarnedDispatch(seeds::Vector, locals::Int)
+function _EarnedDispatch(seeds::Vector, locals::Int; first_check::Int=locals)
     jobs = Channel{Tuple{Int, Any}}(length(seeds))
     for (index, seed) in enumerate(seeds)
         put!(jobs, (index, seed))
     end
     close(jobs)
     return _EarnedDispatch(
-        jobs, Vector{Union{Nothing, MonteCarloSampleResult}}(nothing, length(seeds)), locals,
+        jobs, Vector{Union{Nothing, MonteCarloSampleResult}}(nothing, length(seeds)), locals, first_check,
         Base.Threads.Atomic{Int}(locals), Base.Threads.Atomic{Bool}(true),
         Base.Threads.Atomic{Bool}(false), Base.Threads.Atomic{Int}(0), Base.Threads.Atomic{Int}(0),
         time_ns(), ReentrantLock(),
@@ -105,7 +106,7 @@ end
 # The decision points, run by the consumer that finished a sample.
 function _earned_step!(d::_EarnedDispatch, start_pool)
     lock(d.lock) do
-        if d.phase === :threads && d.done[] >= d.locals
+        if d.phase === :threads && d.done[] >= d.first_check
             remaining = Base.n_avail(d.jobs)
             rate = d.done[] / _seconds_since(d.started_ns)
             d.threads_rate = rate
@@ -175,8 +176,9 @@ function _earned_join!(d::_EarnedDispatch, f, workers::Int, features::OuterRoute
 end
 
 function _dispatch_earned(f, seeds::Vector, locals::Int, pool_cap::Int,
-                          features::OuterRouteFeatures, tuning::OuterRouteTuning; fail_fast::Bool)
-    d = _EarnedDispatch(seeds, locals)
+                          features::OuterRouteFeatures, tuning::OuterRouteTuning;
+                          fail_fast::Bool, first_check::Int=locals)
+    d = _EarnedDispatch(seeds, locals; first_check=first_check)
     pool = campaign_process_pool()
     trace = _dispatch_trace_enabled()
     local step
@@ -253,10 +255,22 @@ function _run_campaign_earned(f, seeds::Vector, features::OuterRouteFeatures,
         threads_available=nthreads > 1, parallel_enabled=true)
     pool_cap = :process in candidates ? min(ParallelProfiles.effective_process_workers(features, tuning), n) : 0
     locals = min(n, nthreads)
+    # Native GRAM under the process-wide lock serializes its density calls across
+    # threads. A warm pool costs nothing to use, so such a campaign goes straight
+    # to it: a sample a thread has taken cannot move, and a one-wave campaign
+    # leaves nothing for a pool that joins later. Cold, the threads start and the
+    # earn check runs after the first sample.
+    serialized = ParallelProfiles._is_native_gram_point_density(features) && _gram_lock_scope() === :global
     if n == 1 || (locals == 1 && pool_cap < 2)
         return run_monte_carlo(f, MonteCarloSpec(seeds=seeds, threads=1, fail_fast=fail_fast))
     end
+    if serialized && pool_cap >= 2 && _pool_startup_estimate(campaign_process_pool(), pool_cap) == 0.0
+        plan = (route=:process, threads=pool_cap, inner_thread_budget=max(1, fld(nthreads, pool_cap)),
+                local_slots=0, gc_first=true)
+        return _run_campaign_with_route_env(f, MonteCarloSpec(seeds=seeds, threads=pool_cap, fail_fast=fail_fast), plan)
+    end
     return withenv(outer_split_env_pairs(locals)...) do
-        _dispatch_earned(f, seeds, locals, pool_cap, features, tuning; fail_fast=fail_fast)
+        _dispatch_earned(f, seeds, locals, pool_cap, features, tuning;
+                         fail_fast=fail_fast, first_check=serialized ? 1 : locals)
     end
 end

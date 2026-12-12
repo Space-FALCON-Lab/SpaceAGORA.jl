@@ -87,6 +87,16 @@ end
     @test d.phase === :starting
 end
 
+@testset "a lock-serialized campaign is checked after its first sample" begin
+    d = SC._EarnedDispatch(collect(1:20), 4; first_check=1)
+    asked = Ref{Any}(nothing)
+    d.done[] = 1
+    take!(d.jobs)
+    SC._earned_step!(d, (rem, rate) -> (asked[] = (rem, rate); true))
+    @test asked[][1] == 19
+    @test d.locals == 4
+end
+
 @testset "a forced campaign plan replaces the decision" begin
     r = PP.with_forced_plan(campaign="threads@w1") do
         SC.run_monte_carlo(x -> x, 1:6; threads=:auto)

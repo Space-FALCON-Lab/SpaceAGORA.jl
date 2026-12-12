@@ -44,6 +44,20 @@ nothing to switch on:
   are no longer read. If one is set, the first run warns once, naming it.
   `SPACEAGORA_CORE_BUDGET` and `SPACEAGORA_MEMORY_BUDGET_GB` remain.
 
+- `ParallelConfig`, and the `parallel=` field of `SimulationEngineConfig` that
+  carried it, are removed. Its profile and per-surface mode settings have no
+  replacement: parallel execution is the default, and the runtime policy picks
+  the route for each run.
+
+### GRAM process service defaults to `auto`
+
+`SPACEAGORA_GRAM_PROCESS_POOL` now defaults to `auto`. A long native-GRAM run
+can start background worker processes, about 1.6 GB each, when the run's
+projected remaining GRAM time repays their startup. The pool is used only if
+timing shows it is faster than the in-process route. Set
+`SPACEAGORA_GRAM_PROCESS_POOL=off` to restore the previous behavior, which
+starts no worker processes.
+
 ### Machine calibration constants are no longer measured
 
 The predictive campaign planner is removed, and with it the per-machine cost

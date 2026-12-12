@@ -192,7 +192,6 @@ julia --project=. src/interfaces/cli/main.jl telemetry quick --output-dir=output
 
 ```text
 julia --project=. src/interfaces/cli/main.jl benchmark runtime-analysis smoke --output-dir=output/perf_smoke
-julia --project=. src/interfaces/cli/main.jl benchmark smart-parallel-ladder smoke --output-dir=output/smart_ladder_smoke
 ```
 
 ## Inspect a benchmark command before running it

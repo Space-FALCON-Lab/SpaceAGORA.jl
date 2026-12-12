@@ -31,3 +31,17 @@ const PP = SpaceAGORA.SimulationModel.ParallelPolicy
         @test PP.policy_telemetry_snapshot().rhs_plan_sweeps_total == 0
     end
 end
+
+@testset "policy telemetry snapshot carries every telemetry field" begin
+    PP.with_policy_context() do
+        snap = PP.policy_telemetry_snapshot()
+        missing_fields = setdiff(fieldnames(PP.PolicyTelemetry), keys(snap))
+        @test isempty(missing_fields)
+        # Symbol fields are exposed as strings; the computed guard entries sit
+        # beside the stored ones.
+        @test snap.last_source isa String
+        @test snap.regret_guard_reason isa String
+        @test keys(snap)[findfirst(==(:regret_guard_enabled), keys(snap)) + 1] == :regret_guard_fired
+        @test last(keys(snap)) == :regret_guard_frozen
+    end
+end

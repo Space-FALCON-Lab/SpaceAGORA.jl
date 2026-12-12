@@ -181,7 +181,7 @@ parallel_flag_env_pairs()::Vector{Pair{String, String}} =
     parallel_flag_nested() -> Bool
 
 Whether the current process is already inside an enclosing outer split:
-`SPACEAGORA_OUTER_PARALLEL_ACTIVE` is set true (a threaded split), or this is a
+a campaign's threaded split, `SPACEAGORA_OUTER_PARALLEL_ACTIVE` set true, or a
 `Distributed` worker process (a process split; pool workers run one sample at
 a time on `--threads=1`). A nested run or campaign keeps the enclosing split's
 environment instead of applying the flag's profile, so the thread budget the
@@ -190,6 +190,7 @@ machine calibration of its own.
 """
 function parallel_flag_nested()::Bool
     Distributed.myid() == 1 || return true
+    outer_split() === nothing || return true
     raw = lowercase(strip(get(ENV, "SPACEAGORA_OUTER_PARALLEL_ACTIVE", "")))
     return raw in ("1", "true", "yes", "on")
 end

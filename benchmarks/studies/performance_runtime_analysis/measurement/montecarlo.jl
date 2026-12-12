@@ -26,8 +26,7 @@ function _measure_montecarlo_attempts(
         return attempt_rows, last_row === nothing ? "failed without attempt data" : "failed after $(spec.max_attempts) attempts, retcode=$(last_row.solve_retcode)"
     end
     if apply_env
-        env_pairs = parallel_priority_env_pairs(resolved_plan)
-        return withenv(env_pairs...) do
+        return with_priority_plan(resolved_plan) do
             run_seed()
         end
     end
@@ -57,8 +56,7 @@ function perf_worker_montecarlo_warmup(
     mars = perf_worker_mars()
     warmup_case = make_montecarlo_case(seed, mission_time_s, variant, planet; mars=mars)
     plan = parallel_priority_plan(warmup_case, outer_route)
-    env_pairs = parallel_priority_env_pairs(plan)
-    withenv(env_pairs...) do
+    with_priority_plan(plan) do
         run_warmup(warmup_case, spec.warmup, spec.name)
     end
     return nothing
@@ -161,8 +159,7 @@ function run_montecarlo_batch!(rows::Vector{NamedTuple}, spec::ProfileSpec, plan
             foreach(wait, warmup_tasks)
         else
             plan = parallel_priority_plan(warmup_case, mc_backend)
-            env_pairs = parallel_priority_env_pairs(plan)
-            withenv(env_pairs...) do
+            with_priority_plan(plan) do
                 run_warmup(warmup_case, spec.warmup, spec.name)
             end
         end
@@ -187,8 +184,7 @@ function run_montecarlo_batch!(rows::Vector{NamedTuple}, spec::ProfileSpec, plan
             end
         elseif mc_backend == :threads
             threaded_plan = parallel_priority_plan(warmup_case, :threads)
-            threaded_env = parallel_priority_env_pairs(threaded_plan)
-            withenv(threaded_env...) do
+            with_priority_plan(threaded_plan) do
                 Threads.@threads for i in eachindex(seeds)
                     seed = seeds[i]
                     attempt_rows, err = _measure_montecarlo_attempts(
@@ -287,8 +283,8 @@ function run_benchmarks(spec::ProfileSpec, cases::Vector{BenchmarkCase}, planet:
         end
 
         if !isempty(thread_indices)
-            for (env_pairs, payload) in _thread_plan_groups(selected, thread_indices, :threads)
-                withenv(env_pairs...) do
+            for (in_plan, payload) in _thread_plan_groups(selected, thread_indices, :threads)
+                in_plan() do
                     Threads.@threads for j in eachindex(payload)
                         idx, plan = payload[j]
                         local_rows = NamedTuple[]
@@ -330,8 +326,8 @@ function run_benchmarks(spec::ProfileSpec, cases::Vector{BenchmarkCase}, planet:
     elseif backend == :threads
         case_rows = Vector{Vector{NamedTuple}}(undef, total)
         thread_indices, serial_indices = _split_threadsafe_indices(selected, collect(eachindex(selected)))
-        for (env_pairs, payload) in _thread_plan_groups(selected, thread_indices, :threads)
-            withenv(env_pairs...) do
+        for (in_plan, payload) in _thread_plan_groups(selected, thread_indices, :threads)
+            in_plan() do
                 Threads.@threads for j in eachindex(payload)
                     idx, plan = payload[j]
                     local_rows = NamedTuple[]

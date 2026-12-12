@@ -280,11 +280,11 @@ end
 # Pass it wherever it is known; -1 means "unknown", which keeps the mode's own
 # declared value.
 #
-# It exists because SPACEAGORA_OUTER_PARALLEL_ACTIVE is not a label for "this is
-# a parallel profile" -- the RHS router reads it as the factual claim "an
-# enclosing outer split already owns the thread pool, so do not start a nested
-# one", and responds by clamping the RHS to a single worker (setup.jl's
-# outer_serialized branches). Asserting it unconditionally for every
+# It exists because the forced plan's `outer_active` (see ppc_mode_forced_plan)
+# is not a label for "this is a parallel profile" -- the RHS router reads it as
+# the factual claim "an enclosing outer split already owns the thread pool, so
+# do not start a nested one", and responds by clamping the RHS to a single
+# worker (setup.jl's outer_serialized branches). Asserting it unconditionally for every
 # threads/process-backed mode therefore pinned the RHS at allotment 1 for the
 # single-simulation constellation cases that make up most of B1/B2/B3/B5/B6 --
 # cases that dispatch exactly one outer task and so have no outer split at all.

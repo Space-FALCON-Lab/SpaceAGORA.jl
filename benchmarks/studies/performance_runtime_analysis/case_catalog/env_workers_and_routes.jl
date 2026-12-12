@@ -379,85 +379,45 @@ end
     )
 end
 
-@inline function _existing_or_policy_env(name::String, value::String)::String
-    # Only respect user-provided baseline overrides captured at startup.
-    # This avoids inheriting transient values left by other benchmark phases.
-    baseline = get(_PERF_POLICY_ENV_BASELINE, name, nothing)
-    if baseline === nothing
-        return value
-    end
-    token = lowercase(strip(baseline))
-    valid = if name == "SPACEAGORA_OUTER_PARALLEL_ACTIVE"
-        token in ("1", "0", "true", "false", "yes", "no", "on", "off")
-    else
-        token in ("off", "none", "serial", "0", "false", "no", "on", "thread", "threads", "1", "true", "yes", "auto")
-    end
-    return valid ? baseline : value
-end
-
-@inline function parallel_priority_env_pairs(plan::ParallelPriorityPlan)::Vector{Pair{String, String}}
-    outer_flag = plan.outer_route == :none ? "0" : "1"
+# Pins the plan's route for the call and the tasks it spawns. The inner modes
+# are forced rather than left to the policy because the study compares routes.
+function with_priority_plan(
+    f,
+    plan::ParallelPriorityPlan,
+    env_overrides::Vector{Pair{String, String}}=Pair{String, String}[]
+)
     serial_inner_off = plan.density_mode == "off" && plan.control_mode == "off" && plan.multibody_mode == "off"
-    rhs_batch_mode = (plan.outer_route == :none && serial_inner_off) ? "off" : "auto"
-    return Pair{String, String}[
-        "SPACEAGORA_OUTER_PARALLEL_ACTIVE" => _existing_or_policy_env("SPACEAGORA_OUTER_PARALLEL_ACTIVE", outer_flag),
-        "SPACEAGORA_DENSITY_CALLBACK_PARALLEL" => _existing_or_policy_env("SPACEAGORA_DENSITY_CALLBACK_PARALLEL", plan.density_mode),
-        "SPACEAGORA_CONTROL_CALLBACK_PARALLEL" => _existing_or_policy_env("SPACEAGORA_CONTROL_CALLBACK_PARALLEL", plan.control_mode),
-        "SPACEAGORA_MULTIBODY_PARALLEL" => _existing_or_policy_env("SPACEAGORA_MULTIBODY_PARALLEL", plan.multibody_mode),
-        "SPACEAGORA_RHS_BATCH_PARALLEL" => _existing_or_policy_env("SPACEAGORA_RHS_BATCH_PARALLEL", rhs_batch_mode),
-    ]
-end
-
-@inline function _merged_env_pairs(
-    base_pairs::Vector{Pair{String, String}},
-    override_pairs::Vector{Pair{String, String}}
-)::Vector{Pair{String, String}}
-    isempty(override_pairs) && return base_pairs
-    merged = copy(base_pairs)
-    for pair in override_pairs
-        key = first(pair)
-        idx = findfirst(p -> first(p) == key, merged)
-        if idx === nothing
-            push!(merged, key => last(pair))
-        else
-            merged[idx] = key => last(pair)
-        end
+    return withenv(env_overrides...) do
+        ParallelProfiles.with_forced_plan(
+            f;
+            outer_active=plan.outer_route != :none,
+            density=Symbol(plan.density_mode),
+            control=Symbol(plan.control_mode),
+            multibody=Symbol(plan.multibody_mode),
+            rhs_batch=(plan.outer_route == :none && serial_inner_off) ? :off : :auto
+        )
     end
-    return merged
 end
 
-@inline function case_env_pairs(
-    case::BenchmarkCase,
-    plan::ParallelPriorityPlan
-)::Vector{Pair{String, String}}
-    return _merged_env_pairs(parallel_priority_env_pairs(plan), case.env_overrides)
-end
-
-@inline function _env_pairs_key(env_pairs::Vector{Pair{String, String}})::String
-    isempty(env_pairs) && return ""
-    return join([string(first(p), "=", last(p)) for p in env_pairs], ";")
-end
-
+# Cases that share a plan and env overrides run in one scope, so the scope is
+# entered once per group rather than once per case.
 function _thread_plan_groups(
     cases::Vector{BenchmarkCase},
     indices::Vector{Int},
     outer_route::Symbol
-)::Vector{Tuple{Vector{Pair{String, String}}, Vector{Tuple{Int, ParallelPriorityPlan}}}}
-    grouped_pairs = Dict{String, Vector{Pair{String, String}}}()
-    grouped_payload = Dict{String, Vector{Tuple{Int, ParallelPriorityPlan}}}()
-    ordered_keys = String[]
+)::Vector{Tuple{Function, Vector{Tuple{Int, ParallelPriorityPlan}}}}
+    groups = Dict{Any, Vector{Tuple{Int, ParallelPriorityPlan}}}()
+    ordered_keys = Any[]
     for idx in indices
         plan = parallel_priority_plan(cases[idx], outer_route)
-        env_pairs = case_env_pairs(cases[idx], plan)
-        key = _env_pairs_key(env_pairs)
-        if !haskey(grouped_payload, key)
-            grouped_pairs[key] = env_pairs
-            grouped_payload[key] = Tuple{Int, ParallelPriorityPlan}[]
+        key = (plan, cases[idx].env_overrides)
+        if !haskey(groups, key)
+            groups[key] = Tuple{Int, ParallelPriorityPlan}[]
             push!(ordered_keys, key)
         end
-        push!(grouped_payload[key], (idx, plan))
+        push!(groups[key], (idx, plan))
     end
-    return [(grouped_pairs[key], grouped_payload[key]) for key in ordered_keys]
+    return [(f -> with_priority_plan(f, key[1], key[2]), groups[key]) for key in ordered_keys]
 end
 
 function auto_backend_for_case(

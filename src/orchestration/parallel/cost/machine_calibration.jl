@@ -231,10 +231,8 @@ otherwise a fingerprinted file under `output/parallel_policy_state/`, alongside
 the RHS calibration and inner-policy state.
 """
 function machine_constants_path()::String
-    override = strip(get(ENV, "SPACEAGORA_COST_CONSTANTS_PATH", ""))
-    if !isempty(override)
-        return normpath(isabspath(override) ? override : joinpath(pwd(), override))
-    end
+    override = ParallelPolicy._env_path_override("SPACEAGORA_COST_CONSTANTS_PATH")
+    override === nothing || return override
     return normpath(joinpath(
         pwd(), "output", "parallel_policy_state",
         "cost_constants_$(machine_fingerprint()).toml",

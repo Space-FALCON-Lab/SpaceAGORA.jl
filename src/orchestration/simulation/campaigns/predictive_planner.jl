@@ -30,7 +30,7 @@
 # The switch is `SPACEAGORA_CAMPAIGN_PLANNER`; `bandit` (the default) is R6
 # unchanged, bit for bit.
 
-using ..SimulationModel: ParallelCost
+using ..SimulationModel: ParallelCost, ParallelPolicy
 import ..SimulationEngine
 import ..RuntimeServices
 import TOML
@@ -1436,10 +1436,8 @@ end
 constants file.
 """
 function campaign_corrections_path()::String
-    override = strip(get(ENV, "SPACEAGORA_CAMPAIGN_CORRECTIONS_PATH", ""))
-    if !isempty(override)
-        return normpath(isabspath(override) ? override : joinpath(pwd(), override))
-    end
+    override = ParallelPolicy._env_path_override("SPACEAGORA_CAMPAIGN_CORRECTIONS_PATH")
+    override === nothing || return override
     return joinpath(dirname(ParallelCost.machine_constants_path()),
                     "campaign_corrections_$(ParallelCost.machine_fingerprint()).toml")
 end

@@ -169,8 +169,7 @@ end
 # Kept as a knob because it is the natural hypothesis and someone will have it
 # again; the numbers above are why it is not the default.
 @inline function proven_requires_all_candidates()::Bool
-    raw = lowercase(strip(get(ENV, "SPACEAGORA_OUTER_ROUTE_PROVEN_ALL", "0")))
-    return raw in ("1", "true", "yes", "on")
+    return _env_truthy("SPACEAGORA_OUTER_ROUTE_PROVEN_ALL", false)
 end
 
 # Routing-layer read of SPACEAGORA_PARALLEL_POLICY_V2. ParallelProfiles is
@@ -178,8 +177,7 @@ end
 # parse is the same one proven_requires_all_candidates uses. Read once per
 # OuterRouteTuning construction, i.e. once per campaign, never on a hot path.
 @inline function outer_route_policy_v2()::Bool
-    raw = lowercase(strip(get(ENV, "SPACEAGORA_PARALLEL_POLICY_V2", "0")))
-    return raw in ("1", "true", "yes", "on")
+    return _env_truthy("SPACEAGORA_PARALLEL_POLICY_V2", false)
 end
 
 # Process workers the campaign pool may use.
@@ -196,8 +194,7 @@ end
 # turns that off for attribution runs; it is never on outside V2.
 @inline function outer_route_mixed_dispatch()::Bool
     outer_route_policy_v2() || return false
-    raw = lowercase(strip(get(ENV, "SPACEAGORA_PARALLEL_MIXED_DISPATCH", "1")))
-    return raw in ("1", "true", "yes", "on")
+    return _env_truthy("SPACEAGORA_PARALLEL_MIXED_DISPATCH", true)
 end
 
 @inline function _outer_process_worker_cap(resident::Int = 0)::Int

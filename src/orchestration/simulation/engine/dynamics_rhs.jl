@@ -904,12 +904,6 @@ Base.@kwdef struct ConstellationExecutionPlan
     use_packets::Bool = false
 end
 
-struct ConstellationInteractionEdgeWorkItem
-    source_sat_idx::Int
-    target_sat_idx::Int
-    eff_idx::Int
-end
-
 @inline function _constellation_node_work_item(sat_idx::Int, eff_idx::Int, n_effectors::Int)::Int
     return (sat_idx - 1) * n_effectors + eff_idx
 end

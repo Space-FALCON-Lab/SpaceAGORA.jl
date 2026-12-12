@@ -468,17 +468,6 @@ end
     )
 end
 
-@inline function sample_environment_with_buffered_atm(
-    req::EffectorEnvironmentRequirements,
-    model,
-    x,
-    p,
-    sat_idx::Int,
-    t::Float64,
-)::EnvironmentSample
-    return sample_environment_with_reusable_buffers(req, model, x, p, sat_idx, t)
-end
-
 @inline function _wrench_method_available(::SimulationModel.DynamicEffectors.GravitationalHarmonicsModel)::Bool
     # The legacy RHS path reuses per-satellite harmonics scratch buffers; the
     # generic wrench hook allocates a scratch workspace per call.

@@ -5,6 +5,7 @@ Base.find_package("Aqua") === nothing &&
     error("Run the tests from the test environment: `julia --startup-file=no test/setup.jl`, then `julia --project=test test/runtests.jl`, or `Pkg.test()` from the root project.")
 Base.include(@__MODULE__, joinpath(@__DIR__, "..", "helpers", "load_edg.jl"))
 Base.include(@__MODULE__, joinpath(@__DIR__, "..", "helpers", "load_hypr.jl"))
+Base.include(@__MODULE__, joinpath(@__DIR__, "..", "helpers", "withenv_plan.jl"))
 using Test
 using Aqua
 using CSV

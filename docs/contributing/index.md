@@ -43,8 +43,8 @@ the details, including the GitHub token the link check needs.
   companion pair is qualified, and the evidence a release needs.
 - [Companion boundaries](companion_boundaries.md): the private SpaceAGORA paths
   companions still use, and the checks to run when a boundary changes.
-- [Parallel runtime internals](parallel_internals.md): the controls behind
-  `SolverConfig(parallel=true)`, none of which is a supported interface.
+- [Parallel runtime internals](parallel_internals.md): the policy and forced-plan
+  controls behind the default parallel execution, none of which is a supported interface.
 - [Research repository ownership](research_repositories.md): what moved to the
   private study repositories and what stays in core.
 - [RPO planner development record](rpo_planner_development.md): implementation

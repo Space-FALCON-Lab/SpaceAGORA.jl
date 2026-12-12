@@ -347,8 +347,8 @@ export RetainedPathRPOPlanner
 ## 2. Bring needed names from package modules into the scope of SpaceAGORA.jl
 # 2.1. Parallel Profiles
 # The outer-route rules and the forced-plan hook are internal and benchmark
-# machinery, reachable qualified as `SpaceAGORA.ParallelProfiles.<name>`. The
-# supported way to parallelize is `SolverConfig(parallel=true)`.
+# machinery, reachable qualified as `SpaceAGORA.ParallelProfiles.<name>`.
+# Parallel execution is the default; there is nothing to enable.
 
 # 2.2. Parallel Process
 using .ParallelProcess: ProcessPool, campaign_process_pool, ensure_process_workers!, shutdown_process_pool!, adopt_process_workers!, PROCESS_WARMUP

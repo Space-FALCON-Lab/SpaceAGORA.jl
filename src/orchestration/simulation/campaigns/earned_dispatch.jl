@@ -275,11 +275,11 @@ function _dispatch_earned(f, seeds::Vector, locals::Int, pool_cap::Int,
 end
 
 # A forced plan, "threads@w8" or "process@w32+l4" (an optional "+bB" sets the
-# inner budget), replaces the decision. For studies; not a user setting. The
-# environment variable is the benchmark harness's force_<key> arms.
+# inner budget), replaces the decision. For studies and tests; not a user
+# setting.
 function _forced_campaign_plan(n::Int)
     raw = ParallelProfiles.forced_plan().campaign
-    raw === nothing && (raw = get(ENV, "SPACEAGORA_PREDICTIVE_FORCE_PLAN", ""))
+    raw === nothing && return nothing
     isempty(strip(raw)) && return nothing
     m = match(r"^(threads|process|none)@w(\d+)(?:\+l(\d+))?(?:\+b(\d+))?$", strip(raw))
     m === nothing && throw(ArgumentError(

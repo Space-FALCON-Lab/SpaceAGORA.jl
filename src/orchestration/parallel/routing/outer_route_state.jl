@@ -78,11 +78,11 @@ Base.@kwdef struct OuterRouteTuning
     # _priority_outer_route_montecarlo). Fixed for the life of the process.
     outer_thread_budget::Int = Base.Threads.nthreads()
     # Route a Monte Carlo campaign to whichever outer axis has more cores.
-    # Follows SPACEAGORA_PARALLEL_POLICY_V2; off keeps the shipped threads
+    # Follows the policy (`outer_route_policy_v2`); off keeps the shipped threads
     # default.
     mc_route_by_core_budget::Bool = outer_route_policy_v2()
     # Full collection on the coordinator before a campaign is dispatched.
-    # Follows SPACEAGORA_PARALLEL_POLICY_V2. See _run_campaign_with_route_env.
+    # Follows the policy (`outer_route_policy_v2`). See _run_campaign_with_route_env.
     gc_before_dispatch::Bool = outer_route_policy_v2()
     # Process route fills the coordinator's spare threads with samples too
     # (mixed_local_slots). V2 only.
@@ -90,33 +90,23 @@ Base.@kwdef struct OuterRouteTuning
     trace::Bool = false
 end
 
-# Routing-layer read of SPACEAGORA_PARALLEL_POLICY_V2. ParallelProfiles is
-# assembled before ParallelPolicy, so it cannot borrow policy_v2_enabled. Read once per
-# OuterRouteTuning construction, i.e. once per campaign, never on a hot path.
-@inline function outer_route_policy_v2()::Bool
-    flag_policy_active() && return true
-    raw = lowercase(strip(get(ENV, "SPACEAGORA_PARALLEL_POLICY_V2", "0")))
-    return raw in ("1", "true", "yes", "on")
-end
+# Routing-layer counterpart of `policy_v2_enabled` (ParallelProfiles is assembled
+# before ParallelPolicy, so it cannot borrow it). Read once per OuterRouteTuning
+# construction, i.e. once per campaign, never on a hot path.
+@inline outer_route_policy_v2()::Bool = something(forced_plan().adaptive, true)
+
+# The process route also runs samples on the coordinator's spare threads
+# (ParallelProfiles.mixed_local_slots), except in a forced fixed baseline.
+@inline outer_route_mixed_dispatch()::Bool = outer_route_policy_v2()
 
 # Process workers the campaign pool may use.
 #
-# `usable_core_budget()` as shipped. Under SPACEAGORA_PARALLEL_POLICY_V2 also
-# capped by SPACEAGORA_PERF_PROCS when it is set: that variable is how the
-# benchmark harness (and the HPC launch scripts) state how many worker
+# `usable_core_budget()`, also capped by SPACEAGORA_PERF_PROCS when it is set:
+# that variable is how the benchmark harness (and the HPC launch scripts) state how many worker
 # processes a run was given, and a router that ignores it sizes the pool from
 # the whole machine. On the B13 budget grid the runtime would have spawned
 # twelve workers at a point whose budget was two, and the core-budget default
 # below would then have compared twelve against six threads and chosen wrong.
-# V2: the process route also runs samples on the coordinator's spare threads
-# (ParallelProfiles.mixed_local_slots). SPACEAGORA_PARALLEL_MIXED_DISPATCH=0
-# turns that off for attribution runs; it is never on outside V2.
-@inline function outer_route_mixed_dispatch()::Bool
-    outer_route_policy_v2() || return false
-    raw = lowercase(strip(get(ENV, "SPACEAGORA_PARALLEL_MIXED_DISPATCH", "1")))
-    return raw in ("1", "true", "yes", "on")
-end
-
 @inline function _outer_process_worker_cap(resident::Int = 0)::Int
     cap = usable_core_budget()
     outer_route_policy_v2() || return cap

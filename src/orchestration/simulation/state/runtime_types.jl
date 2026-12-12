@@ -734,7 +734,6 @@ export RhsEffectorDecision, RhsExecutionPlan
     # SimulationEngine (setup.jl / dynamics_rhs.jl).
     struct RhsPlanEnvConfig
         execution_mode::Symbol
-        profile_forces_serial::Bool
         final_assembly_direct_layout::Bool
         batch_parallel_mode::Symbol
         batch_thread_threshold::Int

@@ -4,6 +4,8 @@ using TOML
 const REPO_ROOT = normpath(joinpath(@__DIR__, "..", ".."))
 
 using SpaceAGORA
+
+include(joinpath(@__DIR__, "..", "helpers", "withenv_plan.jl"))
 const SimulationModel = SpaceAGORA.SimulationModel
 using .SimulationModel
 
@@ -34,11 +36,7 @@ const PP_PROBES = SimulationModel.ParallelPolicy
     end
 
     @testset "threaded_foreach / worker / reduce (static)" begin
-        withenv(
-            "SPACEAGORA_INNER_THREAD_BUDGET" => "2",
-            "SPACEAGORA_PARALLEL_POLICY_INNER_SCHEDULER" => "static",
-            "SPACEAGORA_PARALLEL_POLICY_INNER_DYNAMIC_CHUNK" => nothing
-        ) do
+        withenv_plan("SPACEAGORA_INNER_THREAD_BUDGET" => "2", "SPACEAGORA_PARALLEL_POLICY_INNER_DYNAMIC_CHUNK" => nothing; scheduler=:static) do
             # Empty input: body never runs.
             touched = Ref(false)
             @test policy.threaded_foreach(0, 4, idx -> (touched[] = true)) === nothing
@@ -123,11 +121,7 @@ const PP_PROBES = SimulationModel.ParallelPolicy
     end
 
     @testset "threaded_foreach / worker / reduce (dynamic)" begin
-        withenv(
-            "SPACEAGORA_INNER_THREAD_BUDGET" => "2",
-            "SPACEAGORA_PARALLEL_POLICY_INNER_SCHEDULER" => "dynamic",
-            "SPACEAGORA_PARALLEL_POLICY_INNER_DYNAMIC_CHUNK" => "2"
-        ) do
+        withenv_plan("SPACEAGORA_INNER_THREAD_BUDGET" => "2", "SPACEAGORA_PARALLEL_POLICY_INNER_DYNAMIC_CHUNK" => "2"; scheduler=:dynamic) do
             acc_dyn = Base.Threads.Atomic{Int}(0)
             policy.threaded_foreach(7, 2, idx -> Base.Threads.atomic_add!(acc_dyn, idx))
             @test acc_dyn[] == sum(1:7)
@@ -152,12 +146,7 @@ const PP_PROBES = SimulationModel.ParallelPolicy
     end
 
     @testset "persistent channel pools" begin
-        withenv(
-            "SPACEAGORA_INNER_THREAD_BUDGET" => "2",
-            "SPACEAGORA_CALLBACK_PERSISTENT_WORKERS" => "1",
-            "SPACEAGORA_PARALLEL_POLICY_INNER_SCHEDULER" => "static",
-            "SPACEAGORA_PARALLEL_POLICY_INNER_DYNAMIC_CHUNK" => nothing
-        ) do
+        withenv_plan("SPACEAGORA_INNER_THREAD_BUDGET" => "2", "SPACEAGORA_CALLBACK_PERSISTENT_WORKERS" => "1", "SPACEAGORA_PARALLEL_POLICY_INNER_DYNAMIC_CHUNK" => nothing; scheduler=:static) do
             scope_used = policy.with_policy_context() do
                 scope_id = policy._active_policy_scope_id()
 
@@ -203,10 +192,7 @@ const PP_PROBES = SimulationModel.ParallelPolicy
                 @test err_work isa Base.CapturedException
 
                 # Dynamic scheduler routed through both persistent worker loops.
-                withenv(
-                    "SPACEAGORA_PARALLEL_POLICY_INNER_SCHEDULER" => "dynamic",
-                    "SPACEAGORA_PARALLEL_POLICY_INNER_DYNAMIC_CHUNK" => "2"
-                ) do
+                withenv_plan("SPACEAGORA_PARALLEL_POLICY_INNER_DYNAMIC_CHUNK" => "2"; scheduler=:dynamic) do
                     acc_dyn = Base.Threads.Atomic{Int}(0)
                     policy.threaded_foreach_persistent(
                         :probe_chan, 7, 2, idx -> Base.Threads.atomic_add!(acc_dyn, idx)
@@ -268,10 +254,7 @@ const PP_PROBES = SimulationModel.ParallelPolicy
         end
 
         # Direct pool constructors clamp to at least two workers.
-        withenv(
-            "SPACEAGORA_PARALLEL_POLICY_INNER_SCHEDULER" => "static",
-            "SPACEAGORA_PARALLEL_POLICY_INNER_DYNAMIC_CHUNK" => nothing
-        ) do
+        withenv_plan("SPACEAGORA_PARALLEL_POLICY_INNER_DYNAMIC_CHUNK" => nothing; scheduler=:static) do
             pool_min = policy._create_persistent_foreach_pool(1)
             @test pool_min.workers == 2
             acc_direct = Base.Threads.Atomic{Int}(0)
@@ -300,11 +283,7 @@ const PP_PROBES = SimulationModel.ParallelPolicy
         @test spin_serial == [1, 1, 1]
         @test policy.threaded_foreach_worker_spin(:spin_probe_serial, 0, 2, (w, i) -> error("never")) === nothing
 
-        withenv(
-            "SPACEAGORA_INNER_THREAD_BUDGET" => "2",
-            "SPACEAGORA_PARALLEL_POLICY_INNER_SCHEDULER" => "static",
-            "SPACEAGORA_PARALLEL_POLICY_INNER_DYNAMIC_CHUNK" => nothing
-        ) do
+        withenv_plan("SPACEAGORA_INNER_THREAD_BUDGET" => "2", "SPACEAGORA_PARALLEL_POLICY_INNER_DYNAMIC_CHUNK" => nothing; scheduler=:static) do
             spin_scope = policy.with_policy_context() do
                 scope_id = policy._active_policy_scope_id()
 
@@ -359,10 +338,7 @@ const PP_PROBES = SimulationModel.ParallelPolicy
                 # rendezvous on each worker's first chunk guarantees both the
                 # coordinator and the pool worker execute chunks (so the pool
                 # worker's dynamic loop body is deterministically exercised).
-                withenv(
-                    "SPACEAGORA_PARALLEL_POLICY_INNER_SCHEDULER" => "dynamic",
-                    "SPACEAGORA_PARALLEL_POLICY_INNER_DYNAMIC_CHUNK" => "1"
-                ) do
+                withenv_plan("SPACEAGORA_PARALLEL_POLICY_INNER_DYNAMIC_CHUNK" => "1"; scheduler=:dynamic) do
                     entered = (Base.Threads.Atomic{Int}(0), Base.Threads.Atomic{Int}(0))
                     acc_dyn = Base.Threads.Atomic{Int}(0)
                     seen_dyn = zeros(Int, 8)
@@ -407,11 +383,7 @@ const PP_PROBES = SimulationModel.ParallelPolicy
     end
 
     @testset "scope teardown covers every pool dictionary" begin
-        withenv(
-            "SPACEAGORA_INNER_THREAD_BUDGET" => "2",
-            "SPACEAGORA_CALLBACK_PERSISTENT_WORKERS" => "1",
-            "SPACEAGORA_PARALLEL_POLICY_INNER_SCHEDULER" => "static"
-        ) do
+        withenv_plan("SPACEAGORA_INNER_THREAD_BUDGET" => "2", "SPACEAGORA_CALLBACK_PERSISTENT_WORKERS" => "1"; scheduler=:static) do
             all_scope = policy.with_policy_context() do
                 scope_id = policy._active_policy_scope_id()
                 acc = Base.Threads.Atomic{Int}(0)

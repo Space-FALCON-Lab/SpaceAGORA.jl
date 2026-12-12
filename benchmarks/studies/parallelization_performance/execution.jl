@@ -528,7 +528,7 @@ end
 """
     ppc_run_adaptive_batch(case, cfg, mode, sample_indices, sample_seeds)
 
-Time an adaptive profile's sample batch through `run_monte_carlo(threads=:auto)`
+Time an adaptive profile's sample batch through `run_monte_carlo`
 -- the shipped campaign runner -- rather than this harness's own dispatch.
 
 This harness used to resolve the adaptive route once (ppc_resolve_outer_backend)
@@ -663,7 +663,7 @@ function ppc_run_adaptive_batch(
     for _ in 1:cfg.warmup
         ppc_with_mode(mode, cfg; outer_tasks=1) do
             try
-                SCamp.run_monte_carlo(sample_fn, sample_jobs; threads=:auto,
+                SCamp.run_monte_carlo(sample_fn, sample_jobs;
                                       route_features=features)
             catch
             end
@@ -673,7 +673,7 @@ function ppc_run_adaptive_batch(
     ppc_startup_trace("timed_start")
     batch_started = time()
     r = ppc_with_mode(mode, cfg; outer_tasks=1) do
-        SCamp.run_monte_carlo(sample_fn, sample_jobs; threads=:auto,
+        SCamp.run_monte_carlo(sample_fn, sample_jobs;
                               route_features=features)
     end
     batch_wall = Float64(time() - batch_started)
@@ -689,7 +689,7 @@ function ppc_run_adaptive_batch(
     # What the runner declared to the coordinator-side samples, for the row.
     share = r.local_slots > 0 ? max(1, fld(Threads.nthreads(), r.local_slots)) :
             (r.route === :threads ? max(1, fld(Threads.nthreads(), max(1, r.threads))) : 0)
-    env_extra = Pair{String, String}["SPACEAGORA_OUTER_PARALLEL_ACTIVE" => "1"]
+    env_extra = Pair{String, String}["outer_split" => "1"]
     share > 0 && push!(env_extra, "SPACEAGORA_INNER_THREAD_BUDGET" => string(share))
     scope = r.local_slots > 0 ?
         "adaptive_mixed_w$(r.threads - r.local_slots)_l$(r.local_slots)_sample_batch" :

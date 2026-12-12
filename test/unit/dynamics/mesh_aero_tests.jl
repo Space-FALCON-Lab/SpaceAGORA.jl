@@ -8,6 +8,7 @@ using Random
 using DataFrames
 using Arrow
 using SpaceAGORA
+include(joinpath(@__DIR__, "..", "..", "helpers", "withenv_plan.jl"))
 using SpaceAGORA.SimulationModel
 
 import SpaceAGORA.TelemetryVerification: make_example_config
@@ -95,10 +96,7 @@ end
 # ----------------------------------------------------------------------------
 function _record(args, fields)
     recorder = TrajectoryRecorder(args; save_fields=fields)
-    metadata = withenv(
-        "SPACEAGORA_RHS_EXECUTION_MODE" => "serial",
-        "SPACEAGORA_RHS_CALIBRATE" => "off", "SPACEAGORA_RHS_IDENTIFY" => "0",
-    ) do
+    metadata = withenv_plan("SPACEAGORA_RHS_CALIBRATE" => "off", "SPACEAGORA_RHS_IDENTIFY" => "0"; rhs_mode=:serial) do
         run_simulation(args; return_solver_metadata=true, visualization=false,
             extra_callbacks=(get_trajectory_recorder_callback(recorder),))
     end

@@ -1965,10 +1965,10 @@ function _calibrate_rhs_plan_if_needed!(p, u0, args)
     # exactly the light shapes where that fixed cost is largest relative to the
     # solve. See `_adaptation_gated`.
     p.shared_buffers.adaptation_gated[] && return
-    # A forced mode or the serial profile now beats the plan override, so a sweep
-    # would time one plan under every candidate's name and store the noise.
+    # A forced mode beats the plan override, so a sweep would time one plan under
+    # every candidate's name and store the noise.
     rhs_env = _rhs_env_config(p)
-    (rhs_env.execution_mode != :auto || rhs_env.profile_forces_serial) && return
+    rhs_env.execution_mode != :auto && return
     SimulationModel.ParallelPolicy.effective_inner_thread_budget() <= 1 && return
 
     dynamic_effectors = args.dynamics_model.dynamic_effectors

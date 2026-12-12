@@ -534,27 +534,18 @@ end
 end
 
 @inline function _effector_parallel_mode()::Symbol
-    return SimulationModel.ParallelPolicy.policy_mode_env("SPACEAGORA_EFFECTOR_PARALLEL")
+    return SimulationModel.ParallelPolicy.policy_mode(:effector)
 end
 
 @inline function _rhs_batch_parallel_mode()::Symbol
-    return SimulationModel.ParallelPolicy.policy_mode_env("SPACEAGORA_RHS_BATCH_PARALLEL")
+    return SimulationModel.ParallelPolicy.policy_mode(:rhs_batch)
 end
 
 @inline function _rhs_batch_thread_threshold()::Int
     return SimulationModel.ParallelPolicy.parse_thread_threshold_env("SPACEAGORA_RHS_BATCH_THREAD_THRESHOLD", 16)
 end
 
-@inline function _profile_forces_serial_rhs()::Bool
-    SimulationModel.ParallelPolicy.flag_policy_active() && return false
-    raw = lowercase(strip(_engine_env_get("SPACEAGORA_PARALLEL_PROFILE", "")))
-    return raw in ("r0", "serial", "r0_true_serial", "true_serial")
-end
-
 @inline function _rhs_batch_parallel_enabled(env::SimulationModel.RhsPlanEnvConfig, num_spacecraft::Int)::Bool
-    if env.profile_forces_serial
-        return false
-    end
     mode = env.batch_parallel_mode
     if mode == :off
         return false
@@ -1024,22 +1015,7 @@ end
 
 @inline function _rhs_execution_mode_env()::Symbol
     forced = SimulationModel.ParallelPolicy.forced_plan().rhs_mode
-    forced === nothing || return forced
-    raw = lowercase(strip(_engine_env_get("SPACEAGORA_RHS_EXECUTION_MODE", "auto")))
-    if raw in ("auto", "")
-        return :auto
-    elseif raw in ("serial", "off", "none")
-        return :serial
-    elseif raw in ("satellite", "satellite_batch", "batch")
-        return :satellite_batch
-    elseif raw in ("per_satellite", "per_satellite_effector_reduce", "effector")
-        return :per_satellite_effector_reduce
-    elseif raw in ("flat", "flat_constellation", "flat_constellation_effector_queue")
-        return :flat_constellation_effector_queue
-    end
-    throw(ArgumentError(
-        "Unsupported SPACEAGORA_RHS_EXECUTION_MODE='$raw'. Use one of: auto, serial, satellite, per_satellite, flat."
-    ))
+    return forced === nothing ? :auto : forced
 end
 
 @inline function _rhs_final_assembly_direct_layout_enabled()::Bool
@@ -1169,7 +1145,6 @@ RHS evaluation.
 function _snapshot_rhs_plan_env_config()::SimulationModel.RhsPlanEnvConfig
     return SimulationModel.RhsPlanEnvConfig(
         _rhs_execution_mode_env(),
-        _profile_forces_serial_rhs(),
         _rhs_final_assembly_direct_layout_enabled(),
         _rhs_batch_parallel_mode(),
         _rhs_batch_thread_threshold(),
@@ -1462,11 +1437,9 @@ end
     penv = _policy_env_config(p)
     forced_mode = env.execution_mode
     # Calibration override: return the pre-measured best plan without heuristic
-    # routing. An explicit SPACEAGORA_RHS_EXECUTION_MODE and the serial profile
-    # are the user's statement of what to run, so a cached or swept plan must not
-    # replace them.
-    if forced_mode == :auto && !env.profile_forces_serial &&
-       p !== nothing && hasproperty(p, :shared_buffers)
+    # routing. A forced RHS mode is the caller's statement of what to run, so a
+    # cached or swept plan must not replace it.
+    if forced_mode == :auto && p !== nothing && hasproperty(p, :shared_buffers)
         override = p.shared_buffers.rhs_plan_override[]
         override === nothing || return override
     end
@@ -1478,18 +1451,6 @@ end
     end
     budget = penv === nothing ?
         SimulationModel.ParallelPolicy.effective_inner_thread_budget() : penv.inner_thread_budget
-    # SPACEAGORA_PARALLEL_PROFILE=R0 means "true serial baseline, no parallelism
-    # anywhere". It used to reach only _rhs_batch_parallel_enabled, which turns
-    # off the batched-effector pre-pass but leaves the routed allotment alone --
-    # so an R0 run launched with >1 Julia thread still threaded the flat queue's
-    # per-satellite passes and came out ~3x faster than a genuinely serial run
-    # (measured 1272 us/RHS-call at 1 thread vs 387 at 12, same profile). That
-    # silently understates every speedup reported against the R0 baseline
-    # whenever the baseline is not pinned to a single-threaded process. Clamping
-    # the budget here makes the profile mean what it says at any thread count.
-    if env.profile_forces_serial
-        budget = 1
-    end
     outer_active = penv === nothing ?
         SimulationModel.ParallelPolicy.outer_parallel_active() : penv.outer_parallel_active
     # Compute the threading preference from the policy; route selection below may
@@ -1528,7 +1489,7 @@ end
         )
     elseif forced_mode == :flat_constellation_effector_queue
         # Same nested-outer-split hazard as the auto-routed flat/harmonics
-        # branches below -- an explicit SPACEAGORA_RHS_EXECUTION_MODE=flat
+        # branches below -- a forced flat RHS mode
         # request is still subject to it, since this route fires every RHS
         # step and the other outer_parallel_active-aware call sites in this
         # codebase (density/control/thermal callbacks, dynamic effectors)
@@ -2794,7 +2755,7 @@ function _initialize_articulated_runtimes!(p)
     p.shared_buffers.articulated_live_loads[] = any_art && args.simulation_settings.articulated_live_pose_loads
     if any_art && _rhs_env_config(p).execution_mode == :flat_constellation_effector_queue
         throw(ArgumentError(
-            "SPACEAGORA_RHS_EXECUTION_MODE=flat is not supported with articulated spacecraft; use auto, serial or satellite."
+            "A forced flat RHS plan is not supported with articulated spacecraft; use auto, serial or satellite."
         ))
     end
     return nothing
@@ -2898,7 +2859,7 @@ function _initialize_attachment_runtimes!(p)
     p.shared_buffers.attachments_present[] = any_att
     if any_att && _rhs_env_config(p).execution_mode == :flat_constellation_effector_queue
         throw(ArgumentError(
-            "SPACEAGORA_RHS_EXECUTION_MODE=flat is not supported with compliant attachments; use auto, serial or satellite."
+            "A forced flat RHS plan is not supported with compliant attachments; use auto, serial or satellite."
         ))
     end
     return nothing

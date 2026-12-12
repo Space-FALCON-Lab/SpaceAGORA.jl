@@ -998,19 +998,7 @@ function run_simulation(
     SimulationModel.SimulationCallbacks.check_control_periods(args)
     # After the models' own checks, so that their more specific errors come first.
     SimulationModel.SimulationCallbacks.check_spacecraft_scopes(args)
-    # SolverConfig(parallel=true): re-enter under the flag's scoped environment
-    # (see `_with_parallel_flag`). Inside it the flag reads as resolved, so this
-    # branch is taken once; with the flag off nothing here runs.
-    if args.solver_config !== nothing && _parallel_flag_applies(args.solver_config.parallel)
-        return _with_parallel_flag(true) do
-            run_simulation(args; isolate_state=isolate_state, return_solution=return_solution,
-                           return_solver_metadata=return_solver_metadata, return_results=return_results,
-                           save_fields=save_fields, extra_callbacks=extra_callbacks,
-                           extra_callback_factories=extra_callback_factories,
-                           priority_callback_factories=priority_callback_factories, solver_cache=solver_cache,
-                           visualization=visualization)
-        end
-    end
+    _parallel_profiles_module().warn_removed_env_once()
     contact_owner = Ref{Union{Nothing,CLS.ContactRunState}}(nothing)
     # After the re-entry above, so that each link's `check_link` runs once per run.
     SimulationModel.SimulationCallbacks.check_gnc_links(args)

@@ -94,26 +94,26 @@ end
 
 @testset "R6 coverage: GRAM process-batch gates" begin
     GPB = _R6_CB
-    withenv("SPACEAGORA_GRAM_PROCESS_POOL" => "off", "SPACEAGORA_OUTER_PARALLEL_ACTIVE" => nothing) do
+    withenv_plan("SPACEAGORA_GRAM_PROCESS_POOL" => "off") do
         @test !GPB._gram_process_pool_enabled()
     end
     # Nested inside an outer process split the pool always declines.
-    withenv("SPACEAGORA_GRAM_PROCESS_POOL" => "on", "SPACEAGORA_OUTER_PARALLEL_ACTIVE" => "1") do
+    withenv_plan("SPACEAGORA_GRAM_PROCESS_POOL" => "on"; outer_active=true) do
         @test !GPB._gram_process_pool_enabled()
     end
     if GPB.ParallelProcess !== nothing
-        withenv("SPACEAGORA_GRAM_PROCESS_POOL" => "on", "SPACEAGORA_OUTER_PARALLEL_ACTIVE" => nothing) do
+        withenv_plan("SPACEAGORA_GRAM_PROCESS_POOL" => "on") do
             @test GPB._gram_process_pool_enabled()
         end
         # Under auto the callback's trial decides, not the caller.
-        withenv("SPACEAGORA_GRAM_PROCESS_POOL" => "auto", "SPACEAGORA_OUTER_PARALLEL_ACTIVE" => nothing) do
+        withenv_plan("SPACEAGORA_GRAM_PROCESS_POOL" => "auto") do
             @test !GPB._gram_process_pool_enabled()
             @test GPB._gram_process_pool_enabled(true)
         end
     end
     # A non-GRAM density model is never a service candidate, whatever the mode.
     _, p_gpb, _ = _r6_fixture()
-    withenv("SPACEAGORA_GRAM_PROCESS_POOL" => "on", "SPACEAGORA_OUTER_PARALLEL_ACTIVE" => nothing) do
+    withenv_plan("SPACEAGORA_GRAM_PROCESS_POOL" => "on") do
         @test !GPB._rhs_density_service_candidate(p_gpb, 4)
         @test !GPB._rhs_density_service_candidate(p_gpb, 0)
     end
@@ -241,17 +241,7 @@ end
     effs = args_v.dynamics_model.dynamic_effectors
     dir = mktempdir()
     try
-        withenv(
-            "SPACEAGORA_RHS_CALIBRATE" => "force",
-            "SPACEAGORA_RHS_CALIBRATE_N_WARMUP" => "1",
-            "SPACEAGORA_RHS_CALIBRATE_N_TIMED" => "2",
-            "SPACEAGORA_RHS_CALIBRATE_INTERLEAVE" => "1",
-            "SPACEAGORA_RHS_CALIBRATE_SCORE" => "min",
-            "SPACEAGORA_RHS_CALIBRATE_OVERRIDE_MARGIN" => "0.0",
-            "SPACEAGORA_HARMONICS_BATCH_MIN_SATS_PER_WORKER" => "1",
-            "SPACEAGORA_RHS_CALIBRATION_PATH" => joinpath(dir, "sweep.toml"),
-            "SPACEAGORA_PARALLEL_POLICY_V2" => nothing,
-        ) do
+        withenv_plan("SPACEAGORA_RHS_CALIBRATE" => "force", "SPACEAGORA_RHS_CALIBRATE_N_WARMUP" => "1", "SPACEAGORA_RHS_CALIBRATE_N_TIMED" => "2", "SPACEAGORA_RHS_CALIBRATE_INTERLEAVE" => "1", "SPACEAGORA_RHS_CALIBRATE_SCORE" => "min", "SPACEAGORA_RHS_CALIBRATE_OVERRIDE_MARGIN" => "0.0", "SPACEAGORA_HARMONICS_BATCH_MIN_SATS_PER_WORKER" => "1", "SPACEAGORA_RHS_CALIBRATION_PATH" => joinpath(dir, "sweep.toml"); adaptive = false) do
             _r6_reset_calib_cache!()
             # The sweep itself, verbose: the ladder print-out and the ranking.
             plan, elapsed, verdict, rival_ns, rival_plan = _R6_SE._run_rhs_sweep!(p_v, u_v, effs, true, args_v)
@@ -386,13 +376,7 @@ end
     args_c, p_c, u_c = _r6_fixture(n_sats = 8, mission_time = 3600.0)
     dir = mktempdir()
     try
-        withenv(
-            "SPACEAGORA_PARALLEL_POLICY_V2" => "1",
-            "SPACEAGORA_CALLBACK_WIDTH_CALIBRATE" => "1",
-            "SPACEAGORA_CALLBACK_WIDTH_CALIBRATE_MIN_STEPS" => "0",
-            "SPACEAGORA_CALLBACK_WIDTH_CALIBRATE_N_TIMED" => "2",
-            "SPACEAGORA_RHS_CALIBRATION_PATH" => joinpath(dir, "cbw.toml"),
-        ) do
+        withenv_plan("SPACEAGORA_CALLBACK_WIDTH_CALIBRATE" => "1", "SPACEAGORA_CALLBACK_WIDTH_CALIBRATE_MIN_STEPS" => "0", "SPACEAGORA_CALLBACK_WIDTH_CALIBRATE_N_TIMED" => "2", "SPACEAGORA_RHS_CALIBRATION_PATH" => joinpath(dir, "cbw.toml")) do
             @test _R6_SE._callback_width_calibrate_enabled()
             @test _R6_SE._callback_width_n_timed() == 2
             @test _R6_SE._callback_width_min_steps() == 0.0

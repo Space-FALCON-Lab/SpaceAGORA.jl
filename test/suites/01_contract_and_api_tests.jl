@@ -494,7 +494,7 @@ end
     @test Core.eval(sandbox, :(Base.isexported(SpaceAGORA, :run_monte_carlo)))
 
     result = Core.eval(sandbox, quote
-        SpaceAGORA.run_monte_carlo(10:12; threads=1) do seed
+        SpaceAGORA.run_monte_carlo(SpaceAGORA.MonteCarloSpec(seeds=10:12, threads=1)) do seed
             seed + 1
         end
     end)
@@ -517,9 +517,11 @@ end
     @test length(mixed.failed) == 1
     @test mixed.failed[1].seed == 2
 
-    @test_throws ArgumentError Core.eval(sandbox, :(
+    # `threads=` was removed: it is ignored, and the policy picks the width.
+    ignored = Core.eval(sandbox, :(
         SpaceAGORA.run_monte_carlo(identity, 1:1; threads=Threads.nthreads() + 1)
     ))
+    @test [sample.value for sample in ignored.samples] == [1]
 end
 
 @testset "Root Environment Contract" begin

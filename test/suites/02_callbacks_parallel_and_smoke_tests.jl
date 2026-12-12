@@ -485,15 +485,15 @@ end
 @testset "Callback Env Helper Branch Coverage" begin
     callbacks = SimulationModel.SimulationCallbacks
 
-    @test callbacks._parse_bool_env("SPACEAGORA_CB_TEST_BOOL", false) == false
+    @test SimulationModel.ParallelPolicy.parse_bool_env("SPACEAGORA_CB_TEST_BOOL", false) == false
     withenv("SPACEAGORA_CB_TEST_BOOL" => "yes") do
-        @test callbacks._parse_bool_env("SPACEAGORA_CB_TEST_BOOL", false) == true
+        @test SimulationModel.ParallelPolicy.parse_bool_env("SPACEAGORA_CB_TEST_BOOL", false) == true
     end
     withenv("SPACEAGORA_CB_TEST_BOOL" => "off") do
-        @test callbacks._parse_bool_env("SPACEAGORA_CB_TEST_BOOL", true) == false
+        @test SimulationModel.ParallelPolicy.parse_bool_env("SPACEAGORA_CB_TEST_BOOL", true) == false
     end
     withenv("SPACEAGORA_CB_TEST_BOOL" => "invalid") do
-        @test_throws ArgumentError callbacks._parse_bool_env("SPACEAGORA_CB_TEST_BOOL", false)
+        @test_throws ArgumentError SimulationModel.ParallelPolicy.parse_bool_env("SPACEAGORA_CB_TEST_BOOL", false)
     end
 
     withenv("SPACEAGORA_DENSITY_CALLBACK_PARALLEL" => "off") do

@@ -1,4 +1,4 @@
-@inline _gram_track_cache_periapsis_split_enabled() = _parse_bool_env("SPACEAGORA_GRAM_TRACK_CACHE_PERIAPSIS_SPLIT", true)
+@inline _gram_track_cache_periapsis_split_enabled() = ParallelPolicy.parse_bool_env("SPACEAGORA_GRAM_TRACK_CACHE_PERIAPSIS_SPLIT", true)
 
 @inline function _gram_track_cache_max_npos()::Int
     raw = strip(get(ENV, "SPACEAGORA_GRAM_TRACK_CACHE_MAX_NPOS", "512"))

@@ -150,11 +150,6 @@ Base.@kwdef mutable struct PolicyContext <: AbstractPolicyContext
     lock::ReentrantLock = ReentrantLock()
 end
 
-# Retained for the global fallback context and for callers outside a scoped
-# context. Prefer `lock(_active_policy_context().lock)`, which is what every hot
-# path now does; this exists so that the handful of places holding no context
-# still have something to take.
-const _policy_telemetry_lock = ReentrantLock()
 const _policy_context_tls_key = :spaceagora_parallel_policy_context
 const _global_policy_context = Ref{PolicyContext}(PolicyContext())
 const _persistent_foreach_lock = ReentrantLock()

@@ -277,25 +277,3 @@ end
         desire=max(1, desire)
     )
 end
-
-@inline function use_threads_policy(
-    num_items::Int;
-    mode::Symbol,
-    threshold::Int,
-    heavy_work::Bool=true,
-    heavy_only::Bool=false,
-    outer_active::Bool=false,
-    allow_with_outer::Bool=true,
-    source::Symbol=:other
-)::Bool
-    return thread_policy_decision(
-        num_items;
-        mode=mode,
-        threshold=threshold,
-        heavy_work=heavy_work,
-        heavy_only=heavy_only,
-        outer_active=outer_active,
-        allow_with_outer=allow_with_outer,
-        source=source
-    ).use_threads
-end

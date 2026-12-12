@@ -1514,17 +1514,3 @@ function _run_campaign_adaptive(
     trace && println("[dispatch-trace] campaign=$(round((t2 - t1) / 1e9; digits=3))s feedback=$(round((time_ns() - t2) / 1e9; digits=3))s total=$(round((time_ns() - t0) / 1e9; digits=3))s")
     return result
 end
-
-function _run_monte_carlo_adaptive(
-    f,
-    seeds;
-    fail_fast::Bool,
-    route_features::Union{Nothing, OuterRouteFeatures},
-    route_state::Union{Nothing, OuterRouteState},
-    route_tuning::Union{Nothing, OuterRouteTuning}
-)::MonteCarloResult
-    features = route_features === nothing ? campaign_route_features(samples=0) : route_features
-    state = route_state === nothing ? campaign_outer_route_state() : route_state
-    tuning = route_tuning === nothing ? _campaign_route_tuning() : route_tuning
-    return _run_campaign_adaptive(f, seeds; fail_fast=fail_fast, features=features, state=state, tuning=tuning)
-end

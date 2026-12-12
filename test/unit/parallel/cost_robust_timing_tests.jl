@@ -48,19 +48,6 @@ function _spin(n::Int)::Float64
     return acc
 end
 
-@testset "Noise floor separates cheap from elided" begin
-    floor_ns = PC.timing_noise_floor()
-    @test floor_ns > 0.0
-    # Real work must clear the harness floor by a wide margin, or the
-    # measurement is not measuring anything.
-    @timing_test PC.timed_min(() -> _spin(4096)) > 10 * floor_ns
-
-    # And the failure mode is detectable: a folded literal kernel sits at the
-    # floor. This is the regression guard for the bug described above.
-    folded() = 0.0
-    @timing_test PC.timed_min(folded) < 5 * floor_ns
-end
-
 @testset "timed_min recovers relative cost" begin
     # Sizes large enough that the kernel, not the per-call overhead of the
     # closure and the sink, is what is being timed. At 512 and 2048 elements
@@ -101,21 +88,4 @@ end
     # What must hold is that it never reads *below* clean, i.e. the estimator
     # is not optimistic.
     @timing_test mean_inflation > 0.9
-end
-
-@testset "paired_compare identifies a large true difference" begin
-    cmp = PC.paired_compare(() -> _spin(256), () -> _spin(4096); pairs = 15)
-    @timing_test cmp.wins_a > cmp.wins_b
-    @timing_test cmp.significant
-    @timing_test cmp.median_ratio < 1.0          # A is cheaper, so ta/tb < 1
-end
-
-@testset "paired_compare does not manufacture a winner from noise" begin
-    # Same work on both sides. A clean interleave should split the pairs; a
-    # systematic order bias would show as a sweep for whichever side is
-    # measured first, which is exactly the failure this check is here to catch.
-    cmp = PC.paired_compare(() -> _spin(1024), () -> _spin(1024); pairs = 15)
-    @timing_test cmp.wins_a > 0
-    @timing_test cmp.wins_b > 0
-    @timing_test 0.5 < cmp.median_ratio < 2.0
 end

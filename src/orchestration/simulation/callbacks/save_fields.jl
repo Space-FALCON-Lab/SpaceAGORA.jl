@@ -356,8 +356,7 @@ levels, so the `thruster_level` field covers only the vehicles that fly them.
 """
 function thruster_level_counts(args::SimulationConfiguration)::Vector{Int}
     spacecraft = args.dynamics_model.spacecraft
-    effectors = hasproperty(args, :control_model) && hasproperty(args.control_model, :control_effectors) ?
-        args.control_model.control_effectors : ()
+    effectors = args.control_model.control_effectors
     counts = zeros(Int, length(spacecraft))
     for i in eachindex(spacecraft)
         n = _thruster_count(spacecraft[i])
@@ -544,9 +543,8 @@ mounted actuator.
 """
 function actuator_level_counts(args::SimulationConfiguration)::Vector{Int}
     spacecraft = args.dynamics_model.spacecraft
-    effectors = hasproperty(args, :control_model) && hasproperty(args.control_model, :control_effectors) ?
-        args.control_model.control_effectors : ()
-    interlinks = hasproperty(args, :interlink_model) ? args.interlink_model : nothing
+    effectors = args.control_model.control_effectors
+    interlinks = args.interlink_model
     linked = interlinks !== nothing && any(!isempty, interlinks.terminal_endpoints)
     (linked || any(effector -> actuation_mode(effector) === :mounted, effectors)) || return zeros(Int, length(spacecraft))
     return Int[mounted_actuator_count(model) for model in spacecraft]

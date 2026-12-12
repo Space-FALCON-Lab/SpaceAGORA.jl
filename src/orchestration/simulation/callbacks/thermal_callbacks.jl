@@ -32,11 +32,10 @@ function _compute_stage_heat_rates!(
         return _heat_rate_buffer_for_sat!(p, sat_idx)
     end
     heat_rates = _heat_rate_buffer_for_sat!(p, sat_idx)
-    engine = CallbackServices
-    planet_frame = engine.sample_planet_frame(x, p, sat_idx, t)
+    planet_frame = CallbackServices.sample_planet_frame(x, p, sat_idx, t)
     atmosphere = use_buffered_density ?
-        engine.sample_buffered_atmosphere(x, p, sat_idx, t) :
-        engine.sample_atmosphere(x, p, sat_idx, t; write_buffers=false)
+        CallbackServices.sample_buffered_atmosphere(x, p, sat_idx, t) :
+        CallbackServices.sample_atmosphere(x, p, sat_idx, t; write_buffers=false)
 
     rho = atmosphere.rho_kg_m3
     T = atmosphere.temperature_k
@@ -63,7 +62,7 @@ function _compute_stage_heat_rates!(
     incidence_mode = _thermal_incidence_mode(p.args.dynamics_model.dynamic_effectors, orientation_sim)
     spacecraft = p.args.dynamics_model.spacecraft[sat_idx]
     q_root = incidence_mode !== nothing && orientation_sim ?
-        engine.build_state_sample(x, spacecraft, true, sat_idx).q_ib : nothing
+        CallbackServices.build_state_sample(x, spacecraft, true, sat_idx).q_ib : nothing
     vel_pi = orientation_sim ? planet_frame.l_pi' * vel_pp_rw : SVector{3, Float64}(0.0, 0.0, 0.0)
     @inbounds for j in eachindex(links)
         # Typed wrenches intentionally do not mutate Link angles. Derive heating

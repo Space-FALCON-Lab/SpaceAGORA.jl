@@ -111,8 +111,8 @@ function _campaign_features_for_routing(f::OuterRouteFeatures, samples::Int)::Ou
     )
     # Force the montecarlo routing category: other categories' default-route
     # rules describe a single coupled simulation and can answer :process for a
-    # shape whose candidate set is [:none, :threads], which select_outer_route!
-    # then clamps to a serial default on medium/large machines.
+    # shape whose candidate set is [:none, :threads]; the since-deleted
+    # selector clamped that to a serial default on medium/large machines.
     return OuterRouteFeatures(; fields..., category="montecarlo", montecarlo_samples=samples)
 end
 
@@ -121,7 +121,8 @@ end
 # session, a race's own batches, every point of the paper harness -- has a
 # clean heap and pays nothing. Measured through the harness at B12
 # independent_1sat_1hr (256 x 37 ms samples, 12 workers): the unconditional
-# collection, multiplied by the race's five dispatches, put R6 at 3.4x / 1.7x
+# collection, multiplied by the five dispatches the since-deleted route race
+# made, put R6 at 3.4x / 1.7x
 # the static process route at t=1 / t=12 with identical per-sample times.
 const _GC_DEBT = Base.Threads.Atomic{Bool}(false)
 

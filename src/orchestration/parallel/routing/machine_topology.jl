@@ -1,28 +1,18 @@
 # How many cores this process may actually use.
 #
-# Everything in `src/` currently sizes parallelism from `Sys.CPU_THREADS`, which
-# answers a different question than the one routing asks. It reports the logical
-# CPUs the kernel exposes on the host, not the cores this process is allowed to
-# run on and not the cores that add throughput:
+# `Sys.CPU_THREADS` answers a different question than the one routing asks. It
+# reports the logical CPUs the kernel exposes on the host, not the cores this
+# process is allowed to run on and not the cores that add throughput:
 #
 #   - SMT siblings are counted. On the 12-physical/24-logical reference box every
-#     workload measured regressed from 16 to 24 threads, so a ladder topped out
-#     at CPU_THREADS puts its worst point last. `process_max_workers` defaults to
-#     CPU_THREADS and is therefore twice the useful width on that machine.
+#     workload measured regressed from 16 to 24 threads.
 #   - An affinity mask is ignored. Under `taskset -c 0-3` the process sees 24 and
 #     may use 4.
 #   - A cgroup quota is ignored. In a container the host's core count is visible
 #     while the process is throttled to a fraction of it.
 #
-# The physical-core ladder exists today only in the benchmark harness
-# (`SPACEAGORA_PPC_PHYSICAL_CORES`), which is the wrong side of the boundary: the
-# harness measures the runtime, so a fact the runtime needs cannot live there.
-#
-# NOTHING HERE CHANGES AN EXISTING DECISION. `usable_core_budget` is computed,
-# cached and reported; no current profile consults it. R4/R5 keep sizing from
-# `Sys.CPU_THREADS` so that every measurement taken against them stays
-# reproducible, and the allocator that will consult this is the only thing that
-# should move because of it.
+# `usable_core_budget` therefore sizes the outer process pool and the local
+# slots (outer_route_state.jl, outer_route_selection.jl).
 
 # Readings are cached because they cannot change within a process for the two
 # that matter (topology, quota) and because the third (affinity) is only ever

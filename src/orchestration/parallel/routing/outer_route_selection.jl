@@ -404,9 +404,9 @@ end
     #
     # Comparing worker count against thread count reproduces every row. The
     # shipped default chose threads on all of them and lost by up to 2.9x on
-    # the wide-pool points; exploration could not rescue it because the guard
-    # in _route_is_proven stops once threads beats serial, before process is
-    # ever tried (see must_measure).
+    # the wide-pool points. The since-deleted route bandit could not rescue it:
+    # its proven-route guard stopped once threads beat serial, before process
+    # was ever tried.
     # The worker count compared is the one memory allows, not the core cap.
     # The comparison is of concurrent samples, not of process workers: with
     # mixed dispatch the process route also fills the coordinator's spare
@@ -421,8 +421,8 @@ end
             # machine (a pool sample skips the coordinator's shared heap, a
             # thread sample contends with T-1 siblings; a pool dispatch costs
             # a round trip), so the tie is not decided here: the pool is the
-            # bounded-downside default and select_outer_route! measures the
-            # other arm once (explore_route_ties).
+            # bounded-downside default. (A since-deleted bandit used to
+            # measure the other arm once.)
             return rounds.process <= rounds.threads ? :process : :threads
         end
         mixed_capacity(f, t) >= max(1, t.outer_thread_budget) && return :process

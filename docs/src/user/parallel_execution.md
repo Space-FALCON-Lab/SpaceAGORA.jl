@@ -197,10 +197,11 @@ than one thread and one callback batch holds at least two native-GRAM queries.
 The run then times the locked route and the pool on real batches (three each,
 per power-of-two batch size) and keeps the pool only if its median is at least
 10% faster; its width is the callback's thread allotment. When a batch requests winds,
-automatic selection also requires nominal winds. The pinned GRAM wrapper's
-default wind mode (`auto`) selects perturbed winds, whose values depend on
-each model instance's query history, so such batches keep the locked route,
-including look-ahead cache sampling. Density-only queries (`wind=false`,
+automatic selection also requires nominal winds. The GRAM wrapper's wind mode
+(`SPACEAGORA_GRAM_WIND_MODE`) defaults to `auto`, which resolves to nominal
+winds. `perturbed` winds depend on each model instance's query history, so
+such batches keep the locked route, including look-ahead cache sampling.
+Density-only queries (`wind=false`,
 including every query of a run with `EnvironmentModel.wind = false`) stay
 eligible.
 
@@ -218,13 +219,13 @@ strays from the prediction. Its knot count, look-ahead and deviation threshold
 are `SPACEAGORA_VACUUM_GRAM_CACHE_NPOINTS` (default 20),
 `SPACEAGORA_VACUUM_GRAM_CACHE_HORIZON_S` (default 600 s) and
 `SPACEAGORA_VACUUM_GRAM_CACHE_DEVIATION_M` (default 5000 m). It supports
-per-satellite GRAM queries at constellation scale. With per-stage sampling the
-dynamics query native GRAM at every stage, about seven times per accepted step
+per-satellite GRAM queries at constellation scale. Without the freeze below
+(`SPACEAGORA_DENSITY_FREEZE_PER_STEP=0`), the dynamics query native GRAM at every stage, about seven times per accepted step
 with the default explicit solver, and native GRAM then dominates the run.
 
 `SPACEAGORA_DENSITY_FREEZE_PER_STEP` freezes native point GRAM
-(`GRAMAtmosphereModel`) by default and keeps per-stage sampling for every other
-model. On the full Mars Odyssey MarsGRAM reconstruction, freezing cut native
+(`GRAMAtmosphereModel`) to one sample per accepted step by default and keeps
+per-stage sampling for every other model. On the full Mars Odyssey MarsGRAM reconstruction, freezing cut native
 GRAM calls 6.0x and wall time 3.1x, while apoapsis and periapsis RMSE moved by
 0.04 km or less; in a 1200 s LEO constellation it moved final positions by at
 most 4 cm. For Venus-GRAM the freeze is also needed for a well-posed
@@ -241,6 +242,16 @@ how often it was evaluated, and the adaptive solver collapses its step size.
 The isolated GRAM pool does not serve Venus-GRAM, for the same reason: each
 worker instance keeps its own previous position. Automatic routing keeps the
 locked route, and `SPACEAGORA_GRAM_ISOLATED_POOL=on` is an error for Venus.
+
+Separate native instances may run concurrently only if the GRAM library is safe
+for it. Stock Mars-GRAM is not: it calls CSPICE on every update, and a second
+thread aborts the process. A library built from the GRAM 2.2.0 sources that
+`GRAMSuite.jl` targets reports `gram_thread_safe_instances`, and SpaceAGORA
+then pools Mars like the other planets. Without that report, Mars keeps the
+process-wide lock, and `SPACEAGORA_GRAM_ISOLATED_POOL=on` warns once and
+declines. `SPACEAGORA_GRAM_MARS_THREAD_SAFE_LIB=1` asserts that the library is
+safe, which is normally unnecessary. Setting it with a stock library is unsafe:
+it can abort the process.
 
 Under explicit `auto`, a `GRAMAtmosphereModelSurrogate` counts as native GRAM
 only when it has a configured `point_fallback_below_m`, below which it queries
@@ -313,21 +324,21 @@ sampling choice affect reproducibility:
   does not by itself fix a query order that changes with thread scheduling.
   Runs without history-dependent winds are not reseeded.
 - With history-dependent winds, the per-step density callback evaluates the
-  spacecraft serially, in index order, whatever
-  `SPACEAGORA_DENSITY_CALLBACK_PARALLEL` says. Explicitly selecting `auto` or
-  `1` also makes that callback supply the dynamics' native atmosphere
-  samples, so per-stage right-hand-side queries, which would otherwise advance
-  the walk in thread-scheduling order and in a number that depends on the
-  solver route, read that sample instead. The results are then independent of
-  the thread count.
+  spacecraft serially, in index order, whatever the run's parallel policy
+  chooses. Freezing (the default for native GRAM) also makes that callback
+  supply the dynamics' native atmosphere samples, so per-stage right-hand-side
+  queries, which would otherwise advance the walk in thread-scheduling order
+  and in a number that depends on the solver route, read that sample instead.
+  The results are then independent of the thread count.
 - Native Earth-GRAM loads part of its wind-variability tables lazily and reads
   them before loading them on the first atmosphere update in a process. The
   GRAMSuite extension therefore loads them once per process before any model
   is used.
 
-Per-stage sampling, the default, keeps the dependence on query history and
-thread scheduling for perturbed winds. The repository's thread-count
-reproducibility tests cover only the explicit frozen route. Custom guidance
+Per-stage sampling (`SPACEAGORA_DENSITY_FREEZE_PER_STEP=0`, or any model other
+than native GRAM) keeps the dependence on query history and thread scheduling
+for perturbed winds. The repository's thread-count reproducibility tests cover
+only the frozen route. Custom guidance
 or control code that issues additional native queries must preserve their
 order too; thread safety alone does not make the winds reproducible.
 

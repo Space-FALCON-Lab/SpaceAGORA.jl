@@ -617,8 +617,7 @@ end
 # The campaign closure, cached per point.
 #
 # `CachingPool` keys its worker-side cache on the IDENTITY of the function it
-# is handed (see `_acquire_dispatch_runner` in
-# src/orchestration/simulation/campaigns/monte_carlo.jl), so a closure rebuilt for every
+# is handed, so a closure rebuilt for every
 # repeat is a guaranteed cache miss on every worker, every time: the campaign's
 # closure is serialized to each of them again and torn down again. Repeats of
 # one point are the same campaign run again, and that is what they should cost.

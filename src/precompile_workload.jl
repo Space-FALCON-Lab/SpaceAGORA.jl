@@ -201,7 +201,6 @@ function _reset_process_local_state!()::Nothing
         empty!(SC._PREDICTIVE_WARM_WORKERS)
     end
     SC._GC_DEBT[] = false
-    SC._POOL_PROBE_DONE[] = false
 
     RuntimeServices.reset_native_lock_stats!()
     return nothing

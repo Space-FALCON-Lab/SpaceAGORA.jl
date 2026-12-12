@@ -10,10 +10,8 @@ using SpaceAGORA
 
 const CF_SE = SpaceAGORA.SimulationEngine
 const CF_PR = SpaceAGORA.ParallelProfiles
-const CF_PC = SpaceAGORA.SimulationModel.ParallelCost
 
 const CF_TMP = mktempdir()
-const CF_CONSTANTS = joinpath(CF_TMP, "cost_constants.toml")
 const CF_FLAG_PAIRS = CF_PR.parallel_flag_env_pairs()
 const CF_ENGINE_CONFIG = CF_SE.SimulationEngineConfig()
 const CF_KEYS = sort!(unique!(vcat(
@@ -42,16 +40,10 @@ end
 cf_flag_entry(f) = CF_SE._with_parallel_flag(f, true)
 cf_engine_entry(f) = CF_SE._with_engine_env_overrides(CF_ENGINE_CONFIG, f; parallel_flag = true)
 
-withenv("SPACEAGORA_COST_CONSTANTS_PATH" => CF_CONSTANTS,
-        "SPACEAGORA_OUTER_PARALLEL_ACTIVE" => nothing,
+withenv("SPACEAGORA_OUTER_PARALLEL_ACTIVE" => nothing,
         "SPACEAGORA_INNER_THREAD_BUDGET" => nothing,
         "SPACEAGORA_PARALLEL_POLICY_V2" => nothing,
         "SPACEAGORA_PARALLEL_PROFILE" => nothing) do
-    # Settle the constants path without measuring anything: a failed
-    # calibration is logged once and not retried in this process.
-    @test_logs (:warn,) (:info,) match_mode = :any CF_PC.ensure_machine_constants!(
-        path = CF_CONSTANTS, calibrate = () -> error("no calibration in this test"))
-
     @testset "overlapping flagged runs that finish out of order leave ENV unchanged" begin
         before = cf_snapshot()
         a = cf_start(cf_flag_entry)

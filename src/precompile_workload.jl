@@ -80,21 +80,14 @@ function _run_spaceagora_precompile_workload(; workspace::AbstractString=tempdir
     end
 end
 
-# `_warm_campaign_dispatchers` (SimulationCampaigns, monte_carlo.jl) exercises
-# the low-level Monte Carlo dispatchers directly -- the serial loop, the mixed
-# dispatcher, the threaded dispatcher -- but never the campaign-level PLANNING
-# layer above them (`predictive_plan`/`_run_campaign_predictive`), because it
-# calls those dispatchers straight, not through `run_monte_carlo`. The warmup
-# below goes through that public entry instead, with two trivial samples so a
-# plan resolves without ever reaching a process pool
-# (`_mc_process_worth_exploring` requires >= 16 samples or a 3600 s mission;
-# two samples with the default zero mission time clears neither, on any
-# tuning). `predictive_machine_constants` caches into a module-level `const`
-# the first time a campaign reads them, and an untouched cache would otherwise
-# be serialised into the pkgimage -- an "already loaded" flag with nothing
-# actually loaded, or this precompiling machine's calibration file (or absence
-# of one) served to every process that later loads the same pkgimage.
-function _warm_predictive_campaign()::Nothing
+# `_warm_campaign_dispatchers` (SimulationCampaigns, monte_carlo.jl) calls the
+# low-level Monte Carlo dispatchers directly, never through `run_monte_carlo`,
+# so the campaign-level allocation above them (the earned dispatcher) would
+# otherwise compile on a user's first campaign. This goes through the public
+# entry with two trivial samples, which no pool is ever started for: the
+# dispatcher only considers a pool after its first wave of samples, and a
+# single wave covers both.
+function _warm_campaign_entry()::Nothing
     sample = seed -> seed * 2
     seeds = collect(1:2)
     run_monte_carlo(
@@ -112,9 +105,7 @@ Clear every module-level cache that records a fact about the process or host
 it was filled in: the machine topology (cores, affinity, cgroup quota and
 memory limit, and the `SPACEAGORA_CORE_BUDGET` / `SPACEAGORA_PHYSICAL_CORES`
 overrides read when it was filled), the RHS calibration machine label and its
-loaded store, the planner's machine
-constants, corrections and warm-pool record, the "already loaded" flag of the
-planner's constants, and the native-lock counters with the time their window started.
+loaded store, and the native-lock counters with the time their window started.
 
 A `const` cache filled during precompilation is serialized into the pkgimage
 and served, unchanged, to every process that loads it: a container image built
@@ -147,20 +138,7 @@ function _reset_process_local_state!()::Nothing
     PPol._MULTIBODY_MODE_CACHE[] = nothing
     PPol._global_policy_context[] = PPol.PolicyContext()
 
-    PC = SimulationModel.ParallelCost
-    lock(PC._ENSURE_CONSTANTS_LOCK) do
-        empty!(PC._ENSURED_CONSTANTS_PATHS)
-    end
-
     SC = SimulationCampaigns
-    SC.reset_predictive_machine_constants!()
-    lock(SC._CAMPAIGN_CORRECTIONS_LOCK) do
-        SC._CAMPAIGN_CORRECTIONS[] = nothing
-        SC._CAMPAIGN_CORRECTIONS_PATH[] = ""
-    end
-    lock(SC._PREDICTIVE_WARM_LOCK) do
-        empty!(SC._PREDICTIVE_WARM_WORKERS)
-    end
     SC._GC_DEBT[] = false
     SC._POOL_PROBE_DONE[] = false
 
@@ -171,7 +149,7 @@ end
 @setup_workload begin
     @compile_workload begin
         _run_spaceagora_precompile_workload()
-        _warm_predictive_campaign()
+        _warm_campaign_entry()
         # The Monte Carlo dispatchers compile on their first campaign in a
         # process: the job channel, the feeders and local consumers of the mixed
         # dispatcher, the sample wrapper, the steady-cost estimator. Measured on

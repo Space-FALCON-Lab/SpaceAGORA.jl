@@ -385,107 +385,9 @@ function _drop_dispatch_cache!(cache_pool::ProcessPool)::Nothing
 end
 
 """
-    DispatchAdmission(workers, locals)
-
-Per-consumer admission for [`_run_monte_carlo_mixed`](@ref): one flag per pool
-worker and one per coordinator local slot, each of which that consumer checks
-BEFORE taking its next job.
-
-This is how a campaign changes its own shape without a barrier. The alternative
--- stopping the dispatch, deciding, and dispatching the remainder -- costs a
-whole extra dispatch, and a dispatch's fixed cost is paid per dispatch rather
-than per sample: measured on this repo's workstation, a guard round of eleven
-samples cost 0.24-0.36 s against 0.24-0.26 s for the remaining fifty-three.
-Closing a consumer costs one atomic store.
-
-Closing is one-way and never interrupts work in flight: a closed consumer
-finishes the sample it holds, declines to take another, and drops out of the
-dispatch. Closing every local slot is "reduce L to zero"; closing the pool
-class is "the rest of this campaign runs on the coordinator's threads".
-Reducing L to `k > 0` closes the `L - k` highest-numbered local slots, so which
-consumers stop is deterministic.
-
-The flags can only be closed, never reopened, which is what keeps a guard from
-becoming an optimizer that widens a running campaign.
-"""
-struct DispatchAdmission
-    worker_open::Vector{Base.Threads.Atomic{Bool}}
-    local_open::Vector{Base.Threads.Atomic{Bool}}
-end
-
-function DispatchAdmission(workers::Integer, locals::Integer)
-    workers >= 0 || throw(ArgumentError("DispatchAdmission workers must be >= 0; got $(workers)."))
-    locals >= 0 || throw(ArgumentError("DispatchAdmission locals must be >= 0; got $(locals)."))
-    return DispatchAdmission(
-        [Base.Threads.Atomic{Bool}(true) for _ in 1:Int(workers)],
-        [Base.Threads.Atomic{Bool}(true) for _ in 1:Int(locals)],
-    )
-end
-
-@inline function _dispatch_admission_flags(a::DispatchAdmission, class::Symbol)
-    class === :worker && return a.worker_open
-    class === :local && return a.local_open
-    throw(ArgumentError("DispatchAdmission class must be :worker or :local; got :$(class)."))
-end
-
-"""
-    dispatch_admits(admission, class, ordinal) -> Bool
-
-Whether that consumer may take another job. An out-of-range ordinal admits, so
-a dispatcher running more consumers than the admission was built for is never
-silently starved.
-"""
-@inline function dispatch_admits(a::DispatchAdmission, class::Symbol, ordinal::Integer)::Bool
-    flags = _dispatch_admission_flags(a, class)
-    (1 <= ordinal <= length(flags)) || return true
-    return flags[ordinal][]
-end
-
-"""
-    close_dispatch_consumer!(admission, class, ordinal) -> Bool
-
-Stop one consumer taking further work. Returns whether this call was the one
-that closed it. Refuses to close the last open consumer of the whole dispatch:
-something has to drain the queue.
-"""
-function close_dispatch_consumer!(a::DispatchAdmission, class::Symbol, ordinal::Integer)::Bool
-    flags = _dispatch_admission_flags(a, class)
-    (1 <= ordinal <= length(flags)) || return false
-    dispatch_open_count(a) > 1 || return false
-    return Base.Threads.atomic_xchg!(flags[ordinal], false)
-end
-
-"""
-    close_dispatch_class!(admission, class) -> Int
-
-Stop every consumer of one class, and return how many were closed. Refuses if
-that class is all that is left open.
-"""
-function close_dispatch_class!(a::DispatchAdmission, class::Symbol)::Int
-    flags = _dispatch_admission_flags(a, class)
-    dispatch_open_count(a) > count(f -> f[], flags) || return 0
-    closed = 0
-    for i in eachindex(flags)
-        Base.Threads.atomic_xchg!(flags[i], false) && (closed += 1)
-    end
-    return closed
-end
-
-"""
-    dispatch_open_count(admission[, class]) -> Int
-
-Consumers still taking work, in one class or in total.
-"""
-dispatch_open_count(a::DispatchAdmission, class::Symbol)::Int =
-    count(f -> f[], _dispatch_admission_flags(a, class))
-dispatch_open_count(a::DispatchAdmission)::Int =
-    count(f -> f[], a.worker_open) + count(f -> f[], a.local_open)
-
-"""
     _run_monte_carlo_mixed(f, seeds, spec, worker_ids, local_slots;
                            class_sink=nothing, take_sink=nothing,
-                           ordinal_sink=nothing, admission=nothing,
-                           on_complete=nothing, worker_runner=nothing,
+                           ordinal_sink=nothing, worker_runner=nothing,
                            cache_pool=nothing) -> Vector{MonteCarloSampleResult}
 
 One job queue, two kinds of consumer: one `@async` feeder per pool worker,
@@ -498,9 +400,8 @@ sample) is balanced against a fast one without any static partition.
 each sample's consumer class (`:worker` or `:local`) is written at its own
 index, the same way `samples[index]` is. Nothing in the result itself records
 which kind of consumer ran a sample -- a worker's `elapsed_s` is measured on
-the worker and comes home indistinguishable from a local slot's -- and the R7
-planner's guard needs exactly that split to compare the two classes against
-what it predicted.
+the worker and comes home indistinguishable from a local slot's -- and a
+trace needs that split to attribute a dispatch's wall to the two classes.
 
 `take_sink` is the companion: the coordinator's `time_ns()` at the moment that
 consumer TOOK the job, written at the same index. With `finished_ns` (stamped
@@ -511,21 +412,13 @@ instead, the number carries the pool's shared setup and the queueing of
 whoever was served earlier, which on an 8-worker round reads 965 ms for a
 38 ms sample and is not a per-sample cost at all.
 
-`on_complete(sample, class, ordinal)` is called by the consumer that finished
-a sample, on that consumer's task, immediately after the sample is recorded.
-With `admission` it is how a campaign re-plans itself while it runs: the hook
-watches the classes and closes consumers (see [`DispatchAdmission`](@ref)),
-and the consumers it closes drop out at their next take. The hook runs on the
-dispatch's hot path, so it must be cheap and it must not throw.
-
 `ordinal_sink` is the third of that family: which consumer of its class ran
 the sample, at the same index. With `class_sink` it identifies the individual
 consumer, which is what separates "a pool worker's first sample is slow" from
 "the pool is slow".
 
 `worker_runner` replaces `remotecall_fetch` for the worker class. It exists so
-the consumer bookkeeping above -- admission, class tags, take stamps, the
-completion hook -- can be tested against both classes in one process, without
+the consumer bookkeeping above -- class tags and take stamps -- can be tested against both classes in one process, without
 a `Distributed` pool. It changes nothing when `nothing`.
 
 `cache_pool` is the [`ProcessPool`](@ref) whose cached `CachingPool` and
@@ -545,8 +438,6 @@ function _run_monte_carlo_mixed(
     class_sink::Union{Nothing, Vector{Symbol}} = nothing,
     take_sink::Union{Nothing, Vector{Float64}} = nothing,
     ordinal_sink::Union{Nothing, Vector{Int}} = nothing,
-    admission::Union{Nothing, DispatchAdmission} = nothing,
-    on_complete = nothing,
     worker_runner = nothing,
     cache_pool::Union{Nothing, ProcessPool} = nothing
 )
@@ -579,9 +470,6 @@ function _run_monte_carlo_mixed(
     consume = (run, class, ordinal) -> begin
         while true
             spec.fail_fast && stop_requested[] && break
-            # Admission is checked BEFORE the take, not after: a consumer that
-            # took a job and then withdrew would drop that sample on the floor.
-            (admission === nothing || dispatch_admits(admission, class, ordinal)) || break
             # The channel is filled and closed before any consumer starts, so
             # `take!` either returns a job or throws because the queue is
             # drained. That is what ends the loop; there is no other producer.
@@ -596,7 +484,6 @@ function _run_monte_carlo_mixed(
             samples[index] = sample
             class_sink === nothing || (class_sink[index] = class)
             ordinal_sink === nothing || (ordinal_sink[index] = ordinal)
-            on_complete === nothing || on_complete(sample, class, ordinal)
             if spec.fail_fast && !sample.success
                 Base.Threads.atomic_xchg!(stop_requested, true)
                 break
@@ -634,12 +521,9 @@ function _run_monte_carlo_process(f, seeds::Vector, spec::MonteCarloSpec, worker
                                   class_sink::Union{Nothing, Vector{Symbol}} = nothing,
                                   take_sink::Union{Nothing, Vector{Float64}} = nothing,
                                   ordinal_sink::Union{Nothing, Vector{Int}} = nothing,
-                                  admission::Union{Nothing, DispatchAdmission} = nothing,
-                                  on_complete = nothing,
                                   cache_pool::Union{Nothing, ProcessPool} = nothing)
     return _run_monte_carlo_mixed(f, seeds, spec, worker_ids, 0; class_sink = class_sink,
                                   take_sink = take_sink, ordinal_sink = ordinal_sink,
-                                  admission = admission, on_complete = on_complete,
                                   cache_pool = cache_pool)
 end
 
@@ -839,9 +723,9 @@ end
 Run `f(seed)` for each Monte Carlo seed and return ordered sample results.
 
 Pass `parallel=true` to let SpaceAGORA choose how to run the campaign: the
-predictive planner prices serial, threaded and process-worker execution for
-this campaign's shape against the machine's calibrated cost constants and
-dispatches the cheapest before the first sample runs. It is the same flag as
+campaign starts on threads, one sample per thread, and starts the process
+pool only when the rate of that first wave shows the remaining work would
+earn the pool's startup. It is the same flag as
 `SolverConfig(parallel=true)`, applied to the whole campaign and undone when
 it returns. Start Julia with threads (`julia --threads=auto`):
 

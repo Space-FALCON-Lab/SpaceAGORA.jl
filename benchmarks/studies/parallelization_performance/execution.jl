@@ -1450,8 +1450,7 @@ function ppc_write_failure_row(outfile::String, cfg::PPCConfig, case::String, mo
 end
 
 # force_<route>@w<W>+l<L>[+b<B>] needs W pool workers plus L coordinator-local
-# slots inside the core budget (the src-side check is _predictive_forced_plan_check:
-# the mixed-slot cap is budget - W). Returns a reason string when the budget makes
+# slots inside the core budget (the mixed-slot cap is budget - W). Returns a reason string when the budget makes
 # the pinned plan impossible, else nothing; anything else the planner rejects
 # still shows up as a failed child.
 function ppc_forced_plan_infeasible(mode::String, threads::Int)::Union{Nothing, String}

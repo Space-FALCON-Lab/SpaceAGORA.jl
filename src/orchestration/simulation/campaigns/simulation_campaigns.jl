@@ -5,6 +5,7 @@ using ..ParallelProfiles: OuterRouteFeatures, OuterRouteTuning
 using ..ParallelProcess: ProcessPool, campaign_process_pool, ensure_process_workers!, PROCESS_WARMUP
 import Distributed
 using Distributed: remotecall_fetch, CachingPool
+using ..SimulationModel.EnvironmentModels: _gram_lock_scope
 
 include(joinpath(@__DIR__, "monte_carlo.jl"))
 include(joinpath(@__DIR__, "adaptive_routing.jl"))

@@ -428,9 +428,9 @@ per-satellite interpolation state when the GRAM track cache is on, and a batched
 query has no way to advance it. Track cache defaults to `off`, so the common
 native-GRAM configuration is eligible.
 """
-@inline function _rhs_density_service_candidate(p, num_sats::Int)::Bool
+@inline function _rhs_density_service_candidate(p, num_sats::Int; auto_process::Bool=false)::Bool
     num_sats > 0 || return false
-    _gram_process_pool_enabled() || return false
+    _gram_process_pool_enabled(auto_process) || return false
     model = p.args.environment_model.density_model
     model isa EnvironmentModels.GRAMAtmosphereModel || return false
     model.constructor_kwargs === nothing && return false
@@ -440,18 +440,27 @@ native-GRAM configuration is eligible.
         _gram_process_pool_mode(), EnvironmentModels._environment_wind_enabled(p), model
     ) && return false
     ParallelProcess.density_service_failed(model.constructor_kwargs) && return false
+    return _rhs_gram_prefill_unfrozen(p)
+end
+
+# What every batched per-stage GRAM route (service or in-process pool) needs
+# from the run, whatever the route: the RHS must be reading its own samples, and
+# nothing may hold per-satellite state a batched query cannot advance.
+@inline function _rhs_gram_prefill_unfrozen(p)::Bool
     cb_env = _callback_env_config(p)
     # Under the per-step freeze the RHS reads the sample the density callback
     # took at the accepted step (and that callback already batches through the
     # service); refreshing the buffers at every stage would replace it.
     cb_env.density_freeze_per_step && return false
+    model = p.args.environment_model.density_model
     _gram_track_cache_enabled(cb_env.gram_track_cache, model) && return false
     # The vacuum-predicted cache keeps a per-satellite spline that a batched
     # query cannot advance, same reason the track cache disqualifies a run.
     cb_env.vacuum_gram_cache_enabled && return false
     # Per-satellite density model instances mean per-satellite native handles;
-    # the service builds one instance per worker from one recipe and cannot
-    # reproduce a heterogeneous set.
+    # the batch routes build their instances from one template and cannot
+    # reproduce a heterogeneous set. This is also what keeps the persat arm
+    # (`SPACEAGORA_GRAM_PER_SAT_INSTANCES=1`) on its own path.
     isempty(p.shared_buffers.density_models) || return false
     # The naive perturbation control reads the coordinator's own mean instance
     # after its last update, which a worker-served query never makes, so that mode
@@ -459,6 +468,58 @@ native-GRAM configuration is eligible.
     # pass factors are applied to the served results (_rhs_density_service_fill!).
     _installed_gram_perturbation_mode(p) === :naive_rhs && return false
     return true
+end
+
+"""
+    _rhs_gram_pool_candidate(p, num_sats) -> Bool
+
+Whether the RHS atmosphere prefill may be served by the in-process clone pool:
+the same eligibility the density callback applies to its own pooled batch.
+"""
+function _rhs_gram_pool_candidate(p, num_sats::Int)::Bool
+    num_sats > 0 || return false
+    model = p.args.environment_model.density_model
+    model isa EnvironmentModels.GRAMAtmosphereModel || return false
+    env = _callback_env_config(p)
+    _gram_isolated_pool_enabled(env, num_sats) || return false
+    EnvironmentModels._gram_concurrent_instances_safe(model) || return false
+    _gram_pool_declines_history_dependent_mean(env.gram_isolated_pool_mode, model) && return false
+    _gram_pool_declines_history_dependent_winds(
+        env.gram_isolated_pool_mode, EnvironmentModels._environment_wind_enabled(p), model
+    ) && return false
+    return _rhs_gram_prefill_unfrozen(p)
+end
+
+"""
+    _rhs_gram_prefill_route(p, num_sats) -> Symbol
+
+Which route serves this RHS evaluation's atmosphere prefill: `:pool`,
+`:process` (explicit `on`), `:auto_process` (the trial's verdict), or `:serial`
+(no prefill; each satellite queries GRAM itself).
+
+The route is the one the density callback's trial handed the current step
+(`gram_step_pending`). The callback fires at every accepted step in per-stage
+mode too, and the trial's sample is the whole step from one callback entry to
+the next, so every RHS stage of that step -- the prefills included -- is
+inside the sample of the route they ran on. The prefill therefore needs no
+trial of its own, and no second clock.
+
+Without a pending step (explicit `on`, or the callback declined) the explicit
+mode decides: `SPACEAGORA_GRAM_ISOLATED_POOL=on` pools, anything else is serial
+unless the process service is explicitly on.
+"""
+function _rhs_gram_prefill_route(p, num_sats::Int)::Symbol
+    pending = p.shared_buffers.gram_step_pending[]
+    verdict = pending === nothing ?
+        (_callback_env_config(p).gram_isolated_pool_mode === :on ? :pool : :serial) :
+        pending[2]::Symbol
+    verdict === :pool && _rhs_gram_pool_candidate(p, num_sats) && return :pool
+    if _rhs_density_service_candidate(p, num_sats; auto_process=(verdict === :process))
+        # `:auto_process` is the trial's verdict for `auto`; plain `:process`
+        # is the explicit `on`, which needs no verdict.
+        return verdict === :process ? :auto_process : :process
+    end
+    return :serial
 end
 
 """
@@ -484,7 +545,8 @@ native GRAM invites a domain error for a result nothing will read.
 """
 function _rhs_density_service_fill!(
     p, t::Float64, num_sats::Int,
-    alts::Vector{Float64}, lats::Vector{Float64}, lons::Vector{Float64},
+    alts::Vector{Float64}, lats::Vector{Float64}, lons::Vector{Float64};
+    route::Symbol=:process,
 )::Bool
     # Replicates _gram_isolated_pool_density_state's per-satellite gate exactly.
     # That gate decides, before any native call, whether a satellite gets a
@@ -530,11 +592,20 @@ function _rhs_density_service_fill!(
     rhos = Vector{Float64}(undef, n)
     Ts = Vector{Float64}(undef, n)
     winds = Vector{SVector{3, Float64}}(undef, n)
-    served = _gram_process_pool_batch_eval!(
-        rhos, Ts, winds,
-        p.args.environment_model.density_model,
-        q_alt, q_lat, q_lon, t, EnvironmentModels._environment_wind_enabled(p), p,
-    )
+    model = p.args.environment_model.density_model
+    wind = EnvironmentModels._environment_wind_enabled(p)
+    served = route === :pool ?
+        _gram_isolated_pool_batch_eval!(
+            rhos, Ts, winds, model, q_alt, q_lat, q_lon, t, wind, p;
+            # lock_free: each pool worker owns its instance, as in the callback.
+            allotment_hint=_density_callback_thread_decision(
+                p, p.args, n; heavy_work=true, lock_free=true).allotment,
+            auto_pool=true,
+        ) :
+        _gram_process_pool_batch_eval!(
+            rhos, Ts, winds, model, q_alt, q_lat, q_lon, t, wind, p;
+            auto_process=(route === :auto_process),
+        )
     # Partial credit is not available: satellites handled locally above already
     # have their buffers written, but those writes are identical to what the
     # fallback would produce, so re-running the per-satellite pass over all of

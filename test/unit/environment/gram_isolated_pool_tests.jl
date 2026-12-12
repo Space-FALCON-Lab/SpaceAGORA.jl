@@ -467,6 +467,82 @@ else
             end
         end
     end
+
+    # Per-stage sampling (SPACEAGORA_DENSITY_FREEZE_PER_STEP=off) takes its
+    # route from the callback's trial through the RHS prefill. Serial is the
+    # reference; the pool must reproduce it to the bit.
+    const WD_SPICE_PATH = POOL_SPICE_PATH
+    include(joinpath(POOL_REPO, "test", "helpers", "gram_wind_determinism_case.jl"))
+    const PRE_RS = SpaceAGORA.RuntimeServices
+
+    @testset "per-stage prefill route follows the step's trial" begin
+        _, p = pool_params(4)
+        route() = CB._rhs_gram_prefill_route(p, 4)
+        withenv("SPACEAGORA_DENSITY_FREEZE_PER_STEP" => "off",
+                "SPACEAGORA_GRAM_PROCESS_POOL" => "off") do
+            withenv("SPACEAGORA_GRAM_ISOLATED_POOL" => "off") do
+                @test route() === :serial
+            end
+            withenv("SPACEAGORA_GRAM_ISOLATED_POOL" => "on") do
+                @test route() === :pool
+            end
+            withenv("SPACEAGORA_GRAM_ISOLATED_POOL" => "auto") do
+                @test route() === :serial       # no verdict yet
+                trial = PP.TimedChoice([:serial, :pool])
+                p.shared_buffers.gram_step_pending[] = (trial, :pool, UInt64(0))
+                @test route() === :pool
+                p.shared_buffers.gram_step_pending[] = (trial, :serial, UInt64(0))
+                @test route() === :serial
+            end
+            withenv("SPACEAGORA_GRAM_ISOLATED_POOL" => "on") do
+                p.shared_buffers.gram_step_pending[] = nothing
+                # The per-step freeze owns the RHS sample: no prefill.
+                withenv("SPACEAGORA_DENSITY_FREEZE_PER_STEP" => "on") do
+                    @test route() === :serial
+                end
+                # Per-satellite instances (the persat arm) keep their own path.
+                push!(p.shared_buffers.density_models, POOL_MODEL)
+                @test route() === :serial
+                empty!(p.shared_buffers.density_models)
+            end
+        end
+    end
+
+    @testset "per-stage prefill pool is bit-identical to serial" begin
+        if Threads.nthreads() > 1
+            nominal = EM.GRAMAtmosphereModel(planet_name="earth",
+                initial_time=SM.InitialTime(year=2020, month=1, day=1, hour=0, minute=0, second=0.0),
+                gram_perturbation_scales=(0.0, 0.0, 0.0, 0.0))
+            function solve(rhs_mode, pool)
+                env = ("SPACEAGORA_DENSITY_FREEZE_PER_STEP" => "off",
+                       "SPACEAGORA_RHS_EXECUTION_MODE" => rhs_mode,
+                       "SPACEAGORA_GRAM_ISOLATED_POOL" => pool,
+                       "SPACEAGORA_GRAM_PROCESS_POOL" => "off",
+                       # Four spacecraft are below the policy's width floor,
+                       # which would decline the pool at run time.
+                       "SPACEAGORA_DENSITY_CALLBACK_PARALLEL" => "on",
+                       "SPACEAGORA_GRAM_WIND_MODE" => "nominal")
+                withenv(env...) do
+                    PRE_RS.reset_native_lock_stats!()
+                    args = wind_case_args(nominal; n=4, mission_time=30.0, wind=false)
+                    sol = SpaceAGORA.run_simulation(args; isolate_state=false, return_solution=true)
+                    calls = PRE_RS.native_lock_stats_snapshot().sites.gram_density.acquisitions
+                    return (t=copy(sol.t), u=collect(sol.u[end]), calls=calls)
+                end
+            end
+            for rhs_mode in ("satellite", "flat")
+                serial = solve(rhs_mode, "off")
+                pooled = solve(rhs_mode, "on")
+                @test serial.calls > 0
+                # Nothing reached the coordinator's shared lock: the stage
+                # queries went through the prefill's pool, not each satellite's RHS.
+                @test pooled.calls == 0
+                @test pooled.t == serial.t
+                @test pooled.u == serial.u
+                @test all(isfinite, pooled.u)
+            end
+        end
+    end
 end
 
 end # module

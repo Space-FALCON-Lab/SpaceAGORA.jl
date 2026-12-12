@@ -2611,8 +2611,9 @@ function _prefill_environment_samples!(p, t::Float64, sc_state; atmosphere::Bool
     # the loop below already computes every satellite's planet frame before any
     # force is accumulated, so all N density queries for this evaluation are
     # available together, at the true stage state. Nothing is frozen or reused.
-    batch_atmosphere = atmosphere &&
-        SimulationModel.SimulationCallbacks._rhs_density_service_candidate(p, num_sats)
+    gram_route = atmosphere ?
+        SimulationModel.SimulationCallbacks._rhs_gram_prefill_route(p, num_sats) : :serial
+    batch_atmosphere = gram_route !== :serial
     # Analytic atmospheres shared by the whole constellation take one batched
     # density query after the planet frames are in (see
     # _uniform_light_density_model); everything else keeps the per-spacecraft
@@ -2648,7 +2649,7 @@ function _prefill_environment_samples!(p, t::Float64, sc_state; atmosphere::Bool
 
     if batch_atmosphere
         served = SimulationModel.SimulationCallbacks._rhs_density_service_fill!(
-            p, t, num_sats, planet_alt, planet_lat, planet_lon
+            p, t, num_sats, planet_alt, planet_lat, planet_lon; route=gram_route
         )
         if !served
             # Service declined or a worker failed. The planet frames above are
@@ -3908,17 +3909,17 @@ function _spacecraft_dynamics_dispatch!(du::ComponentVector, u::ComponentVector,
 end # function spacecraft_dynamics!
 
 # The per-satellite routes query the atmosphere inside each satellite's RHS, one
-# native GRAM call at a time, so the distributed density service never sees a
-# batch there. When the service can serve this solve, hand it every satellite's
-# query up front, as the flat route does, and let the effectors read the
-# buffered samples. Without this, the RHS router's switch from the flat route to
+# native GRAM call at a time, so neither the density service nor the in-process
+# clone pool sees a batch there. When one of them is this step's route
+# (`_rhs_gram_prefill_route`), hand it every satellite's query up front, as the
+# flat route does, and let the effectors read the buffered samples. Without this, the RHS router's switch from the flat route to
 # :satellite_batch sent every GRAM call back to the coordinator's one instance.
 function _density_service_prefill!(p, t::Float64, sc_state, dynamic_effectors)::Bool
     needs_atmosphere = any(dynamic_effectors) do eff
         _wrench_method_available(eff) && SimulationModel.environment_requirements(eff).atmosphere
     end
     needs_atmosphere || return false
-    SimulationModel.SimulationCallbacks._rhs_density_service_candidate(p, length(sc_state)) || return false
+    SimulationModel.SimulationCallbacks._rhs_gram_prefill_route(p, length(sc_state)) === :serial && return false
     _prefill_environment_samples!(p, t, sc_state; atmosphere=true)
     p.shared_buffers.rhs_planet_frame_prefilled[] = true
     p.shared_buffers.rhs_atmosphere_prefilled[] = true

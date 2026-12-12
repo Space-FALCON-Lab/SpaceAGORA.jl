@@ -10,7 +10,7 @@ import ..Sensors: sensor_measure, sensor_dimension, sensor_requirements, sensor_
 using ..ThrusterModels: SixAxisThrusterModel
 using ..Actuators: ActuatorContext, ActuatorRequirements, STANDARD_GRAVITY_MPS2, actuator_saturate, propellant_mass_rate
 import ..Actuators: actuator_wrench, actuator_limits, actuator_consumption, actuator_requirements
-export Facet, Thruster, Magnet, ReactionWheelAssembly, create_facet_list
+export Facet, Thruster, Magnet, ReactionWheelAssembly
 export six_axis_thrusters, ReactionWheel, wheel_momentum_saturate, wheel_power, Magnetorquer, LaserTerminal, PowerReceiver, RadioTerminal, PanelHinge, hinge_step
 export ThrusterGimbal, gimbal_step, thrust_direction
 export ControlMomentGyro, cmg_momentum, cmg_torque_axis, cmg_angle_saturate, CMGInnerGimbal, cmg_torque_axes
@@ -51,19 +51,6 @@ include(joinpath(@__DIR__, "..", "sensors", "sensor_kinds.jl"))
     ρ::Float64 = 0.0 # Diffuse coefficient
     δ::Float64 = 0.0 # Specular coefficient
     name::String = "" # Identifying name
-end
-
-function create_facet_list(area_list::Vector{Float64}, attitude_list::Vector{SVector{4, Float64}}, normal_vector_list::Vector{SVector{3, Float64}},
-    cp_loc_list::Vector{SVector{3, Float64}},
-    diffuse_coeffs_list::Vector{Float64}, specular_coeffs_list::Vector{Float64}, facet_names_list::Vector{String})
-    list_length = length(area_list)
-    lists = Vector[area_list, attitude_list, normal_vector_list, cp_loc_list, specular_coeffs_list, diffuse_coeffs_list]
-    @assert all(l -> length(l) == list_length, lists) "Not all lists are the same length"
-    facet_vector = Vector{Facet}(undef, list_length)
-    for i in eachindex(area_list)
-        facet_vector[i] = Facet(area_list[i], attitude_list[i], normal_vector_list[i], cp_loc_list[i], diffuse_coeffs_list[i], specular_coeffs_list[i], facet_names_list[i])
-    end
-    return facet_vector
 end
 
 end # module Components

@@ -4,6 +4,7 @@ using StaticArrays
 using LinearAlgebra
 
 using ..Components
+using ..Components: I3
 using ..AbstractTypes: AbstractActuator, AbstractSensor
 using ..Geodesy: geodetic_altitude, ellipsoid_surface_radius, radius_for_geodetic_altitude
 using ..OrbitalGeometry
@@ -13,7 +14,6 @@ export Link, Joint, CompliantAttachment, attachment_body_count, SpacecraftModel,
 export ConstellationSlot, OrbitalPlane, build_constellation, walker_planes, walker_constellation
 export ScopedEffector, scoped, SpacecraftSelection, resolve_spacecraft_scope
 
-const I3 = SMatrix{3, 3, Float64}(diagm(ones(3)))
 const DEFAULT_INITIAL_CONDITION_Q = SVector{4, Float64}(0.0, 0.0, 0.0, 1.0)
 const DEFAULT_INITIAL_CONDITION_ANG_VEL = SVector{3, Float64}(0.0, 0.0, 0.0)
 

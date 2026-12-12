@@ -42,16 +42,29 @@ end
             println(remotecall_fetch(getpid, w)); flush(stdout)
             sleep(600)
             """
-        coordinator = open(`$(Base.julia_cmd()) --startup-file=no -e $script`)
-        worker_pid = parse(Int32, readline(coordinator))
         alive(pid) = ccall(:kill, Cint, (Int32, Cint), pid, 0) == 0
-        @test alive(worker_pid)
-        kill(coordinator, Base.SIGKILL)
-        deadline = time() + 20
-        while alive(worker_pid) && time() < deadline
-            sleep(0.5)
+        coordinator = open(`$(Base.julia_cmd()) --startup-file=no -e $script`)
+        worker_pid = nothing
+        # A failure must not leave the coordinator sleeping or its worker orphaned.
+        try
+            line = @async readline(coordinator)
+            ready = timedwait(() -> istaskdone(line), 120.0) === :ok
+            @test ready
+            if ready
+                worker_pid = parse(Int32, fetch(line))
+                @test alive(worker_pid)
+                kill(coordinator, Base.SIGKILL)
+                deadline = time() + 20
+                while alive(worker_pid) && time() < deadline
+                    sleep(0.5)
+                end
+                @test !alive(worker_pid)
+            end
+        finally
+            process_running(coordinator) && kill(coordinator, Base.SIGKILL)
+            worker_pid !== nothing && alive(worker_pid) &&
+                ccall(:kill, Cint, (Int32, Cint), worker_pid, Base.SIGKILL)
         end
-        @test !alive(worker_pid)
     end
 
     @testset "ensure_process_workers! real bootstrap" begin

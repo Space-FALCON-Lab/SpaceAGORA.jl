@@ -191,12 +191,6 @@ end
                        extra_callbacks = (pf_env_probe(seen_on),))
         @test only(seen_on) == PF_FLAG_VIEW
         @test pf_env_snapshot() == before
-
-        # The flag and a different explicit profile contradict each other.
-        conflicting = PF_SE.SimulationEngineConfig(parallel = PF_SE.ParallelConfig(profile = "R2"),
-                                                   solver = PF_SM.SolverConfig(parallel = true))
-        @test_throws ArgumentError run_simulation(conflicting, pf_config())
-        @test pf_env_snapshot() == before
     end
 end
 
@@ -216,40 +210,6 @@ end
             @test !PF_SE._parallel_flag_applies(true)
         end
     end
-end
-
-@testset "ParallelConfig(profile=...) expands the whole profile" begin
-    cfg_r7 = PF_SE.SimulationEngineConfig(parallel = PF_SE.ParallelConfig(profile = "R7"))
-    overrides = PF_SE._engine_env_overrides(cfg_r7)
-    for (k, v) in PF_PR.profile_env_pairs(PF_PR.R7; preserve_existing = false)
-        @test overrides[k] == v
-    end
-    @test overrides["SPACEAGORA_PARALLEL_POLICY_ADAPTIVE"] == "1"
-
-    # An explicit non-default field still overrides its profile value.
-    cfg_override = PF_SE.SimulationEngineConfig(parallel = PF_SE.ParallelConfig(
-        profile = "R7", density_callback_parallel_mode = "off", outer_parallel_active = true))
-    overrides = PF_SE._engine_env_overrides(cfg_override)
-    @test overrides["SPACEAGORA_DENSITY_CALLBACK_PARALLEL"] == "off"
-    @test overrides["SPACEAGORA_OUTER_PARALLEL_ACTIVE"] == "1"
-    @test overrides["SPACEAGORA_CONTROL_CALLBACK_PARALLEL"] == PF_PR.profile_config(PF_PR.R7).control_mode
-    @test overrides["SPACEAGORA_PARALLEL_POLICY_V2"] == "1"
-
-    # No profile: exactly the fixed set it always wrote.
-    overrides = PF_SE._engine_env_overrides(PF_SE.SimulationEngineConfig())
-    @test !haskey(overrides, "SPACEAGORA_PARALLEL_PROFILE")
-    @test !haskey(overrides, "SPACEAGORA_PARALLEL_POLICY_V2")
-    @test overrides["SPACEAGORA_OUTER_PARALLEL_ACTIVE"] == "0"
-    @test overrides["SPACEAGORA_PARALLEL_POLICY_ADAPTIVE"] == "0"
-    for key in ("SPACEAGORA_EFFECTOR_PARALLEL", "SPACEAGORA_RHS_BATCH_PARALLEL",
-                "SPACEAGORA_DENSITY_CALLBACK_PARALLEL", "SPACEAGORA_CONTROL_CALLBACK_PARALLEL",
-                "SPACEAGORA_THERMAL_CALLBACK_PARALLEL")
-        @test overrides[key] == "auto"
-    end
-
-    # An unknown profile is an error rather than a silently ignored string.
-    @test_throws ArgumentError PF_SE._engine_env_overrides(
-        PF_SE.SimulationEngineConfig(parallel = PF_SE.ParallelConfig(profile = "R9")))
 end
 
 @testset "campaigns take the flag" begin
@@ -302,15 +262,14 @@ end
     end
 end
 
-@testset "the profile machinery is internal, not exported" begin
+@testset "the routing machinery is internal, not exported" begin
     exported = Set(names(SpaceAGORA))
-    for sym in (:ParallelProfile, :ParallelProfileConfig, :parse_parallel_profile,
-                :parallel_profile_name, :profile_config, :profile_env_pairs, :with_parallel_profile,
-                :OuterRouteFeatures, :OuterRouteTuning,
-                :campaign_route_features)
+    for sym in (:ParallelProfile, :profile_env_pairs, :with_parallel_profile, :ParallelConfig,
+                :OuterRouteFeatures, :OuterRouteTuning, :campaign_route_features)
         @test !(sym in exported)
     end
-    @test isdefined(SpaceAGORA.ParallelProfiles, :with_parallel_profile)
+    @test isdefined(SpaceAGORA.ParallelProfiles, :with_flag_policy)
+    @test !isdefined(SpaceAGORA.ParallelProfiles, :profile_env_pairs)
     @test :SolverConfig in exported
 end
 

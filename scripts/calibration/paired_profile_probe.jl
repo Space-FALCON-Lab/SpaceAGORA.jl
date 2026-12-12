@@ -29,37 +29,34 @@ const PC = SM.ParallelCost
 const EARTH = SM.Earth()
 const HARM = joinpath(@__DIR__, "..", "..", "data", "planets", "gravity", "EarthGGM05C.csv")
 
-# Resolve profile environments through ParallelProfiles.profile_env_pairs so
-# this probe follows the shipped definitions without maintaining a second table.
-# preserve_existing=false makes the profile's own values take precedence over
-# values inherited from the caller's shell.
+# The modes come from the benchmark harness's table, so this probe follows the
+# shipped baselines without maintaining a second one. Only the harness's
+# parallelism keys are used: the solver mode and the output switches stay the
+# probe's own.
+struct PPCConfig
+    process_workers::Int
+    solver_mode::String
+end
+include(joinpath(@__DIR__, "..", "..", "benchmarks", "studies", "parallelization_performance", "modes.jl"))
+
 const _COMMON = Dict(
-    "SPACEAGORA_PERF_PARALLEL_BACKEND" => "none",
-    "SPACEAGORA_OUTER_PARALLEL_ACTIVE" => "0",
     "SPACEAGORA_HARMONICS_BATCH_ENABLED" => "1",
     "SPACEAGORA_SAVE_BUNDLE" => "0",
     "SPACEAGORA_WARN_DEPRECATED_CONFIG" => "0",
 )
-
-const _MODE_PROFILE = Dict(
-    "serial" => "R0",
-    "outer_threads" => "R1_a",
-    "outer_process" => "R1_b",
-    "inner_only" => "R2",
-    "outer_inner_static" => "R3",
-    "predictive" => "R7",
-)
+const _HARNESS_ONLY = ("SPACEAGORA_SOLVER_MODE", "SPACEAGORA_PERF_PROCS", "GKSwstype", "OPENBLAS_NUM_THREADS")
 
 function mode_env(name::String)::Dict{String, String}
-    haskey(_MODE_PROFILE, name) || error("unknown mode '$name'")
-    profile = _MODE_PROFILE[name]
-    pairs = SpaceAGORA.ParallelProfiles.profile_env_pairs(profile; preserve_existing=false)
-    envd = Dict{String, String}(String(k) => String(v) for (k, v) in pairs)
-    # Pre-solve plan calibration follows the profile's adaptive flag, matching
-    # modes.jl: the static profiles measure one fixed route, the adaptive ones
-    # are meant to exercise everything they ship with.
-    adaptive = profile == "R7"
-    envd["SPACEAGORA_RHS_CALIBRATE"] = adaptive ? "auto" : "off"
+    specs = ppc_mode_specs()
+    haskey(specs, name) || error("unknown mode '$name'")
+    spec = specs[name]
+    pairs = ppc_mode_env_pairs(spec, PPCConfig(1, "tsit5"); outer_tasks=1)
+    envd = Dict{String, String}(String(k) => String(v) for (k, v) in pairs
+                                if v !== nothing && !(k in _HARNESS_ONLY))
+    # Pre-solve plan calibration follows the mode's adaptive flag: the static
+    # modes measure one fixed route, the adaptive ones are meant to exercise
+    # everything they ship with.
+    envd["SPACEAGORA_RHS_CALIBRATE"] = spec.policy_adaptive ? "auto" : "off"
     return merge(_COMMON, envd)
 end
 

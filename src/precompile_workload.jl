@@ -38,10 +38,9 @@ function _spaceagora_precompile_args(; planet=SimulationModel.Mars(),
     )
 end
 
-const _SPACEAGORA_PRECOMPILE_ENV = Dict("SPACEAGORA_PARALLEL_PROFILE" => "R2", "SPACEAGORA_SAVE_BUNDLE" => "0", "SPACEAGORA_WARN_DEPRECATED_CONFIG" => "0")
+const _SPACEAGORA_PRECOMPILE_ENV = Dict("SPACEAGORA_SAVE_BUNDLE" => "0", "SPACEAGORA_WARN_DEPRECATED_CONFIG" => "0")
 
 function _run_spaceagora_precompile_workload(; workspace::AbstractString=tempdir())
-    ParallelProfiles.parse_parallel_profile("R2")
     engine_config = simulation_engine_config_from_env(_SPACEAGORA_PRECOMPILE_ENV)
     # `ODEParams` specialises on planet, density and effector types, and the
     # callback set on `results`, so each combination is its own compilation. After

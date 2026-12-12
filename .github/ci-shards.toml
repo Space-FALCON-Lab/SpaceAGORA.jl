@@ -109,7 +109,6 @@ default_weight = { other = 1.2 }
 "unit:example_imports_tests.jl" = 0.19
 "unit:external_propagation_tests.jl" = 0.35
 "unit:gates/local_gate_controls_tests.jl" = 0.19
-"unit:gates/ppc_mode_profile_parity_gate_tests.jl" = 0.40
 "unit:gates/runtime_any_hotpath_gate_tests.jl" = 0.35
 "unit:geometry_altitude_contract_tests.jl" = 0.05
 "unit:gnc/apollo11_landing_tests.jl" = 0.09
@@ -326,7 +325,6 @@ grid = 1.00
 "unit:example_imports_tests.jl" = 0.37
 "unit:external_propagation_tests.jl" = 0.47
 "unit:gates/local_gate_controls_tests.jl" = 0.22
-"unit:gates/ppc_mode_profile_parity_gate_tests.jl" = 0.55
 "unit:gates/runtime_any_hotpath_gate_tests.jl" = 0.34
 "unit:geometry_altitude_contract_tests.jl" = 0.05
 "unit:gnc/apollo11_landing_tests.jl" = 0.09

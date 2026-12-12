@@ -25,7 +25,7 @@ end
 function _run_simulation_with_engine_config(config::SimulationEngineConfig, args::SimulationConfiguration; kwargs...)
     flag = _effective_parallel_flag(config, args)
     run = () -> _with_parallel_flag(() -> run_simulation(args; kwargs...), flag)
-    return _with_engine_env_overrides(config, run; parallel_flag=_parallel_flag_applies(flag))
+    return _with_engine_env_overrides(config, run)
 end
 
 function run_simulation(config::SimulationEngineConfig, args::SimulationConfiguration; kwargs...)

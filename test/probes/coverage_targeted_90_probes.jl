@@ -212,10 +212,6 @@ end
             "SPACEAGORA_WARN_DEPRECATED_CONFIG" => "on"
         )
         cfg_invalid = SimulationEngine.simulation_engine_config_from_env(env_invalid)
-        @test cfg_invalid.parallel.profile == "R7"
-        @test cfg_invalid.parallel.outer_parallel_active === true
-        @test cfg_invalid.parallel.parallel_policy_adaptive === false
-        @test cfg_invalid.parallel.effector_parallel_mode == "on"
         @test cfg_invalid.solver.solver_mode == :gravity_backbone_split
         @test cfg_invalid.solver.maxiters == 99
         @test cfg_invalid.solver.split_imex_solver == :kencarp58
@@ -268,16 +264,6 @@ end
         end
 
         config = SimulationEngine.SimulationEngineConfig(
-            parallel=SimulationEngine.ParallelConfig(
-                profile="R2",
-                outer_parallel_active=true,
-                parallel_policy_adaptive=true,
-                effector_parallel_mode="on",
-                rhs_batch_parallel_mode="off",
-                density_callback_parallel_mode="serial",
-                control_callback_parallel_mode="parallel",
-                thermal_callback_parallel_mode="manual"
-            ),
             solver=SimulationEngine.SolverConfig(
                 solver_mode=:gravity_backbone_split,
                 maxiters=123,
@@ -307,17 +293,6 @@ end
             )
         )
         overrides = SimulationEngine._engine_env_overrides(config)
-        # A profile is expanded (not just named), and explicit non-default
-        # fields still override it. An unknown profile name is an error; it
-        # used to be written through unparsed and silently do nothing.
-        @test overrides["SPACEAGORA_PARALLEL_PROFILE"] == "R2"
-        @test overrides["SPACEAGORA_PERF_PARALLEL_BACKEND"] == "none"
-        @test overrides["SPACEAGORA_EFFECTOR_PARALLEL"] == "on"
-        @test overrides["SPACEAGORA_THERMAL_CALLBACK_PARALLEL"] == "manual"
-        @test_throws ArgumentError SimulationEngine._engine_env_overrides(SimulationEngine.SimulationEngineConfig(
-            parallel=SimulationEngine.ParallelConfig(profile="R9")))
-        @test overrides["SPACEAGORA_OUTER_PARALLEL_ACTIVE"] == "1"
-        @test overrides["SPACEAGORA_PARALLEL_POLICY_ADAPTIVE"] == "1"
         @test overrides["SPACEAGORA_WARN_NORMALIZE"] == "0"
         @test overrides["SPACEAGORA_ALLOW_TYPED_NORMALIZE"] == "1"
         @test overrides["SPACEAGORA_GRAVITY_BACKBONE_DT_S"] == "6.5"

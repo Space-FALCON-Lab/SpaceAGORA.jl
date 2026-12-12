@@ -120,14 +120,14 @@ function main()
     args = ppc_single_config(HC_CASE, cfg)
 
     # Warm-up (JIT), untimed and unprofiled.
-    withenv(envpairs...) do
+    ppc_with_envpairs(mode, envpairs) do
         SimulationEngine.run_simulation(args; isolate_state=true, return_solution=true)
     end
     println("warmed"); flush(stdout)
 
     # Byte total from @timed, for the headline number and the
     # bytes-per-accepted-step ratio.
-    timed = withenv(envpairs...) do
+    timed = ppc_with_envpairs(mode, envpairs) do
         @timed SimulationEngine.run_simulation(
             args; isolate_state=false, return_solution=true, return_solver_metadata=true
         )
@@ -145,7 +145,7 @@ function main()
     # compilation itself never enters the sample.
     println("profiling at sample_rate=", HC_SAMPLE_RATE); flush(stdout)
     clear()
-    @profile sample_rate=HC_SAMPLE_RATE withenv(envpairs...) do
+    @profile sample_rate=HC_SAMPLE_RATE ppc_with_envpairs(mode, envpairs) do
         SimulationEngine.run_simulation(
             args; isolate_state=false, return_solution=true, return_solver_metadata=true
         )

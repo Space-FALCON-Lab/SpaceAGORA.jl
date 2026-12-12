@@ -534,11 +534,11 @@ end
 end
 
 @inline function _effector_parallel_mode()::Symbol
-    return SimulationModel.ParallelPolicy.parse_parallel_mode_env("SPACEAGORA_EFFECTOR_PARALLEL"; default="auto")
+    return SimulationModel.ParallelPolicy.policy_mode_env("SPACEAGORA_EFFECTOR_PARALLEL")
 end
 
 @inline function _rhs_batch_parallel_mode()::Symbol
-    return SimulationModel.ParallelPolicy.parse_parallel_mode_env("SPACEAGORA_RHS_BATCH_PARALLEL"; default="auto")
+    return SimulationModel.ParallelPolicy.policy_mode_env("SPACEAGORA_RHS_BATCH_PARALLEL")
 end
 
 @inline function _rhs_batch_thread_threshold()::Int
@@ -546,6 +546,7 @@ end
 end
 
 @inline function _profile_forces_serial_rhs()::Bool
+    SimulationModel.ParallelPolicy.flag_policy_active() && return false
     raw = lowercase(strip(_engine_env_get("SPACEAGORA_PARALLEL_PROFILE", "")))
     return raw in ("r0", "serial", "r0_true_serial", "true_serial")
 end

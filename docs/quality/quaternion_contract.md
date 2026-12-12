@@ -94,7 +94,7 @@ canonical or articulated ones, and neither validates trajectories.
 | `SceneVisualization` | Short-arc interpolation, sign continuity and velocity-aligned frames work on time histories or frame definitions, not single orientations. |
 | `SimulationCallbacks` | The accepted-step projection keeps its tolerance and activity rules; ball-joint projection skips an invalid norm instead of substituting the identity. |
 
-The cloth `_rest_child_parent_quat` functions keep their own names but delegate
+The cloth `_rest_child_parent_quat` function keeps its own name but delegates
 conjugation and composition to `OrientationQuaternionMath`. Landing guidance
 converts direction-cosine matrices with the canonical `dcm_to_quaternion`; its
 wrapper adds no arithmetic of its own.

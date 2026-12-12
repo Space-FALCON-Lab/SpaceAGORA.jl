@@ -7,7 +7,7 @@ using StaticArrays
 using ..OrientationQuaternionMath: _Q_IDENTITY, _unit_quat, _quat_conj, _quat_mul
 using ..OrientationQuaternionMath: _quat_raw_mul, _rot, _axis_angle_error
 using ..ClothMultibody
-using ..ClothMultibody: _translation_joint_wrench
+using ..ClothMultibody: _translation_joint_wrench, _rest_child_parent_quat
 using ..RobotArmPlanning
 using ..Robotics
 
@@ -94,11 +94,6 @@ end
 """Compute world velocity of a body-fixed offset point for coupled arm dynamics."""
 @inline function _body_offset_velocity_world(v_world, q, ω_body, p_body)
     return SVector{3, Float64}(v_world) + _rot(q) * cross(SVector{3, Float64}(ω_body), SVector{3, Float64}(p_body))
-end
-
-"""Compute the rest child-to-parent orientation between two body quaternions."""
-function _rest_child_parent_quat(parent_q, child_q)
-    return _quat_mul(_quat_conj(parent_q), child_q)
 end
 
 """Compute rest child-parent orientations for the robot-arm links at a reference time."""

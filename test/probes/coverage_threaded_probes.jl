@@ -951,17 +951,11 @@ end
     withenv("SPACEAGORA_GRAM_ISOLATED_POOL" => "invalid_mode") do
         @test_throws ArgumentError callbacks._gram_isolated_pool_mode()
     end
-    withenv(
-        "SPACEAGORA_GRAM_ISOLATED_POOL" => "auto",
-        "SPACEAGORA_GRAM_ISOLATED_POOL_THRESHOLD" => "2"
-    ) do
+    withenv("SPACEAGORA_GRAM_ISOLATED_POOL" => "auto") do
         @test callbacks._gram_isolated_pool_enabled(2) == (Threads.nthreads() > 1)
     end
     if HAS_GRAMSUITE
-        withenv(
-            "SPACEAGORA_GRAM_ISOLATED_POOL" => "off",
-            "SPACEAGORA_GRAM_ISOLATED_POOL_MAX_WORKERS" => "2"
-        ) do
+        withenv("SPACEAGORA_GRAM_ISOLATED_POOL" => "off") do
             rho_pool = zeros(Float64, length(hs_batch))
             T_pool = zeros(Float64, length(hs_batch))
             wind_pool = [SVector{3, Float64}(0.0, 0.0, 0.0) for _ in eachindex(hs_batch)]
@@ -978,10 +972,7 @@ end
                 p_density_helpers
             )
         end
-        withenv(
-            "SPACEAGORA_GRAM_ISOLATED_POOL" => "on",
-            "SPACEAGORA_GRAM_ISOLATED_POOL_MAX_WORKERS" => "2"
-        ) do
+        withenv("SPACEAGORA_GRAM_ISOLATED_POOL" => "on") do
             rho_pool = zeros(Float64, length(hs_batch))
             T_pool = zeros(Float64, length(hs_batch))
             wind_pool = [SVector{3, Float64}(0.0, 0.0, 0.0) for _ in eachindex(hs_batch)]

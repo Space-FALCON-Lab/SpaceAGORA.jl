@@ -18,22 +18,32 @@ The settings are read in
 
 | Setting | Default | Meaning |
 |---|---|---|
-| `SPACEAGORA_GRAM_ISOLATED_POOL` | `auto` | `auto` uses the pool only when the batch size, pool width and wind-history checks allow it and Julia has more than one thread. `off` keeps the locked route. `on` accepts independent instance histories. |
-| `SPACEAGORA_GRAM_ISOLATED_POOL_THRESHOLD` | `1024` | Minimum number of items in one callback batch that actually reach native GRAM before `auto` pools them. |
-| `SPACEAGORA_GRAM_ISOLATED_POOL_MAX_WORKERS` | `min(4, Threads.nthreads())` | Maximum number of worker instances; the pool needs at least two. |
+| `SPACEAGORA_GRAM_ISOLATED_POOL` | `auto` | `auto` times the pool against the locked route in the run (below) when the batch has at least two native items, the wind-history checks allow it and Julia has more than one thread. `off` keeps the locked route. `on` always pools and accepts independent instance histories. |
 
-These defaults came from a nominal-wind study and do not promise a speedup
-elsewhere; each extra instance also holds its own native memory. The threshold
-counts native calls, not configured spacecraft: items that return vacuum or use
-the above-interface density approximation do not justify building a native
-pool. The pooled native call applies the same `-30.0` m altitude floor as the
-locked scalar path.
+Under `auto` the callback keeps one `ParallelPolicy.TimedChoice` per
+power-of-two bucket of native items. It runs the locked route three times, the
+pool three times, then keeps the pool only if its median time is at least 10%
+faster than the locked median. Switching routes between batches changes no
+result: with nominal winds and no history dependence the clones and the shared
+instance return bit-identical values. The trial is not repeated after the
+decision, and a run whose batch size crosses a bucket edge alternates between
+two verdicts. Each extra instance holds its own native memory. Native items are
+counted, not configured spacecraft: items that return vacuum or use the
+above-interface density approximation do not justify building a native pool.
+The pooled native call applies the same `-30.0` m altitude floor as the locked
+scalar path. The look-ahead refresh path does not run the trial and keeps the
+locked route under `auto`.
+
+Mars needs a libGRAM whose instances are safe to run concurrently. The library
+proves it by exporting `gram_thread_safe_instances` returning 1;
+`SPACEAGORA_GRAM_MARS_THREAD_SAFE_LIB=1` asserts it for a library that does
+not. Other planets need nothing.
 
 The density callback asks for the pool's width with `lock_free=true`. That
 skips the 16-thread minimum budget the shared-lock path uses for native GRAM
 (`SPACEAGORA_DENSITY_CALLBACK_AUTO_THREAD_MIN_BUDGET`), so the pool is
 reachable with fewer than 16 threads. It is still bounded by the available
-thread budget, the worker cap and its other eligibility checks.
+thread budget and its other eligibility checks.
 
 ## Wind history and identity
 

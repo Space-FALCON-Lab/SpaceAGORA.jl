@@ -499,6 +499,14 @@ function get_density_callback(num_sats::Int, effectors::Tuple, args::SimulationC
             # the isolated pool's wind-history guard out of the way) and zeroes
             # whatever wind the model still returns.
             wind_requested = EnvironmentModels._environment_wind_enabled(p)
+            t_now = Float64(integrator.t)
+            trial = use_gram_isolated_pool && pool_allotment > 1 ?
+                _gram_auto_route_trial(
+                    p.shared_buffers.densities, p.shared_buffers.temperatures, p.shared_buffers.winds,
+                    batch_model, alts, lats, lons, t_now, wind_requested, p
+                ) : nothing
+            route = trial === nothing ? :pool : ParallelPolicy.next_option(trial)::Symbol
+            route_started_ns = time_ns()
             pooled = use_gram_isolated_pool && _gram_isolated_pool_batch_eval!(
                 p.shared_buffers.densities,
                 p.shared_buffers.temperatures,
@@ -507,12 +515,13 @@ function get_density_callback(num_sats::Int, effectors::Tuple, args::SimulationC
                 alts,
                 lats,
                 lons,
-                Float64(integrator.t),
+                t_now,
                 wind_requested,
                 p;
-                allotment_hint=pool_allotment
+                allotment_hint=pool_allotment,
+                auto_pool=(route === :pool)
             )
-            pooled = pooled || _gram_process_pool_batch_eval!(
+            served_by_process = !pooled && _gram_process_pool_batch_eval!(
                 p.shared_buffers.densities,
                 p.shared_buffers.temperatures,
                 p.shared_buffers.winds,
@@ -520,10 +529,11 @@ function get_density_callback(num_sats::Int, effectors::Tuple, args::SimulationC
                 alts,
                 lats,
                 lons,
-                Float64(integrator.t),
+                t_now,
                 wind_requested,
                 p,
             )
+            pooled = pooled || served_by_process
             if !pooled
                 getDensityBatch!(
                     p.shared_buffers.densities,
@@ -533,10 +543,16 @@ function get_density_callback(num_sats::Int, effectors::Tuple, args::SimulationC
                     alts,
                     lats,
                     lons,
-                    Float64(integrator.t),
+                    t_now,
                     wind_requested,
                     p
                 )
+            end
+            # A sample counts only if the batch ran on the route it was timed
+            # for: the process service or a pool that declined at run time
+            # would otherwise be filed under the wrong route.
+            if trial !== nothing && !served_by_process && pooled == (route === :pool)
+                ParallelPolicy.record!(trial, route, (time_ns() - route_started_ns) * 1e-9)
             end
             # The batch evaluators fill mean densities directly; give them the
             # same opt-in perturbation factor the per-spacecraft path applies.

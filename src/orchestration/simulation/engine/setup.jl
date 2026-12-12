@@ -1997,6 +1997,7 @@ end
 function _initialize_gram_isolated_pool_buffers!(p)
     empty!(p.shared_buffers.gram_isolated_pool_models)
     empty!(p.shared_buffers.gram_isolated_pool_locks)
+    empty!(p.shared_buffers.gram_route_trials)
     return nothing
 end
 

@@ -466,8 +466,10 @@ second thread aborts the process (`SPICE(BADSUBSCRIPT)` in `trcpkg`, measured on
 16 satellites, 2026-12-09). The one-line change that removes that call is
 byte-identical to the stock library over 400 states on Mars, Venus and Earth, but
 it lives in the GRAM C++ source, not in this repository. Mars therefore needs
-`SPACEAGORA_GRAM_MARS_THREAD_SAFE_LIB=1` to assert that `libGRAM` carries it; every
-other planet needs nothing. Without it a Mars run keeps the process-wide lock.
+proof that `libGRAM` carries it: a patched build exports
+`int gram_thread_safe_instances(void)` returning 1, or
+`SPACEAGORA_GRAM_MARS_THREAD_SAFE_LIB=1` asserts it. Every other planet needs
+nothing. Without proof a Mars run keeps the process-wide lock.
 """
 @inline _gram_concurrent_instances_safe(::Any)::Bool = true
 
@@ -475,7 +477,32 @@ other planet needs nothing. Without it a Mars run keeps the process-wide lock.
     core = model.core
     hasproperty(core, :planet_name) || return true
     lowercase(String(getproperty(core, :planet_name))) == "mars" || return true
+    _gram_library_reports_thread_safe(core) && return true
     return lowercase(strip(get(ENV, "SPACEAGORA_GRAM_MARS_THREAD_SAFE_LIB", "0"))) in ("1", "true", "yes", "on")
+end
+
+# Called once per batch, but the answer is a property of the library file, so it
+# is looked up once per path.
+const _GRAM_THREAD_SAFE_CACHE = Dict{String, Bool}()
+const _GRAM_THREAD_SAFE_CACHE_LOCK = ReentrantLock()
+
+function _gram_library_reports_thread_safe(core)::Bool
+    path = try
+        hasproperty(core, :gram) || return false
+        String(core.gram._libgram())
+    catch
+        return false
+    end
+    return lock(_GRAM_THREAD_SAFE_CACHE_LOCK) do
+        get!(_GRAM_THREAD_SAFE_CACHE, path) do
+            try
+                sym = Base.Libc.Libdl.dlsym_e(Base.Libc.Libdl.dlopen(path), :gram_thread_safe_instances)
+                sym != C_NULL && ccall(sym, Cint, ()) == 1
+            catch
+                false
+            end
+        end
+    end
 end
 @inline _gram_concurrent_instances_safe(model::GRAMAtmosphereModelSurrogate)::Bool =
     _gram_concurrent_instances_safe(model.base_model)

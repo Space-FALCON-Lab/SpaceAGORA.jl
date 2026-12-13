@@ -30,7 +30,7 @@ const _Planets = parentmodule(@__MODULE__).Planets
 # only their planet's defaults gave an Earth ephemeris about 1e-10 relative off a
 # coordinator that also held the Mars kernels, so the process route stopped being
 # bit-identical to serial without failing over.
-function _gram_process_recipe(model)::Dict{Symbol, Any}
+function _gram_process_recipe(model)
     recipe = deepcopy(model.constructor_kwargs)
     recipe[:spice_kernels] = _Planets._loaded_kernel_files()
     return recipe
@@ -142,7 +142,7 @@ const _GRAM_PROCESS_MEASURED_S = Dict{Int, Float64}()           # width => last 
 # running. It records that a start was begun, not that the pool is up: the pool
 # can be shut down or lose workers afterwards, so readiness is asked of
 # ParallelProcess (`_gram_process_ready`).
-const _GRAM_PROCESS_STARTS = Dict{Dict{Symbol, Any}, @NamedTuple{width::Int, starting::Bool}}()
+const _GRAM_PROCESS_STARTS = Dict{AbstractDict, @NamedTuple{width::Int, starting::Bool}}()
 
 """
     _gram_process_width() -> Int

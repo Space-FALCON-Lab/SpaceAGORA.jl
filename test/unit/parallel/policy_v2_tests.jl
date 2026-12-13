@@ -69,9 +69,9 @@ end
             (3, 4, :process), (2, 6, :process), (1, 12, :process),
             (12, 12, :process), (8, 12, :process)]
     for (t, w, expect) in rows
-        revised = PPr.OuterRouteTuning(mixed_dispatch = false, mc_route_by_core_budget = true,
+        revised = PPr.OuterRouteTuning(mixed_dispatch = false, memory_aware = false, mc_route_by_core_budget = true,
                                        process_max_workers = w, outer_thread_budget = t)
-        shipped = PPr.OuterRouteTuning(mixed_dispatch = false, mc_route_by_core_budget = false,
+        shipped = PPr.OuterRouteTuning(mixed_dispatch = false, memory_aware = false, mc_route_by_core_budget = false,
                                        process_max_workers = w, outer_thread_budget = t)
         for class in (:medium, :small)
             # The rule is the same on every machine class under V2: the class
@@ -83,9 +83,9 @@ end
         @test PPr.default_outer_route(feat; tuning = shipped, machine_class = :medium,
                                       threads_available = t > 1) === (t > 1 ? :threads : :process)
     end
-    wide = PPr.OuterRouteTuning(mixed_dispatch = false, mc_route_by_core_budget = true,
+    wide = PPr.OuterRouteTuning(mixed_dispatch = false, memory_aware = false, mc_route_by_core_budget = true,
                                 process_max_workers = 12, outer_thread_budget = 4)
-    narrow = PPr.OuterRouteTuning(mixed_dispatch = false, mc_route_by_core_budget = false,
+    narrow = PPr.OuterRouteTuning(mixed_dispatch = false, memory_aware = false, mc_route_by_core_budget = false,
                                   process_max_workers = 12, outer_thread_budget = 4)
     # A small machine with a wide pool takes the process route under V2, and
     # the process arm is a candidate there; the shipped rule still never

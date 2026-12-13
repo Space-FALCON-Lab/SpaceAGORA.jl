@@ -261,6 +261,10 @@ function _dispatch_earned(f, seeds::Vector, locals::Int, pool_cap::Int,
     end
     _GC_DEBT[] = true
     completed = MonteCarloSampleResult[s for s in d.samples if s !== nothing]
+    # Finished tasks can keep `d` reachable after the campaign (a worker thread
+    # holds its last task), and a merge that drops a member's rows from the
+    # returned samples must not find them still held here.
+    fill!(d.samples, nothing)
     fail_fast && _throw_first_monte_carlo_failure(completed)
     if d.kept
         local_slots = d.allowed_locals[]

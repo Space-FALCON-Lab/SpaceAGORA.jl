@@ -140,4 +140,14 @@ end
     end
 end
 
+# Policy checks read the plan on hot paths inside every campaign sample's outer
+# split; a read there must not copy the plan to the heap.
+@testset "reading the plan inside a scope does not allocate" begin
+    reads() = (n = 0; for _ in 1:100; n += something(POL.forced_plan().adaptive, true); end; n)
+    PP.with_outer_split(1) do
+        reads()
+        @test (@allocated reads()) == 0
+    end
+end
+
 end # module

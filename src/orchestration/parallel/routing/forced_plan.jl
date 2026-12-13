@@ -67,9 +67,13 @@ Base.@kwdef struct ForcedPlan
     end
 end
 
-const _FORCED_PLAN = ScopedValue(ForcedPlan())
+# Held behind a Ref (never mutated): a plain ScopedValue{ForcedPlan} copies the
+# struct to the heap on every read inside any scope, and the policy reads it on
+# hot paths, ~150k times per Mars aerobraking sample (+12% allocation, trx50
+# p4_mars32 warm +25%, 2026-12-13).
+const _FORCED_PLAN = ScopedValue(Ref(ForcedPlan()))
 
-@inline forced_plan()::ForcedPlan = _FORCED_PLAN[]
+@inline forced_plan()::ForcedPlan = _FORCED_PLAN[][]
 
 """
     with_forced_plan(f; kwargs...)
@@ -77,7 +81,7 @@ const _FORCED_PLAN = ScopedValue(ForcedPlan())
 Run `f` with the fields of [`ForcedPlan`](@ref) given in `kwargs` forced.
 Fields not given are unforced, even if an enclosing scope forced them.
 """
-with_forced_plan(f; kwargs...) = with(f, _FORCED_PLAN => ForcedPlan(; kwargs...))
+with_forced_plan(f; kwargs...) = with(f, _FORCED_PLAN => Ref(ForcedPlan(; kwargs...)))
 
 """
     serial_plan(; kwargs...) -> NamedTuple

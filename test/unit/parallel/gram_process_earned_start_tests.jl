@@ -136,7 +136,7 @@ end
 end
 
 @testset "under auto the batch path declines a pool that is not ready" begin
-    withenv_plan("SPACEAGORA_GRAM_PROCESS_POOL" => "auto", "SPACEAGORA_GRAM_PROCESS_POOL_WORKERS" => "2") do
+    withenv("SPACEAGORA_GRAM_PROCESS_POOL" => "auto", "SPACEAGORA_GRAM_PROCESS_POOL_WORKERS" => "2") do
         clean!()
         try
             lock(() -> (CB._GRAM_PROCESS_STARTS[full_recipe()] = (width=2, starting=false)), CB._GRAM_PROCESS_LOCK)

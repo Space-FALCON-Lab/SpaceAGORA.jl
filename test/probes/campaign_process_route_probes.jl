@@ -50,7 +50,7 @@ const PP = SpaceAGORA.ParallelProfiles
         )
     end
 
-    @testset "campaign plans :threads (never :process) for analytic-density Monte Carlo" begin
+    @testset "analytic-density Monte Carlo starts on threads unless the pool is warm" begin
         # This testset used to be "selects :process on a forced-large machine",
         # and it asserted the behaviour that made R4/R5 lose every Monte Carlo
         # case in the benchmark catalog by +33% to +201% against the best static
@@ -65,14 +65,16 @@ const PP = SpaceAGORA.ParallelProfiles
         # An analytic-density campaign now routes to threads.
         tuning = PP.OuterRouteTuning(process_max_workers=2)
         features = SC.campaign_route_features(samples=16, density_family="exponential", mission_time_s=1000.0)
+        warm_before = length(SC.campaign_process_pool().workers) >= 2
         result = withenv("SPACEAGORA_PERF_HARDWARE_CLASS" => "large") do
             SC._run_campaign_adaptive(seed -> seed, 1:16; fail_fast=false, features=features, tuning=tuning)
         end
         @test result isa SC.MonteCarloResult
         @test length(result.successful) == 16
-        # A short campaign never earns the pool's startup: :threads, or :none
-        # on a single-threaded run.
-        @test result.route in (:threads, :none)
+        # A short campaign never earns a cold pool's startup: :threads, or
+        # :none on a single-threaded run. A pool left warm by the testset above
+        # costs nothing to start, and the route rule then prefers it.
+        @test warm_before ? result.route === :process : result.route in (:threads, :none)
         # The process route must remain a CANDIDATE even though it is no longer
         # the default, or the planner could never rediscover it where it wins.
         @test :process in PP.outer_route_candidates(

@@ -223,6 +223,14 @@ function _earned_join!(d::_EarnedDispatch, f, workers::Int, features::OuterRoute
     return nothing
 end
 
+# A sample a thread has taken cannot move, and a one-wave campaign leaves
+# nothing for a pool that joins after the first wave. So when the route rule
+# prefers processes (native GRAM point density always does) and the pool costs
+# nothing to use, the campaign starts on it. Cold, the threads start and the
+# earn check decides after the first samples.
+_starts_on_warm_pool(route::Symbol, pool_cap::Int, startup_s::Float64) =
+    route === :process && pool_cap >= 2 && startup_s == 0.0
+
 function _dispatch_earned(f, seeds::Vector, locals::Int, pool_cap::Int,
                           features::OuterRouteFeatures, tuning::OuterRouteTuning;
                           fail_fast::Bool, first_check::Int=locals)
@@ -308,15 +316,15 @@ function _run_campaign_earned(f, seeds::Vector, features::OuterRouteFeatures,
     pool_cap = :process in candidates ? min(ParallelProfiles.effective_process_workers(features, tuning), n) : 0
     locals = min(n, nthreads)
     # Native GRAM under the process-wide lock serializes its density calls across
-    # threads. A warm pool costs nothing to use, so such a campaign goes straight
-    # to it: a sample a thread has taken cannot move, and a one-wave campaign
-    # leaves nothing for a pool that joins later. Cold, the threads start and the
-    # earn check runs after the first sample.
+    # threads, so its first sample already tells the earn check all it needs.
     serialized = ParallelProfiles._is_native_gram_point_density(features) && _gram_lock_scope() === :global
     if n == 1 || (locals == 1 && pool_cap < 2)
         return run_monte_carlo(f, MonteCarloSpec(seeds=seeds, threads=1, fail_fast=fail_fast))
     end
-    if serialized && pool_cap >= 2 && _pool_startup_estimate(campaign_process_pool(), pool_cap) == 0.0
+    route = ParallelProfiles.default_outer_route(
+        features; tuning=tuning, machine_class=ParallelProfiles._machine_parallel_class(),
+        threads_available=nthreads > 1, parallel_enabled=true)
+    if _starts_on_warm_pool(route, pool_cap, _pool_startup_estimate(campaign_process_pool(), pool_cap))
         plan = (route=:process, threads=pool_cap, inner_thread_budget=max(1, fld(nthreads, pool_cap)),
                 local_slots=0, gc_first=true)
         return _run_campaign_with_route_env(f, MonteCarloSpec(seeds=seeds, threads=pool_cap, fail_fast=fail_fast), plan)

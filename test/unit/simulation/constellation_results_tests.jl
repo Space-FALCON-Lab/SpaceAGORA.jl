@@ -292,7 +292,7 @@ end
     @testset "each member's rows are released as they are merged" begin
         args = SE._resolve_effector_scopes(configuration([three_body(k) for k in 1:3]; results=false))
         configs = [SC._ensemble_member_configuration(args, args.dynamics_model.spacecraft[k], k, 3) for k in 1:3]
-        campaign = quiet(() -> SC._run_constellation_members(args, configs, 1, false, nothing,
+        campaign = quiet(() -> SC._run_constellation_members(args, configs, false, nothing,
             pairs((;)), true))
         tables = [WeakRef(sample.value.spacecraft) for sample in campaign.samples]
         res = SC._constellation_ensemble_result(args, configs, campaign)

@@ -37,11 +37,8 @@ end
         snap = PP.policy_telemetry_snapshot()
         missing_fields = setdiff(fieldnames(PP.PolicyTelemetry), keys(snap))
         @test isempty(missing_fields)
-        # Symbol fields are exposed as strings; the computed guard entries sit
-        # beside the stored ones.
+        # Symbol fields are exposed as strings.
         @test snap.last_source isa String
-        @test snap.regret_guard_reason isa String
-        @test keys(snap)[findfirst(==(:regret_guard_enabled), keys(snap)) + 1] == :regret_guard_fired
-        @test last(keys(snap)) == :regret_guard_frozen
+        @test snap.rhs_confirm_state isa String
     end
 end

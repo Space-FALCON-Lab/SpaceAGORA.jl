@@ -1,5 +1,6 @@
 module RHSKernelParityTests
 using Test, SpaceAGORA, StaticArrays, ComponentArrays
+include(joinpath(@__DIR__, "..", "..", "helpers", "withenv_plan.jl"))
 const SM = SpaceAGORA.SimulationModel
 const SE = SpaceAGORA.SimulationEngine
 
@@ -29,12 +30,7 @@ function parameters(args, mode)
     p = SM.ODEParams(n_sats=4, args=deepcopy(args))
     p.is_active .= true
     p.is_active[2] = false
-    p.shared_buffers.rhs_env_config[] = withenv(
-        "SPACEAGORA_RHS_EXECUTION_MODE" => mode,
-        "SPACEAGORA_RHS_BATCH_PARALLEL" => (mode == "serial" ? "off" : "on"),
-        "SPACEAGORA_EFFECTOR_PARALLEL" => "off",
-        "SPACEAGORA_PARALLEL_PROFILE" => "",
-    ) do
+    p.shared_buffers.rhs_env_config[] = SpaceAGORA.ParallelProfiles.with_forced_plan(; rhs_mode=plan_rhs_mode(mode), rhs_batch=Symbol((mode == "serial" ? "off" : "on")), effector=:off) do
         SE._snapshot_rhs_plan_env_config()
     end
     return p

@@ -13,6 +13,7 @@ module GramIsolatedPoolTests
 # runs everywhere.
 using Test
 using SpaceAGORA
+include(joinpath(@__DIR__, "..", "..", "helpers", "withenv_plan.jl"))
 using StaticArrays
 
 const SM = SpaceAGORA.SimulationModel
@@ -39,8 +40,9 @@ end
 
 @testset "isolated pool gate" begin
     # :off and :on are unconditional; the default (:auto) additionally needs
-    # more than one thread and at least `threshold` items, which is what keeps
-    # a single-threaded run from paying for clones it cannot use.
+    # more than one thread and at least two native items, which is what keeps a
+    # single-threaded run from paying for clones it cannot use. Whether the pool
+    # then wins is decided by the in-run trial, not by a threshold.
     withenv("SPACEAGORA_GRAM_ISOLATED_POOL" => "off") do
         @test CB._gram_isolated_pool_mode() === :off
         @test !CB._gram_isolated_pool_enabled(1024)
@@ -50,25 +52,10 @@ end
         @test CB._gram_isolated_pool_enabled(1)
         @test !CB._gram_isolated_pool_enabled(0)
     end
-    # The shipped defaults, each SOURCED from
-    # benchmarks/studies/gram_thread_scaling/results/ and argued in the
-    # docstrings in density_callbacks/config.jl. Pinned here because a silent
-    # drift in any of the three would either switch the pool on where it was
-    # measured to lose or off where it was measured to win.
-    withenv("SPACEAGORA_GRAM_ISOLATED_POOL" => nothing,
-            "SPACEAGORA_GRAM_ISOLATED_POOL_THRESHOLD" => nothing,
-            "SPACEAGORA_GRAM_ISOLATED_POOL_MAX_WORKERS" => nothing) do
+    withenv("SPACEAGORA_GRAM_ISOLATED_POOL" => nothing) do
         @test CB._gram_isolated_pool_mode() === :auto
-        @test CB._gram_isolated_pool_threshold() == 1024
-        @test CB._gram_isolated_pool_max_workers() == min(4, max(1, Threads.nthreads()))
-        @test CB._gram_isolated_pool_enabled(1024) == (Threads.nthreads() > 1)
-        @test !CB._gram_isolated_pool_enabled(1023)
-    end
-    withenv("SPACEAGORA_GRAM_ISOLATED_POOL" => "auto",
-            "SPACEAGORA_GRAM_ISOLATED_POOL_THRESHOLD" => "8") do
-        @test CB._gram_isolated_pool_threshold() == 8
-        @test CB._gram_isolated_pool_enabled(8) == (Threads.nthreads() > 1)
-        @test !CB._gram_isolated_pool_enabled(7)
+        @test CB._gram_isolated_pool_enabled(2) == (Threads.nthreads() > 1)
+        @test !CB._gram_isolated_pool_enabled(1)
     end
 end
 
@@ -91,7 +78,7 @@ function wind_guard_params()
     return (args=(environment_model=(EI=600.0, planet=(T_ref=200.0,)),
                   mission_configuration=(keplerian=true,)),
             shared_buffers=(gram_isolated_pool_models=EM.GRAMAtmosphereModel[],
-                            gram_isolated_pool_locks=ReentrantLock[],
+                            gram_isolated_pool_locks=ReentrantLock[], gram_pool_build_s=Ref(NaN), gram_serial_batch_s=Ref(Inf),
                             callback_env_config=Ref(CB._snapshot_callback_env_config())))
 end
 
@@ -100,15 +87,13 @@ end
     n = 8
     hs, lats, lons = fill(150_000.0, n), zeros(n), zeros(n)
     alloc() = (fill(-1.0, n), fill(-2.0, n), fill(SVector{3,Float64}(-3, -4, -5), n))
-    withenv("SPACEAGORA_GRAM_ISOLATED_POOL" => "auto",
-            "SPACEAGORA_GRAM_ISOLATED_POOL_THRESHOLD" => "1",
-            "SPACEAGORA_GRAM_ISOLATED_POOL_MAX_WORKERS" => "2") do
+    withenv("SPACEAGORA_GRAM_ISOLATED_POOL" => "auto") do
         model = EM.GRAMAtmosphereModel(PoolWindCore(true, 0))
         p = wind_guard_params()
         for ts in (0.0, collect(1.0:n))
             rhos, temps, winds = alloc()
             @test !CB._gram_isolated_pool_batch_eval!(rhos, temps, winds, model,
-                hs, lats, lons, ts, true, p; allotment_hint=2)
+                hs, lats, lons, ts, true, p; allotment_hint=2, auto_pool=true)
             @test rhos == fill(-1.0, n)
             @test temps == fill(-2.0, n)
             @test winds == fill(SVector{3,Float64}(-3, -4, -5), n)
@@ -122,7 +107,7 @@ end
             p = wind_guard_params()
             rhos, temps, winds = alloc()
             pooled = CB._gram_isolated_pool_batch_eval!(rhos, temps, winds, model,
-                hs, lats, lons, 0.0, wind, p; allotment_hint=2)
+                hs, lats, lons, 0.0, wind, p; allotment_hint=2, auto_pool=true)
             @test pooled == (Threads.nthreads() > 1)
             if pooled
                 @test rhos == fill(1.0e-8, n)
@@ -134,8 +119,7 @@ end
         end
     end
     # Explicit on remains an opt-in to separate stochastic histories.
-    withenv("SPACEAGORA_GRAM_ISOLATED_POOL" => "on",
-            "SPACEAGORA_GRAM_ISOLATED_POOL_MAX_WORKERS" => "2") do
+    withenv("SPACEAGORA_GRAM_ISOLATED_POOL" => "on") do
         model = EM.GRAMAtmosphereModel(PoolWindCore(true, 0))
         p = wind_guard_params()
         rhos, temps, winds = alloc()
@@ -143,6 +127,113 @@ end
             hs, lats, lons, 0.0, true, p; allotment_hint=2) == (Threads.nthreads() > 1)
         @test model.core.calls == 0
     end
+end
+
+# Stock Mars-GRAM: the library does not report thread-safe instances, so no pool
+# can run. Nothing here reaches native code; the pool declines first.
+struct StockMarsCore
+    planet_name::String
+    gram::Any
+end
+EM._gram_core_wind_is_history_dependent(::StockMarsCore) = false
+
+@testset "explicit pool on warns once and declines stock Mars" begin
+    n = 8
+    hs, lats, lons = fill(150_000.0, n), zeros(n), zeros(n)
+    rhos, temps, winds = fill(-1.0, n), fill(-2.0, n), fill(SVector{3,Float64}(-3, -4, -5), n)
+    mars = EM.GRAMAtmosphereModel(StockMarsCore("Mars", nothing))
+    CB._UNSAFE_POOL_WARNED[] = false
+    eval_batch(p) = CB._gram_isolated_pool_batch_eval!(rhos, temps, winds, mars,
+        hs, lats, lons, 0.0, false, p; allotment_hint=2)
+    withenv("SPACEAGORA_GRAM_MARS_THREAD_SAFE_LIB" => nothing) do
+        # auto declines without a word
+        withenv("SPACEAGORA_GRAM_ISOLATED_POOL" => "auto") do
+            @test_logs (@test !eval_batch(wind_guard_params()))
+        end
+        withenv("SPACEAGORA_GRAM_ISOLATED_POOL" => "on") do
+            p = wind_guard_params()
+            @test_logs (:warn, r"GRAM_ISOLATED_POOL=on is ignored for Mars.*GRAM_MARS_THREAD_SAFE_LIB") (
+                @test !eval_batch(p))
+            @test isempty(p.shared_buffers.gram_isolated_pool_models)
+            # once per process
+            @test_logs (@test !eval_batch(p))
+        end
+    end
+end
+
+# Nominal winds, but the mean density depends on the previous query, as Venus-GRAM's does.
+mutable struct PoolMeanCore
+    calls::Int
+end
+EM._gram_core_wind_is_history_dependent(::PoolMeanCore) = false
+EM._gram_core_mean_is_history_dependent(::PoolMeanCore) = true
+function EM._gram_core_density_state(core::PoolMeanCore, h::Float64, lat::Float64,
+        lon::Float64, t::Float64, wind::Bool, lk, temperature::Float64)
+    lock(lk) do
+        core.calls += 1
+        return 1.0e-8, 200.0, SVector{3,Float64}(7.0, 0.0, 0.0)
+    end
+end
+
+@testset "the pool never serves a history-dependent mean" begin
+    n = 8
+    hs, lats, lons = fill(150_000.0, n), zeros(n), zeros(n)
+    alloc() = (fill(-1.0, n), fill(-2.0, n), fill(SVector{3,Float64}(-3, -4, -5), n))
+    begin
+        # Automatic routing keeps the locked route whether or not winds are requested.
+        withenv("SPACEAGORA_GRAM_ISOLATED_POOL" => "auto") do
+            for wind in (true, false)
+                model = EM.GRAMAtmosphereModel(PoolMeanCore(0))
+                p = wind_guard_params()
+                rhos, temps, winds = alloc()
+                @test !CB._gram_isolated_pool_batch_eval!(rhos, temps, winds, model,
+                    hs, lats, lons, 0.0, wind, p; allotment_hint=2, auto_pool=true)
+                @test rhos == fill(-1.0, n)
+                @test isempty(p.shared_buffers.gram_isolated_pool_models)
+            end
+        end
+        # An explicit request is refused instead of silently giving pool-width-dependent physics.
+        withenv("SPACEAGORA_GRAM_ISOLATED_POOL" => "on") do
+            model = EM.GRAMAtmosphereModel(PoolMeanCore(0))
+            p = wind_guard_params()
+            rhos, temps, winds = alloc()
+            @test_throws ArgumentError CB._gram_isolated_pool_batch_eval!(rhos, temps, winds, model,
+                hs, lats, lons, 0.0, false, p; allotment_hint=2)
+            @test isempty(p.shared_buffers.gram_isolated_pool_models)
+        end
+    end
+end
+
+# The process pool keeps one native history per worker, so it takes the isolated
+# pool's rules, with its own switch named in the refusal.
+@testset "the process pool declines a history-dependent mean" begin
+    model = EM.GRAMAtmosphereModel(PoolMeanCore(0))
+    for wind in (true, false)
+        @test CB._gram_process_pool_declines(:auto, wind, model)
+        @test CB._gram_process_pool_declines(:off, wind, model)
+    end
+    err = try
+        CB._gram_process_pool_declines(:on, false, model)
+        nothing
+    catch e
+        e
+    end
+    @test err isa ArgumentError
+    @test occursin("SPACEAGORA_GRAM_PROCESS_POOL=on", err.msg)
+    @test !occursin("SPACEAGORA_GRAM_ISOLATED_POOL", err.msg)
+    # The isolated pool's refusal is unchanged.
+    err = try
+        CB._gram_pool_declines_history_dependent_mean(:on, model)
+        nothing
+    catch e
+        e
+    end
+    @test err isa ArgumentError
+    @test occursin("SPACEAGORA_GRAM_ISOLATED_POOL=on", err.msg)
+    @test !occursin("SPACEAGORA_GRAM_PROCESS_POOL", err.msg)
+    # A model whose mean does not depend on history stays eligible.
+    plain = EM.GRAMAtmosphereModel(PoolWindCore(false, 0))
+    @test !CB._gram_process_pool_declines(:on, false, plain)
 end
 
 @testset "isolated pool width is gated by the density callback's minimum budget" begin
@@ -252,11 +343,7 @@ else
             @test_throws ArgumentError EM._gram_core_wind_is_history_dependent(POOL_MODEL.core)
         end
         function callback_samples(pool_mode)
-            withenv("SPACEAGORA_GRAM_ISOLATED_POOL" => pool_mode,
-                    "SPACEAGORA_GRAM_ISOLATED_POOL_THRESHOLD" => "1",
-                    "SPACEAGORA_DENSITY_BATCH_PARALLEL" => "on",
-                    "SPACEAGORA_DENSITY_CALLBACK_PARALLEL" => "off",
-                    "SPACEAGORA_GRAM_WIND_MODE" => "perturbed") do
+            withenv_plan("SPACEAGORA_GRAM_ISOLATED_POOL" => pool_mode, "SPACEAGORA_DENSITY_BATCH_PARALLEL" => "on", "SPACEAGORA_GRAM_WIND_MODE" => "perturbed"; density=:off) do
                 original, _ = pool_params(4)
                 env = SM.EnvironmentModel(planet=original.environment_model.planet,
                     EI=600.0, density_model=deepcopy(POOL_MODEL), wind=true,
@@ -282,6 +369,38 @@ else
         # Real callback execution must fall through to the same locked instance
         # history, rather than only returning the expected eligibility flag.
         @test isequal(callback_samples("auto"), callback_samples("off"))
+    end
+
+    @testset "automatic routing times serial, then the pool, then keeps the verdict" begin
+        if Threads.nthreads() > 1
+            n = 4
+            original, _ = pool_params(n)
+            env = SM.EnvironmentModel(planet=original.environment_model.planet,
+                EI=600.0, density_model=deepcopy(POOL_MODEL), wind=false,
+                thermal_model=original.environment_model.thermal_model,
+                ephemerides_model=SM.SimpleEphemeridesModel())
+            args = SM.SimConfig._with_configuration(original; environment_model=env)
+            withenv_plan("SPACEAGORA_GRAM_ISOLATED_POOL" => "auto", "SPACEAGORA_DENSITY_BATCH_PARALLEL" => "on", "SPACEAGORA_GRAM_WIND_MODE" => "nominal"; density=:on) do
+                p = SM.ODEParams(n_sats=n, args=args)
+                p.shared_buffers.et_start[] = SM.ephemerides_epoch_seconds(env.ephemerides_model, args.initial_time)
+                p.shared_buffers.callback_env_config[] = CB._snapshot_callback_env_config()
+                u = SpaceAGORA.SimulationEngine.build_initial_conditions(args)
+                cb = CB.get_density_callback(n, args.dynamics_model.dynamic_effectors, args)
+                # A step's sample closes at the next entry; the first two steps of
+                # each route are discarded as warm-up.
+                sol = (prob=(tspan=(0.0, 1.0e6),),)
+                for t in 0.0:20.0
+                    cb.affect!((p=p, u=u, t=t, sol=sol))
+                    # The pool is built by its first use, so it appears only once
+                    # the five serial samples are in (entries 1-7, closed at 8).
+                    @test isempty(p.shared_buffers.gram_isolated_pool_models) == (t < 7.0)
+                end
+                (trial,) = values(p.shared_buffers.gram_route_trials)
+                @test length.(trial.samples) == [5, 5]
+                @test p.shared_buffers.gram_pool_build_s[] > 0
+                @test trial.decision in (:serial, :pool)
+            end
+        end
     end
 
     @testset "isolated pool is bit-identical to the locked path with nominal winds" begin
@@ -333,11 +452,7 @@ else
 
             if Threads.nthreads() > 1
                 rho_p, T_p, w_p = alloc()
-                pooled = withenv(
-                    "SPACEAGORA_GRAM_ISOLATED_POOL" => "on",
-                    "SPACEAGORA_GRAM_ISOLATED_POOL_MAX_WORKERS" => string(workers),
-                    "SPACEAGORA_GRAM_ISOLATED_POOL_THRESHOLD" => "1"
-                ) do
+                pooled = withenv("SPACEAGORA_GRAM_ISOLATED_POOL" => "on") do
                     CB._gram_isolated_pool_batch_eval!(
                         rho_p, T_p, w_p, POOL_MODEL, hs, lats, lons, ts, true, p;
                         allotment_hint=workers
@@ -361,11 +476,7 @@ else
             mixed_hs[2:end] .= 2_500_000.0
             @test CB._gram_isolated_pool_native_count(mixed_hs, p) == 1
             rho_v, T_v, w_v = alloc()
-            @test !withenv(
-                "SPACEAGORA_GRAM_ISOLATED_POOL" => "on",
-                "SPACEAGORA_GRAM_ISOLATED_POOL_MAX_WORKERS" => string(workers),
-                "SPACEAGORA_GRAM_ISOLATED_POOL_THRESHOLD" => "1"
-            ) do
+            @test !withenv("SPACEAGORA_GRAM_ISOLATED_POOL" => "on") do
                 CB._gram_isolated_pool_batch_eval!(
                     rho_v, T_v, w_v, POOL_MODEL, vacuum_hs, lats, lons, ts, true, p;
                     allotment_hint=workers
@@ -380,6 +491,80 @@ else
                     rho_d, T_d, w_d, POOL_MODEL, hs, lats, lons, ts, true, p;
                     allotment_hint=workers
                 )
+            end
+        end
+    end
+
+    # Per-stage sampling (SPACEAGORA_DENSITY_FREEZE_PER_STEP=off) takes its
+    # route from the callback's trial through the RHS prefill. Serial is the
+    # reference; the pool must reproduce it to the bit.
+    const WD_SPICE_PATH = POOL_SPICE_PATH
+    include(joinpath(POOL_REPO, "test", "helpers", "gram_wind_determinism_case.jl"))
+    const PRE_RS = SpaceAGORA.RuntimeServices
+
+    @testset "per-stage prefill route follows the step's trial" begin
+        _, p = pool_params(4)
+        route() = CB._rhs_gram_prefill_route(p, 4)
+        withenv("SPACEAGORA_DENSITY_FREEZE_PER_STEP" => "off",
+                "SPACEAGORA_GRAM_PROCESS_POOL" => "off") do
+            withenv("SPACEAGORA_GRAM_ISOLATED_POOL" => "off") do
+                @test route() === :serial
+            end
+            withenv("SPACEAGORA_GRAM_ISOLATED_POOL" => "on") do
+                @test route() === :pool
+            end
+            withenv("SPACEAGORA_GRAM_ISOLATED_POOL" => "auto") do
+                @test route() === :serial       # no verdict yet
+                trial = PP.TimedChoice([:serial, :pool])
+                p.shared_buffers.gram_step_pending[] = (trial, :pool, UInt64(0))
+                @test route() === :pool
+                p.shared_buffers.gram_step_pending[] = (trial, :serial, UInt64(0))
+                @test route() === :serial
+            end
+            withenv("SPACEAGORA_GRAM_ISOLATED_POOL" => "on") do
+                p.shared_buffers.gram_step_pending[] = nothing
+                # The per-step freeze owns the RHS sample: no prefill.
+                withenv("SPACEAGORA_DENSITY_FREEZE_PER_STEP" => "on") do
+                    @test route() === :serial
+                end
+                # Per-satellite instances (the persat arm) keep their own path.
+                push!(p.shared_buffers.density_models, POOL_MODEL)
+                @test route() === :serial
+                empty!(p.shared_buffers.density_models)
+            end
+        end
+    end
+
+    @testset "per-stage prefill pool is bit-identical to serial" begin
+        if Threads.nthreads() > 1
+            nominal = EM.GRAMAtmosphereModel(planet_name="earth",
+                initial_time=SM.InitialTime(year=2020, month=1, day=1, hour=0, minute=0, second=0.0),
+                gram_perturbation_scales=(0.0, 0.0, 0.0, 0.0))
+            function solve(rhs_mode, pool)
+                env = ("SPACEAGORA_DENSITY_FREEZE_PER_STEP" => "off",
+                       "SPACEAGORA_GRAM_ISOLATED_POOL" => pool,
+                       "SPACEAGORA_GRAM_PROCESS_POOL" => "off",
+                       "SPACEAGORA_GRAM_WIND_MODE" => "nominal")
+                # Four spacecraft are below the policy's width floor, which
+                # would decline the pool at run time: force the density surface on.
+                withenv(env...) do; SpaceAGORA.ParallelProfiles.with_forced_plan(; rhs_mode=rhs_mode, density=:on) do
+                    PRE_RS.reset_native_lock_stats!()
+                    args = wind_case_args(nominal; n=4, mission_time=30.0, wind=false)
+                    sol = SpaceAGORA.run_simulation(args; isolate_state=false, return_solution=true)
+                    calls = PRE_RS.native_lock_stats_snapshot().sites.gram_density.acquisitions
+                    return (t=copy(sol.t), u=collect(sol.u[end]), calls=calls)
+                end; end
+            end
+            for rhs_mode in (:satellite_batch, :flat_constellation_effector_queue)
+                serial = solve(rhs_mode, "off")
+                pooled = solve(rhs_mode, "on")
+                @test serial.calls > 0
+                # Nothing reached the coordinator's shared lock: the stage
+                # queries went through the prefill's pool, not each satellite's RHS.
+                @test pooled.calls == 0
+                @test pooled.t == serial.t
+                @test pooled.u == serial.u
+                @test all(isfinite, pooled.u)
             end
         end
     end

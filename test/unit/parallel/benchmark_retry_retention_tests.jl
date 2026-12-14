@@ -54,12 +54,7 @@ module SimulationEngine
 struct SolverIntegratorCache end
 end
 module ParallelProfiles
-const events = NamedTuple[]
-function record_outer_route_feedback!(state, features; kwargs...)
-    push!(events, merge((scenario=features,), (; kwargs...)))
 end
-end
-const _PERF_OUTER_ROUTE_STATE = Ref(nothing)
 _outer_route_features(case; kwargs...) = case.name
 _outer_route_tuning() = nothing
 include(joinpath(RUNTIME, "reporting", "runtime_reports.jl"))
@@ -75,8 +70,7 @@ const MC_ENABLED = Ref(false)
 const SCENARIOS = Ref([(name="mc_retry", variant=:retry)])
 perf_parallel_backend() = BACKEND[]
 parallel_priority_plan(case, route) = ParallelPriorityPlan(outer_route=route)
-parallel_priority_env_pairs(plan) = Pair{String,String}[]
-case_env_pairs(case, plan) = Pair{String,String}[]
+with_priority_plan(f, plan, env_overrides=Pair{String,String}[]) = f()
 _case_outer_threads_safe(case) = !startswith(case.name, "unsafe")
 auto_backend_for_case(case; kwargs...) = startswith(case.name, "process") ? :process :
     startswith(case.name, "thread") ? :threads : :none
@@ -150,8 +144,7 @@ function measure_case(case, profile, rep; seed=missing, attempt=1, plan=nothing,
 end
 
 const ROUTES = joinpath(RUNTIME, "case_catalog", "env_workers_and_routes.jl")
-for name in (:_env_pairs_key, :_thread_plan_groups, :_split_threadsafe_indices,
-             :_record_outer_route_feedback!)
+for name in (:_thread_plan_groups, :_split_threadsafe_indices)
     load_definition(ROUTES, name)
 end
 const BATCH = joinpath(RUNTIME, "measurement", "warmup_and_batch.jl")
@@ -169,7 +162,7 @@ const FALLBACK = (hardware_class="fixture", machine_label="fixture", host_name="
 
 function reset!(backend=:none; mc=false)
     BACKEND[] = backend; MC_ENABLED[] = mc; WORKER_TRANSPORT[] = 0
-    empty!(WARMUPS); empty!(MEASUREMENTS); empty!(ParallelProfiles.events)
+    empty!(WARMUPS); empty!(MEASUREMENTS)
 end
 function captured(f)
     mktemp() do _, io
@@ -177,14 +170,6 @@ function captured(f)
         flush(io); seekstart(io)
         return result, read(io, String)
     end
-end
-function feedback_expected(successes, failures; route=nothing)
-    @test length(ParallelProfiles.events) == length(successes)
-    @test [e.successes for e in ParallelProfiles.events] == successes
-    @test [e.failures for e in ParallelProfiles.events] == failures
-    @test [e.elapsed_success_s for e in ParallelProfiles.events] == 2.0 .* successes
-    @test [e.elapsed_success_sq_sum_s for e in ParallelProfiles.events] == 4.0 .* successes
-    route === nothing || @test all(e.route == route for e in ParallelProfiles.events)
 end
 function accounting(df; requests, successes, failures, cost, mean_time)
     before = deepcopy(df)
@@ -229,7 +214,6 @@ withenv("SPACEAGORA_PERF_WARMUP_OVERRIDE" => nothing,
             @test length(MEASUREMENTS) == length(expected_attempts)
             @test length(WARMUPS) == 1 && only(WARMUPS).count == 1
             accounting(df; requests=1, successes=success, failures=failures, cost=cost, mean_time=mean_time)
-            feedback_expected([success], [success == 0 ? 1 : 0]; route=:none)
             @test occursin(success == 0 ? "failed after 2 attempts" : "total=2.0 s", log)
         end
         reset!()
@@ -238,7 +222,7 @@ withenv("SPACEAGORA_PERF_WARMUP_OVERRIDE" => nothing,
         @test length(MEASUREMENTS) == 1
         reset!()
         empty_df, _ = captured(() -> run_benchmarks(SPEC, BenchmarkCase[], Earth()))
-        @test isempty(empty_df) && isempty(MEASUREMENTS) && isempty(ParallelProfiles.events)
+        @test isempty(empty_df) && isempty(MEASUREMENTS)
         reset!()
         empty_df, _ = captured(() -> run_benchmarks(make_spec(repeats=0), [fixture_case()], Earth()))
         @test isempty(empty_df) && isempty(MEASUREMENTS)
@@ -258,7 +242,6 @@ withenv("SPACEAGORA_PERF_WARMUP_OVERRIDE" => nothing,
         @test only(summary.solver_fallback_any)
         @test only(summary.solver_fallback_count_mean) == 1.0
         @test only(summary.fallback_count_mean_all_attempts) == 0.5
-        feedback_expected([1], [0]; route=:none)
     end
 
     @testset "collector routes retain order and terminal-only feedback" begin
@@ -270,7 +253,6 @@ withenv("SPACEAGORA_PERF_WARMUP_OVERRIDE" => nothing,
             @test df.repeat == repeat([1, 1, 2, 2], 3)
             @test df.attempt == repeat([1, 2], 6)
             @test :is_terminal_attempt in propertynames(df) && df.is_terminal_attempt == repeat([false, true], 6)
-            feedback_expected([2, 2, 2], [0, 0, 0])
             @test sum(df.total_time_s) == 612.0
             @test length(MEASUREMENTS) == 12
             backend in (:process, :auto) && @test WORKER_TRANSPORT[] > 0
@@ -288,7 +270,6 @@ withenv("SPACEAGORA_PERF_WARMUP_OVERRIDE" => nothing,
             @test df.mission_time_s == 10.0 .* df.mission_time_multiplier
             @test df.attempt == repeat([1, 2], 6)
             @test :is_terminal_attempt in propertynames(df) && df.is_terminal_attempt == repeat([false, true], 6)
-            feedback_expected([3, 3], [0, 0])
             summary = summarize_per_orbit_results(df)
             @test all(summary.samples_total .== 2)
             @test all(summary.samples_failed .== 1)
@@ -302,7 +283,6 @@ withenv("SPACEAGORA_PERF_WARMUP_OVERRIDE" => nothing,
             @test entry.entry_atmospheric_interface_count == repeat([1, 1, 2, 2], 4)
             @test all(entry.entry_reference_terminal_time_s .== 20.0)
             @test entry.entry_event_time_abs_error_s == repeat([979.0, 0.0], 8)
-            feedback_expected([2, 2], [0, 0])
             entry_summary = summarize_entry_duration_results(entry)
             @test all(entry_summary.samples_total .== 2)
             @test all(entry_summary.samples_failed .== 1)
@@ -317,22 +297,11 @@ withenv("SPACEAGORA_PERF_WARMUP_OVERRIDE" => nothing,
         @test all(ismissing, entry.entry_reference_terminal_time_s)
         @test all(ismissing, entry.entry_event_time_abs_error_s)
         @test all(ismissing, summarize_entry_duration_results(entry).total_time_mean_s)
-        feedback_expected([0], [2])
         @test isempty(measure_per_orbit_scenario(fixture_case(), SPEC, 10.0, Int[])[1])
         @test isempty(measure_entry_duration_scenario(fixture_case(category="entry"), SPEC, Int[])[1])
     end
 
-    @testset "legacy feedback and Monte Carlo terminal-row compatibility" begin
-        reset!()
-        legacy = NamedTuple[(solve_success=false, total_time_s=100.0),
-                            (solve_success=true, total_time_s=2.0)]
-        _record_outer_route_feedback!(fixture_case(), legacy; route=:none)
-        feedback_expected([1], [1]; route=:none)
-        reset!()
-        marked = NamedTuple[(solve_success=false, total_time_s=100.0, is_terminal_attempt=false),
-                            (solve_success=true, total_time_s=2.0, is_terminal_attempt=true)]
-        _record_outer_route_feedback!(fixture_case(), marked; route=:none)
-        feedback_expected([1], [0]; route=:none)
+    @testset "Monte Carlo terminal-row compatibility" begin
         for behavior in (:retry, :fail, :early)
             reset!()
             terminal, err = measure_montecarlo_seed(SPEC, Earth(), 120.0, 1001; variant=behavior)
@@ -385,7 +354,6 @@ withenv("SPACEAGORA_PERF_WARMUP_OVERRIDE" => nothing,
             @test length(MEASUREMENTS) == 2sweeps * attempts
             @test sum(df.solve_success) == (behavior == :fail ? 0 : 2sweeps)
             @test sum(df.total_time_s) == 2sweeps * (behavior == :retry ? 102.0 : behavior == :fail ? 200.0 : 2.0)
-            feedback_expected(fill(behavior == :fail ? 0 : 2, sweeps), fill(behavior == :fail ? 2 : 0, sweeps); route=backend)
             if per_orbit
                 @test df.orbit_count == repeat([1, 2]; inner=2attempts)
                 @test df.mission_time_multiplier == df.orbit_count

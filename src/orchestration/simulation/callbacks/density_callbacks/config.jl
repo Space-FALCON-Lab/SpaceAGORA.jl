@@ -18,26 +18,31 @@ end
 
 # See CallbackEnvConfig.density_freeze_per_step docstring for the rationale.
 #
-# Per-stage sampling is the default. Freezing is an explicit numerical-policy
-# choice: `auto` freezes only history-dependent models (native GRAM with
-# perturbed winds), while `on` freezes every model. Frozen, ordered samples
-# avoid thread-scheduling dependence in the dynamics' native queries, but
-# their accuracy must be checked against the application's requirements.
+# Per-stage sampling is the default, except for a model whose mean density
+# depends on query history (`density_model_mean_history_dependent`, native
+# Venus-GRAM): per-stage queries there make the right-hand side depend on the
+# order they were issued in, so such a model is frozen unless the user opts out
+# with an explicit `off`. `auto` freezes only history-dependent models (native
+# GRAM with perturbed winds, or a history-dependent mean), while `on` freezes
+# every model. Frozen, ordered samples avoid thread-scheduling dependence in the
+# dynamics' native queries, but their accuracy must be checked against the
+# application's requirements.
 @inline function _density_freeze_per_step_mode()::Symbol
-    raw = lowercase(strip(get(ENV, "SPACEAGORA_DENSITY_FREEZE_PER_STEP", "off")))
-    isempty(raw) && return :off
+    raw = lowercase(strip(get(ENV, "SPACEAGORA_DENSITY_FREEZE_PER_STEP", "")))
+    isempty(raw) && return :model_default
     raw == "auto" && return :auto
     return _parse_bool_env("SPACEAGORA_DENSITY_FREEZE_PER_STEP", false) ? :on : :off
 end
 
-# Resolution without a run to inspect: `auto` means off.
+# Resolution without a run to inspect: only an explicit `on` freezes.
 @inline function _density_freeze_per_step_enabled()::Bool
     return _density_freeze_per_step_mode() === :on
 end
 
-@inline function _density_freeze_per_step_enabled(history_dependent::Bool)::Bool
+@inline function _density_freeze_per_step_enabled(history_dependent::Bool, mean_history_dependent::Bool=false)::Bool
     mode = _density_freeze_per_step_mode()
-    return mode === :on || (mode === :auto && history_dependent)
+    return mode === :on || (mode === :auto && history_dependent) ||
+           (mode === :model_default && mean_history_dependent)
 end
 
 """
@@ -51,9 +56,20 @@ configured model decides for them too.
 """
 @inline function _run_density_history_dependent(args)::Bool
     env = args.environment_model
+    _run_density_mean_history_dependent(args) && return true
     env.wind || return false
     return EnvironmentModels.density_model_history_dependent(env.density_model)
 end
+
+"""
+    _run_density_mean_history_dependent(args) -> Bool
+
+Whether the run's density model has a history-dependent mean
+(`EnvironmentModels.density_model_mean_history_dependent`). Winds do not matter:
+the mean density itself depends on the previous query.
+"""
+@inline _run_density_mean_history_dependent(args)::Bool =
+    EnvironmentModels.density_model_mean_history_dependent(args.environment_model.density_model)
 
 @inline function _gram_entry_target_mode()::Symbol
     mode = lowercase(strip(get(ENV, "SPACEAGORA_GRAM_ENTRY_TARGET_MODE", "allen_eggers")))
@@ -305,13 +321,13 @@ RHS-side atmosphere sample) into a typed snapshot.  Built once at
 run_simulation setup; hot paths read plain struct fields via
 `_callback_env_config(p)` instead of re-parsing ENV.
 """
-function _snapshot_callback_env_config(; history_dependent::Bool=false)::CallbackEnvConfig
+function _snapshot_callback_env_config(; history_dependent::Bool=false, mean_history_dependent::Bool=false)::CallbackEnvConfig
     return CallbackEnvConfig(
         _gram_track_cache_config(),
         _gram_runtime_stats_enabled(),
         _gram_track_cache_ignore_time_window(),
         _gram_track_cache_target_use_j2(),
-        _density_freeze_per_step_enabled(history_dependent),
+        _density_freeze_per_step_enabled(history_dependent, mean_history_dependent),
         _vacuum_gram_cache_enabled(),
         _vacuum_gram_cache_npoints(),
         _vacuum_gram_cache_horizon_s(),
@@ -339,7 +355,10 @@ end
 # Run-scoped snapshot: resolves the model-dependent knobs from the run's
 # configuration as well as ENV.
 function _snapshot_callback_env_config(args)::CallbackEnvConfig
-    return _snapshot_callback_env_config(; history_dependent=_run_density_history_dependent(args))
+    return _snapshot_callback_env_config(;
+        history_dependent=_run_density_history_dependent(args),
+        mean_history_dependent=_run_density_mean_history_dependent(args),
+    )
 end
 
 # Run-scoped snapshot accessor.  Falls back to live ENV parsing when the

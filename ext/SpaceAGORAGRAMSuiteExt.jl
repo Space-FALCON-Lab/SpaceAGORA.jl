@@ -332,6 +332,12 @@ function _gram_spice_ephemeris_state(
     # per-satellite terms, and they are pure arithmetic -- no SPICE.
     hour_angle_deg = mod(lon_deg - subsolar_lon_deg + 180.0, 360.0) - 180.0
     solar_time_hr = mod(12.0 + hour_angle_deg / 15.0, 24.0)
+    # Venus and Uranus rotate retrograde, so GRAM counts their solar time the
+    # other way round (Ephemeris::updateLocalSolarTime). The east-west wind and
+    # the diurnal density terms key on it.
+    if naif_name == "VENUS" || naif_name == "URANUS"
+        solar_time_hr = mod(24.0 - solar_time_hr, 24.0)
+    end
 
     lat_r, sublat_r = deg2rad(lat_deg), deg2rad(subsolar_lat_deg)
     dlon_r = deg2rad(lon_deg - subsolar_lon_deg)
@@ -650,6 +656,11 @@ end
 
 @inline EM._gram_core_wind_is_history_dependent(::GRAMSuite.GRAMAtmosphereModel)::Bool =
     GRAMSuite._gram_wind_mode() !== :nominal
+
+# Venus-GRAM's mean density depends on the previous query position; see
+# EM.density_model_mean_history_dependent.
+@inline EM._gram_core_mean_is_history_dependent(core::GRAMSuite.GRAMAtmosphereModel)::Bool =
+    lowercase(core.planet_name) == "venus"
 
 function EM._gram_core_density_state(
     core::GRAMSuite.GRAMAtmosphereModel,

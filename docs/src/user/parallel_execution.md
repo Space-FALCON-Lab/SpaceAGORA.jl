@@ -243,12 +243,19 @@ an adaptive solver that reacts to query-dependent perturbations makes many
 such queries. Freezing the sample for a step is an explicit alternative, whose
 accuracy must be checked for the application.
 
-`SPACEAGORA_DENSITY_FREEZE_PER_STEP` defaults to `off`. An unset or empty
-value, `0` or `off` keeps per-stage sampling. Set `auto` explicitly to freeze
-only when the run's density model has history-dependent winds and
-`environment_model.wind` is true. Set `1` or `on` to freeze every density
-model, including nominal-wind GRAM. Neither choice is ever selected
-automatically.
+`SPACEAGORA_DENSITY_FREEZE_PER_STEP` keeps per-stage sampling for every model
+except native Venus-GRAM. Venus-GRAM's mean density depends on the previous
+query position (up to 45% at the measured point, nominal winds), so with
+per-stage sampling the right-hand side depends on the order the stages were
+queried in; an unset or empty value therefore freezes a Venus run, and `0` or
+`off` opts out of that. Set `auto` explicitly to freeze additionally when the
+run's density model has history-dependent winds and `environment_model.wind` is
+true. Set `1` or `on` to freeze every density model, including nominal-wind
+GRAM. Perturbed winds are never frozen unless you ask.
+
+The isolated GRAM pool does not serve Venus-GRAM, for the same reason: each
+worker instance keeps its own previous position. Automatic routing keeps the
+locked route, and `SPACEAGORA_GRAM_ISOLATED_POOL=on` is an error for Venus.
 
 Under explicit `auto`, a `GRAMAtmosphereModelSurrogate` counts as native GRAM
 only when it has a configured `point_fallback_below_m`, below which it queries
@@ -288,7 +295,7 @@ velocity, apsides and thermal outputs before accepting a sampling policy; a
 check made for one mission configuration or phase policy does not establish
 limits for another.
 
-The default keeps per-stage sampling. Enabling freezing can change
+Except for Venus-GRAM, the default keeps per-stage sampling. Enabling freezing can change
 GRAM-backed trajectories and thermal outputs, even at the same seed. Set
 `SPACEAGORA_DENSITY_FREEZE_PER_STEP=0` to return to per-stage sampling.
 

@@ -10,7 +10,7 @@ mkpath(outdir)
 cfg = PPCConfig(profile = "test")
 args = ppc_single_config(case, cfg)
 t0 = time()
-sol = ppc_solve_once(args, cfg).solution
+sol = ppc_solve_once(args, cfg; save_trajectory=true).solution
 wall = time() - t0
 state = Float64[x for x in sol.u[end]]
 tvec = Float64.(sol.t)

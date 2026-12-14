@@ -446,4 +446,18 @@ end
     end
 end
 
+@testset "save_trajectory=false returns the same run's end points only" begin
+    mktempdir() do dir
+        cfg = _results_test_config(results=false, dir=dir)
+        full = run_simulation(cfg; return_solution=true)
+        ends = run_simulation(cfg; return_solution=true, save_trajectory=false)
+        @test length(full.t) > 2
+        @test length(ends.t) == 2
+        @test ends.t[end] == full.t[end]
+        @test collect(ends.u[end]) == collect(full.u[end])
+        @test ends.retcode == full.retcode
+        @test ends.stats.naccept == full.stats.naccept
+    end
+end
+
 end # module SimulationResultsTests

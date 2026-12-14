@@ -46,7 +46,11 @@ function _ppc_store_now()
     end
 end
 
-function ppc_solve_once(args, cfg::PPCConfig)
+# A timed solve keeps only the end points of its solution: the harness reads the
+# retcode and the final state, and storing every step was about half of what a
+# multi-spacecraft row allocated. The parity comparison and the state dump read
+# the whole trajectory, so they keep it.
+function ppc_solve_once(args, cfg::PPCConfig; save_trajectory::Bool=!isempty(get(ENV, "SPACEAGORA_PPC_DUMP_STATE_DIR", "")))
     snapdir = get(ENV, "SPACEAGORA_PPB_SNAPSHOT_DIR", "")
     store_before = isempty(snapdir) ? nothing : _ppc_store_now()
     t0 = time_ns()
@@ -58,6 +62,7 @@ function ppc_solve_once(args, cfg::PPCConfig)
         args;
         isolate_state=lowercase(get(ENV, "SPACEAGORA_PPB_ISOLATE_STATE", "0")) in ("1", "true"),
         return_solution=true,
+        save_trajectory,
         return_solver_metadata=true
     )
     wall_s = (time_ns() - t0) / 1.0e9
@@ -947,7 +952,7 @@ function ppc_run_worker_parity(cfg::PPCConfig)
 
     ppc_with_mode(serial, cfg; outer_tasks=1) do
         try
-            ref_result = ppc_solve_once(args_ref, cfg)
+            ref_result = ppc_solve_once(args_ref, cfg; save_trajectory=true)
             ref_ok = ppc_solve_success(ref_result.solution)
             ref_reason = string(ref_result.solution.retcode)
         catch err
@@ -956,7 +961,7 @@ function ppc_run_worker_parity(cfg::PPCConfig)
     end
     ppc_with_mode(mode, cfg; outer_tasks=1) do
         try
-            cmp_result = ppc_solve_once(args_cmp, cfg)
+            cmp_result = ppc_solve_once(args_cmp, cfg; save_trajectory=true)
             cmp_ok = ppc_solve_success(cmp_result.solution)
             cmp_reason = string(cmp_result.solution.retcode)
         catch err

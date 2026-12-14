@@ -1,5 +1,6 @@
 module GramDensityPerturbationTests
 using Test, SpaceAGORA, StaticArrays
+include(joinpath(@__DIR__, "..", "..", "helpers", "withenv_plan.jl"))
 const CB = SpaceAGORA.SimulationModel.SimulationCallbacks
 const EM = SpaceAGORA.SimulationModel.EnvironmentModels
 
@@ -50,7 +51,8 @@ function CB._gram_process_pool_batch_eval!(
     rhos::AbstractVector{Float64}, Ts::AbstractVector{Float64},
     winds::AbstractVector{SVector{3, Float64}}, model,
     hs::AbstractVector{<:Real}, lats::AbstractVector{<:Real}, lons::AbstractVector{<:Real},
-    t::Union{Float64, AbstractVector{<:Real}}, wind::Bool, p::ServiceProbeParams,
+    t::Union{Float64, AbstractVector{<:Real}}, wind::Bool, p::ServiceProbeParams;
+    auto_process::Bool=false,
 )::Bool
     fill!(rhos, 2.0)
     fill!(Ts, 200.0)
@@ -75,7 +77,7 @@ const SERVICE_ENV = ("SPACEAGORA_GRAM_PROCESS_POOL" => "on", "SPACEAGORA_OUTER_P
 
 @testset "Distributed RHS density service applies the perturbation factor" begin
     wind = SVector(0.0, 0.0, 0.0)
-    withenv(SERVICE_ENV...) do
+    withenv_plan(SERVICE_ENV...) do
         for mode in (:step, :pass)
             st = CB._new_gram_density_perturbation_state(mode, 2, 120_000.0, 1.0, 10.0, "")
             st.held_r .= [5.0, 3.0]

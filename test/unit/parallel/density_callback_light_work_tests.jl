@@ -1,5 +1,6 @@
 using Test
 using SpaceAGORA
+include(joinpath(@__DIR__, "..", "..", "helpers", "withenv_plan.jl"))
 using SpaceAGORA.SimulationModel
 using StaticArrays
 
@@ -113,7 +114,7 @@ end
     if Threads.nthreads() < 2
         @test_skip "needs julia --threads>=2 to exercise the threaded dispatch"
     else
-        withenv(WIDE_ENV...) do
+        withenv_plan(WIDE_ENV...) do
             light = CB._density_callback_thread_decision(args, N_SATS; heavy_work=false)
             heavy = CB._density_callback_thread_decision(args, N_SATS; heavy_work=true)
             # The guard.
@@ -126,7 +127,7 @@ end
             @test heavy.allotment > 1
         end
         # An explicit `on` is an override, not a request the guard may decline.
-        withenv(vcat(WIDE_ENV, ["SPACEAGORA_DENSITY_CALLBACK_PARALLEL" => "on"])...) do
+        withenv_plan(vcat(WIDE_ENV, ["SPACEAGORA_DENSITY_CALLBACK_PARALLEL" => "on"])...) do
             forced = CB._density_callback_thread_decision(args, N_SATS; heavy_work=false)
             @test forced.use_threads == true
         end
@@ -143,7 +144,7 @@ end
             p = light_work_params(args)
             affect! = CB.get_density_callback(N_SATS, args.dynamics_model.dynamic_effectors, args).affect!
             integrator = light_work_integrator(p, u, 0.0)
-            return withenv(pairs...) do
+            return withenv_plan(pairs...) do
                 affect!(integrator)   # warm the route
                 GC.gc()
                 best = typemax(Int)
@@ -175,7 +176,7 @@ end
     function staged_under(pairs)
         p = light_work_params(args)
         affect! = CB.get_density_callback(N_SATS, args.dynamics_model.dynamic_effectors, args).affect!
-        withenv(pairs...) do
+        withenv_plan(pairs...) do
             affect!(light_work_integrator(p, u, 0.0))
         end
         return (

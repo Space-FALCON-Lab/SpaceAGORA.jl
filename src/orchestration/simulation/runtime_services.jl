@@ -371,7 +371,7 @@ Write `path` by calling `write_fn(io)` on a temporary file next to it and
 renaming that file over `path`, so a reader sees either the old content or the
 new, never a partial file. The temporary name carries the host, the process id
 and a per-process counter: the persisted policy state (machine constants,
-campaign corrections, RHS calibrations, persistent hints) is shared by every
+campaign corrections, RHS calibrations) is shared by every
 process started in one working directory, and a fixed `path * ".tmp"` let two
 writers interleave into one file or rename it out from under each other. The
 last rename wins; callers that need more than last-writer-wins must merge

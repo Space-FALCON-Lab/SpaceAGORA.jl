@@ -1,28 +1,18 @@
 # How many cores this process may actually use.
 #
-# Everything in `src/` currently sizes parallelism from `Sys.CPU_THREADS`, which
-# answers a different question than the one routing asks. It reports the logical
-# CPUs the kernel exposes on the host, not the cores this process is allowed to
-# run on and not the cores that add throughput:
+# `Sys.CPU_THREADS` answers a different question than the one routing asks. It
+# reports the logical CPUs the kernel exposes on the host, not the cores this
+# process is allowed to run on and not the cores that add throughput:
 #
 #   - SMT siblings are counted. On the 12-physical/24-logical reference box every
-#     workload measured regressed from 16 to 24 threads, so a ladder topped out
-#     at CPU_THREADS puts its worst point last. `process_max_workers` defaults to
-#     CPU_THREADS and is therefore twice the useful width on that machine.
+#     workload measured regressed from 16 to 24 threads.
 #   - An affinity mask is ignored. Under `taskset -c 0-3` the process sees 24 and
 #     may use 4.
 #   - A cgroup quota is ignored. In a container the host's core count is visible
 #     while the process is throttled to a fraction of it.
 #
-# The physical-core ladder exists today only in the benchmark harness
-# (`SPACEAGORA_PPC_PHYSICAL_CORES`), which is the wrong side of the boundary: the
-# harness measures the runtime, so a fact the runtime needs cannot live there.
-#
-# NOTHING HERE CHANGES AN EXISTING DECISION. `usable_core_budget` is computed,
-# cached and reported; no current profile consults it. R4/R5 keep sizing from
-# `Sys.CPU_THREADS` so that every measurement taken against them stays
-# reproducible, and the allocator that will consult this is the only thing that
-# should move because of it.
+# `usable_core_budget` therefore sizes the outer process pool and the local
+# slots (outer_route_state.jl, outer_route_selection.jl).
 
 # Readings are cached because they cannot change within a process for the two
 # that matter (topology, quota) and because the third (affinity) is only ever
@@ -370,7 +360,8 @@ when set, else the topology snapshot's `usable_memory` (the smaller of physical
 memory and the cgroup limit, less a reserve for the OS).
 """
 function memory_budget_bytes()::Int
-    gb = _positive_float_env("SPACEAGORA_MEMORY_BUDGET_GB")
+    forced = forced_plan().memory_gb
+    gb = forced === nothing ? _positive_float_env("SPACEAGORA_MEMORY_BUDGET_GB") : forced
     gb > 0.0 && return round(Int, gb * (1 << 30))
     return machine_topology().usable_memory
 end
@@ -507,10 +498,8 @@ Effective CPU quota as a fractional core count, or `-1.0` when unlimited or
 unreadable. cgroup v2 (`cpu.max`) first, then v1
 (`cpu.cfs_quota_us` / `cpu.cfs_period_us`).
 
-This is the canonical implementation; `ParallelCost.machine_calibration` reads
-it through here so a container's quota cannot be described two ways in one
-process. Its value semantics are unchanged from that earlier copy, so machine
-fingerprints computed against it stay stable and cached constants remain valid.
+This is the canonical implementation, so a container's quota cannot be
+described two ways in one process.
 """
 function cgroup_cpu_quota()::Float64
     try
@@ -655,7 +644,10 @@ end
 The number of cores an allocation may spend, as opposed to the number the host
 advertises. This is the quantity `w · k ≤ P` is written against.
 """
-@inline usable_core_budget()::Int = machine_topology().usable_cores
+@inline function usable_core_budget()::Int
+    forced = forced_plan().cores
+    return forced === nothing ? machine_topology().usable_cores : forced
+end
 
 """
     refresh_machine_topology!() -> NamedTuple
@@ -665,3 +657,22 @@ within a process (a deliberate re-pin), and tests need to observe env overrides
 taking effect.
 """
 refresh_machine_topology!()::NamedTuple = machine_topology(refresh = true)
+
+@inline function _machine_parallel_class()::Symbol
+    override_raw = lowercase(strip(get(ENV, "SPACEAGORA_PERF_HARDWARE_CLASS", "auto")))
+    if override_raw in ("small", "medium", "large")
+        return Symbol(override_raw)
+    end
+    # Cores this process may actually use, not logical CPUs the host advertises.
+    # The thresholds are unchanged, so what moves is only which machines meet
+    # them: the 12-physical/24-logical reference box classified :large on a
+    # count that included SMT siblings it measurably could not use, and a
+    # 4-core cgroup on a 64-core host classified :large outright.
+    cores = usable_core_budget()
+    if cores >= 24
+        return :large
+    elseif cores >= 12
+        return :medium
+    end
+    return :small
+end

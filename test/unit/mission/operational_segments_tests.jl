@@ -47,7 +47,7 @@ function configuration(; duration_s=8.0, dtmax=2.0, n_spacecraft=1, solver=:tsit
         dynamic_effectors=(), density_model=NoAtmosphereModel(),
         ephemerides_model=SimpleEphemeridesModel(), orientation_sim=true,
         keplerian=true, verbose=false, results=false,
-        solver_config=SolverConfig(solver_mode=solver, parallel=false))
+        solver_config=SolverConfig(solver_mode=solver))
     return SM.SimConfig._with_configuration(config;
         dynamics_model=DynamicsModel(spacecraft, ()),
         control_model=ControlModel(control_effectors=(CommandedThrust(0.0, 1),), control_rates=[1.0]),

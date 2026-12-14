@@ -113,6 +113,25 @@ end
     end
 end
 
+# The scalar kernel's workspace is a rolling 3-row window: a slot keeps the
+# previous call's rows, so stale columns would show up only when one workspace
+# serves many positions in turn. Zonal-only (M = 0) moves the zeroed column.
+@testset "the scalar kernel is exact on a workspace reused across positions" begin
+    planet = SM_HKI.Earth()
+    for (L, M) in ((50, 50), (50, 6), (20, 0))
+        model = SM_HKI.GravitationalHarmonicsModel(L, M, HKI_GRAVITY_FILE, planet)
+        states = hki_states(40, 3000 + L + M)
+        slots = hki_batch_forces(model, states)
+        workspace = PERT_HKI._make_harmonics_scratch_workspace(model)
+        for i in eachindex(states)
+            s = states[i]
+            force, _ = PERT_HKI._harmonics_scalar_force_ii(
+                model, workspace, SVector{3, Float64}(s[1], s[2], s[3]), s[7], HKI_LPI)
+            @test all(k -> slots[k, 1, i] === force[k], 1:3)
+        end
+    end
+end
+
 # ── Simulation-level identity: flat (SIMD batch) route vs. per-satellite
 # (scalar) route, full trajectory ──────────────────────────────────────────
 

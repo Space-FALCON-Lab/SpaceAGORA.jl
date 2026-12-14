@@ -268,17 +268,18 @@ end
 
 @inline function _make_harmonics_scratch_workspace(model::GravitationalHarmonicsModel)::HarmonicsScratchWorkspace
     L = model.L
-    A = zeros(Float64, L + 4, L + 4)
-    R = zeros(Float64, L + 4)
-    I = zeros(Float64, L + 4)
-
-    # Keep the same static diagonal initialization used by the legacy shared workspace.
-    A[1, 1] = 1.0
+    # Same rolling window as the batch kernel (see HarmonicsBatchWorkspace),
+    # with the row as the slow index so each row is a unit-stride column.
+    # The full (L+4)^2 triangle was ~23 KB per spacecraft at degree 50; one
+    # workspace per spacecraft put 90 MB in play at 4096 spacecraft.
+    A = zeros(Float64, L + 4, 3)
+    diag = zeros(Float64, L + 4)
+    diag[1] = 1.0
     @inbounds for l = 1:(L + 2)
         i = l + 1
-        A[i, i] = sqrt((2 * l + 1) / (2 * l)) * A[i - 1, i - 1]
+        diag[i] = sqrt((2 * l + 1) / (2 * l)) * diag[i - 1]
     end
-    return HarmonicsScratchWorkspace(A, R, I)
+    return HarmonicsScratchWorkspace(A, diag, zeros(Float64, L + 4), zeros(Float64, L + 4))
 end
 
 @inline function _harmonics_workspace_for_sat!(

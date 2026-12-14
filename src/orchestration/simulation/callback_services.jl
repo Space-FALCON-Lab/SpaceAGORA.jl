@@ -19,6 +19,7 @@ function _state_velocity_ii end
 function build_state_sample end
 function sample_atmosphere end
 function sample_buffered_atmosphere end
+function sample_buffered_planet_frame end
 function sample_environment end
 function sample_planet_frame end
 

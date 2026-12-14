@@ -16,5 +16,6 @@ import ..CallbackServices
 @inline CallbackServices.build_state_sample(args...; kwargs...) = build_state_sample(args...; kwargs...)
 @inline CallbackServices.sample_atmosphere(args...; kwargs...) = sample_atmosphere(args...; kwargs...)
 @inline CallbackServices.sample_buffered_atmosphere(args...; kwargs...) = sample_buffered_atmosphere(args...; kwargs...)
+@inline CallbackServices.sample_buffered_planet_frame(args...; kwargs...) = sample_buffered_planet_frame(args...; kwargs...)
 @inline CallbackServices.sample_environment(args...; kwargs...) = sample_environment(args...; kwargs...)
 @inline CallbackServices.sample_planet_frame(args...; kwargs...) = sample_planet_frame(args...; kwargs...)

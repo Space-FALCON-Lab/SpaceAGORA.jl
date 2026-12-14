@@ -165,7 +165,7 @@ function main()
                 aligned = SimulationEngine._with_density_model_epoch(args)
                 aligned.environment_model.density_model === args.environment_model.density_model ||
                     count_atmosphere!(aligned.environment_model.density_model)
-                ppc_solve_once(aligned, cfg).solution
+                ppc_solve_once(aligned, cfg; save_trajectory=true).solution
             end
             wall = time() - t0
             string(sol.retcode) == "Success" || error("sample $i: retcode $(sol.retcode)")

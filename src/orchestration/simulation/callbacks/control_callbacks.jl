@@ -114,7 +114,7 @@ end
 end
 
 @inline function _schedule_thruster_control!(integrator, control_model::BaseThrusterModel, sat_idx::Int)
-    _gnc_tick!(update_control!, control_model, integrator.u, integrator.p, integrator.t, sat_idx)
+    _gnc_tick!(update_control!, control_model, state_view(integrator), integrator.p, integrator.t, sat_idx)
     _register_control_tstops!(integrator, control_model, sat_idx)
     _refresh_burn_keeping_release!(control_model, integrator.p, sat_idx, integrator.t)
     return nothing
@@ -135,7 +135,7 @@ function get_maneuver_planning_callbacks(num_sats::Int, args::SimulationConfigur
             for sat_idx in _run_tick_positions(slot, scope, num_sats)
                 _schedule_thruster_control!(integrator, model, sat_idx)
                 if actuation_mode(model) === :mounted
-                    _gnc_tick_in_scope!(mounted_burn_tick!, model, integrator.u, integrator.p, integrator.t, sat_idx)
+                    _gnc_tick_in_scope!(mounted_burn_tick!, model, state_view(integrator), integrator.p, integrator.t, sat_idx)
                     _apply_mounted_tick!(model, integrator.p, sat_idx, integrator.t, period)
                 end
             end
@@ -422,7 +422,7 @@ end
 function _prepare_linked_producers!(integrator, control_model, producers, num_sats::Int, slot=nothing)
     (isempty(producers) || !_ticks_any(control_model, integrator.p, num_sats, slot)) && return nothing
     for producer in producers
-        SimulationLifecycle.before_reference_control!(producer, control_model, integrator.u, integrator.p,
+        SimulationLifecycle.before_reference_control!(producer, control_model, hook_state(integrator.u, integrator.p), integrator.p,
             integrator.t)
     end
     return nothing
@@ -433,7 +433,7 @@ end
 # inactive spacecraft gets the model's `release_command!` in place of the tick
 # (`_gnc_tick_in_scope!`).
 @inline function _apply_control_and_mounted!(integrator, control_model, sat_idx::Int, period::Float64)
-    _gnc_tick_in_scope!(update_control!, control_model, integrator.u, integrator.p, integrator.t, sat_idx)
+    _gnc_tick_in_scope!(update_control!, control_model, state_view(integrator), integrator.p, integrator.t, sat_idx)
     _apply_mounted_tick!(control_model, integrator.p, sat_idx, integrator.t, period)
     return nothing
 end

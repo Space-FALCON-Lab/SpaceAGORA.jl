@@ -1,4 +1,5 @@
 using ..FrameTransforms
+using ..StateViews: hook_state, solver_data, state_view
 import ...SimulationLifecycle
 import ...GNCRuntime
 using ...GNCRuntime: tick_schedule, gnc_callbacks, register_tstops!, gnc_clock_started!, gnc_period_s

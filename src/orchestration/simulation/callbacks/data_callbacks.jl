@@ -10,7 +10,7 @@ function _update_data_states!(integrator, sats::Vector{Int})
     spacecraft = integrator.p.args.dynamics_model.spacecraft
     changed = false
     for i in sats
-        changed |= _update_data_state!(spacecraft[i], integrator.u.sc[i].data_stored_bits)
+        changed |= _update_data_state!(spacecraft[i], state_view(integrator).sc[i].data_stored_bits)
     end
     _mark_discontinuity!(integrator, changed)
     return changed
@@ -34,6 +34,7 @@ function get_data_callbacks(num_sats::Int, args::SimulationConfiguration)
     isempty(sats) && return ()
     spacecraft = args.dynamics_model.spacecraft
     function condition!(out, u, t, integrator)
+        u = state_view(u, integrator.p)
         @inbounds for (k, i) in enumerate(sats)
             bits = u.sc[i].data_stored_bits
             out[2k - 1] = bits
@@ -47,7 +48,7 @@ function get_data_callbacks(num_sats::Int, args::SimulationConfiguration)
         for e in eachindex(events)
             events[e] == 0 && continue
             i = sats[(e + 1) ÷ 2]
-            hit |= _data_store_boundary!(integrator.p.args.dynamics_model.spacecraft[i], integrator.u.sc[i].data_stored_bits)
+            hit |= _data_store_boundary!(integrator.p.args.dynamics_model.spacecraft[i], state_view(integrator).sc[i].data_stored_bits)
         end
         hit || (_mark_discontinuity!(integrator, false); return nothing)
         _update_data_states!(integrator, sats)
@@ -60,6 +61,7 @@ function get_data_callbacks(num_sats::Int, args::SimulationConfiguration)
     # from its checkpoint.
     initialized = Ref(false)
     function initialize!(cb, u, t, integrator)
+        u = state_view(u, integrator.p)
         if !initialized[] && !integrator.p.shared_buffers.callback_resume[]
             for i in sats
                 _start_data_state!(integrator.p.args.dynamics_model.spacecraft[i], u.sc[i].data_stored_bits)

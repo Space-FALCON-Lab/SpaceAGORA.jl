@@ -52,6 +52,8 @@ include(joinpath(@__DIR__, "..", "..", "..", "foundation", "core", "types", "abs
 @reexport using .AbstractTypes
 include(joinpath(@__DIR__, "..", "..", "..", "foundation", "core", "types", "effector_sampling.jl"))
 @reexport using .EffectorSampling
+include(joinpath(@__DIR__, "..", "state", "state_view.jl"))
+@reexport using .StateViews
 include(joinpath(@__DIR__, "..", "..", "..", "foundation", "core", "interfaces", "hook_deprecation.jl"))
 
 include(joinpath(@__DIR__, "..", "..", "..", "models", "gnc", "contracts", "command_types.jl"))

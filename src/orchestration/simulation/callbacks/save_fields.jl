@@ -885,6 +885,8 @@ end
 function _save_snapshot(save_fields, u, t, integrator)::SaveData
     # SaveData is a persistence/output boundary; keep runtime logic on typed state and buffers.
     snapshot = SaveData()
+    # Direct calls (tests, output tools) may pass no integrator.
+    integrator === nothing || (u = state_view(u, integrator.p))
     for field in save_fields
         snapshot[field.name] = field.getter(u, t, integrator)
     end

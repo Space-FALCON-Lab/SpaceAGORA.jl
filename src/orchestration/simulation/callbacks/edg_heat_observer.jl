@@ -18,11 +18,13 @@ end
 (c::EDGGeodeticBoundaryCondition)(u,t,i) = c.condition(u,t,i)
 
 function _edg_observer_distance(u, p, t, idx)
+    u = state_view(u, p)
     value = _edg_heat_boundary_distance(u, p, Float64(t), idx)
     isfinite(value) || throw(ArgumentError("EDG heat boundary distance must be finite."))
     return value
 end
 function _edg_observed_boundary_side(u, p, t, idx)
+    u = state_view(u, p)
     d = _edg_observer_distance(u, p, t, idx)
     v = d == 0.0 ? _edg_heat_boundary_vertical_speed(u, p, Float64(t), idx) : 0.0
     return (inside=d == 0.0 ? v <= 0.0 : d < 0.0,
@@ -35,6 +37,7 @@ function _edg_validate_boundary_condition(c::EDGGeodeticBoundaryCondition, p, nu
     return nothing
 end
 function _edg_registered_boundary_side(c::EDGGeodeticBoundaryCondition, u, p, t)
+    u = state_view(u, p)
     idx = c.spacecraft_index
     distance = _edg_observer_distance(u, p, t, idx)
     position = CallbackServices._state_position_ii(u, idx)
@@ -44,6 +47,7 @@ function _edg_registered_boundary_side(c::EDGGeodeticBoundaryCondition, u, p, t)
     return v == 0.0 ? nothing : v < 0.0
 end
 function _edg_reconcile_observed_heat!(u, integrator, root_t, observed_t, idx, inside)
+    u = state_view(u, integrator.p)
     _edg_reconcile_heat_boundary!(integrator.p.args, u, idx, inside;
         event=true, crossing_time_s=Float64(root_t), observed_at_s=Float64(observed_t))
     return nothing
@@ -60,6 +64,7 @@ function _edg_observe_heat_callbacks(callbacks::CallbackSet, num_sats::Int)
     # across later effects at the exact same time and unchanged position only.
     declared_events = Any[nothing for _ in 1:num_sats]
     function effect_side!(u, p, t, idx)
+        u = state_view(u, p)
         event = declared_events[idx]
         if event !== nothing
             position = CallbackServices._state_position_ii(u, idx)
@@ -74,6 +79,7 @@ function _edg_observe_heat_callbacks(callbacks::CallbackSet, num_sats::Int)
         return _edg_observed_boundary_side(u, p, t, idx).inside
     end
     function record_initial_side!(u, t, integrator)
+        u = state_view(u, integrator.p)
         for idx in 1:num_sats
             initial = _edg_observed_boundary_side(u, integrator.p, t, idx)
             # Preserve the reviewed startup convention for a supplied EI state:
@@ -94,6 +100,7 @@ function _edg_observe_heat_callbacks(callbacks::CallbackSet, num_sats::Int)
         return nothing
     end
     function initialize_observer!(u,t,integrator)
+        u = state_view(u, integrator.p)
         processed_t[] = Float64(t)
         fill!(declared_events, nothing)
         initializing[] = true
@@ -111,7 +118,7 @@ function _edg_observe_heat_callbacks(callbacks::CallbackSet, num_sats::Int)
         end
         lo = max(Float64(integrator.tprev), processed_t[])
         if !isfinite(lo) || now <= lo
-            initialize_observer!(integrator.u, now, integrator)
+            initialize_observer!(state_view(integrator), now, integrator)
             return nothing
         end
         # Ten subintervals are a bounded dense-output scan, not a guarantee for
@@ -126,7 +133,7 @@ function _edg_observe_heat_callbacks(callbacks::CallbackSet, num_sats::Int)
             # or replay the pre-mutation interpolation as a second transition.
             fl = _edg_observer_distance(left_u, integrator.p, left, idx)
             for right in Iterators.drop(times, 1)
-                right_u = right == now ? integrator.u : integrator(right)
+                right_u = right == now ? state_view(integrator) : integrator(right)
                 fr = _edg_observer_distance(right_u, integrator.p, right, idx)
                 crossed = (fl < 0.0 && fr >= 0.0) || (fl > 0.0 && fr <= 0.0) ||
                     (fl == 0.0 && fr != 0.0)
@@ -152,7 +159,7 @@ function _edg_observe_heat_callbacks(callbacks::CallbackSet, num_sats::Int)
                         end
                         l + (r-l)/2
                     end
-                    root_u = root == now ? integrator.u : integrator(root)
+                    root_u = root == now ? state_view(integrator) : integrator(root)
                     root_side = _edg_observed_boundary_side(root_u, integrator.p, root, idx)
                     # An exact tangent is not a crossing. A later nonzero
                     # sampled sign resolves whether a boundary was traversed.
@@ -169,18 +176,18 @@ function _edg_observe_heat_callbacks(callbacks::CallbackSet, num_sats::Int)
     end
     function observe_mutated_side!(integrator, before_sides)
         if initializing[]
-            record_initial_side!(integrator.u, integrator.t, integrator)
+            record_initial_side!(state_view(integrator), integrator.t, integrator)
             return nothing
         end
         # The original effect may terminate or mutate u. Do not rescan its old
         # interpolation. Only reconcile a zero-time change of side using the
         # post-effect state; the original effect owns derivative invalidation.
         for idx in 1:num_sats
-            inside = effect_side!(integrator.u, integrator.p, integrator.t, idx)
+            inside = effect_side!(state_view(integrator), integrator.p, integrator.t, idx)
             # A no-op or a velocity-only mutation away from a declared/zero
             # boundary must not invent a side change.
             inside == before_sides[idx] && continue
-            _edg_reconcile_observed_heat!(integrator.u, integrator, integrator.t, integrator.t, idx, inside)
+            _edg_reconcile_observed_heat!(state_view(integrator), integrator, integrator.t, integrator.t, idx, inside)
         end
         return nothing
     end
@@ -189,15 +196,15 @@ function _edg_observe_heat_callbacks(callbacks::CallbackSet, num_sats::Int)
         return function (integrator, args...)
             observe!(integrator)
             tagged_side = marker === nothing || initializing[] ? nothing :
-                _edg_registered_boundary_side(marker, integrator.u, integrator.p, integrator.t)
+                _edg_registered_boundary_side(marker, state_view(integrator), integrator.p, integrator.t)
             if tagged_side !== nothing
-                _edg_reconcile_observed_heat!(integrator.u, integrator, integrator.t,
+                _edg_reconcile_observed_heat!(state_view(integrator), integrator, integrator.t,
                     integrator.t, marker.spacecraft_index, tagged_side)
                 declared_events[marker.spacecraft_index] = (time=Float64(integrator.t),
-                    position=copy(CallbackServices._state_position_ii(integrator.u, marker.spacecraft_index)),
+                    position=copy(CallbackServices._state_position_ii(state_view(integrator), marker.spacecraft_index)),
                     inside=tagged_side)
             end
-            before_sides = [effect_side!(integrator.u, integrator.p, integrator.t, idx)
+            before_sides = [effect_side!(state_view(integrator), integrator.p, integrator.t, idx)
                 for idx in 1:num_sats]
             result = effect!(integrator, args...)
             observe_mutated_side!(integrator, before_sides)

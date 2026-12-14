@@ -94,13 +94,14 @@ function get_state_anchor_callback(anchors::AbstractVector{StateAnchor}; verbose
     next = Ref(1)
 
     function condition(u, t, integrator)
+        u = state_view(u, integrator.p)
         k = next[]
         k <= length(times) || return false
         return abs(t - times[k]) <= _STATE_ANCHOR_TIME_TOL_S
     end
 
     function affect!(integrator)
-        u = integrator.u
+        u = state_view(integrator)
         p = integrator.p
         t = integrator.t
         # Every anchor at this time is applied in this one invocation: the
@@ -203,6 +204,7 @@ function get_periapsis_pulse_callback(delta_v_mps::Real, passes; counter_pass_of
     # Venus Express). Once a pass is pulsed, the condition holds a positive constant until the pass
     # counter moves on, so the pass cannot be pulsed or its root located again.
     function condition(u, t, integrator)
+        u = state_view(u, integrator.p)
         p = integrator.p
         sat <= length(p.orbit_counter) && Int(p.orbit_counter[sat]) + Int(counter_pass_offset) == last_pulsed[] && return 1.0
         return dot(CallbackServices._state_position_ii(u, sat), CallbackServices._state_velocity_ii(u, sat)) + _PULSE_RDOTV_OFFSET
@@ -210,7 +212,7 @@ function get_periapsis_pulse_callback(delta_v_mps::Real, passes; counter_pass_of
 
     function affect!(integrator)
         p = integrator.p
-        u = integrator.u
+        u = state_view(integrator)
         t = Float64(integrator.t)
         pass = sat <= length(p.orbit_counter) ? Int(p.orbit_counter[sat]) + Int(counter_pass_offset) : typemin(Int)
         if !(pass in pass_set) || pass == last_pulsed[]

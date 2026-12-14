@@ -228,7 +228,7 @@ function _capture_control_samples(configuration, index::Int, spacecraft_index)
                 k = resolved[]
                 if k !== nothing
                     spacecraft = args.dynamics_model.spacecraft[k]
-                    x = SimulationEngine.build_state_sample(integrator.u.sc[k], spacecraft,
+                    x = SimulationEngine.build_state_sample(SimulationModel.state_view(integrator).sc[k], spacecraft,
                         args.mission_configuration.orientation_sim, k)
                     push!(arguments, (deepcopy(args.control_model.control_effectors[index]), x, p, t))
                 end

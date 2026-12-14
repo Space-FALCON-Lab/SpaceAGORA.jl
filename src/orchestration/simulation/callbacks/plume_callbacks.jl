@@ -25,7 +25,7 @@ function _accept_plume_step!(model, integrator)
         throw(ArgumentError("Plume thrust vector must match the simulation spacecraft count."))
     _PSI._validate_plume_state(model.state, n)
     for i in 1:n
-        x, env = _plume_sample_state(model, integrator.u, integrator.p, i, integrator.t)
+        x, env = _plume_sample_state(model, state_view(integrator), integrator.p, i, integrator.t)
         _PSI._accept_plume_sample!(model, x, env, Float64(integrator.t), i;
             active=integrator.p.is_active[i])
     end

@@ -158,7 +158,7 @@ function get_thermal_callback(num_sats::Int, args::SimulationConfiguration)
 
     function affect!(integrator)
         p = integrator.p
-        u = integrator.u
+        u = state_view(integrator)
         decision = _thermal_callback_thread_decision(
             p, num_sats;
             heavy_work=_thermal_callback_work_is_heavy(p, num_sats)

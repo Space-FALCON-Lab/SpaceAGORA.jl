@@ -149,7 +149,7 @@ so the columns are exactly zero. Their ROWS (d heat_loads / d other states) are 
 `prototype === nothing` means a single satellite: dense `J`, one color per column.
 """
 struct ColoredFDJacobian{A}
-    axes::A
+    axes::A                      # the state's ComponentArray axes; nothing when the solver holds a plain vector
     colors::Vector{Int}          # 0 = column not perturbed (zero by construction)
     color_ptr::Vector{Int}       # columns of color c: color_cols[color_ptr[c]:color_ptr[c+1]-1]
     color_cols::Vector{Int}
@@ -195,7 +195,7 @@ function _greedy_column_colors(P::SparseMatrixCSC, skip::AbstractVector{Bool})::
     return colors
 end
 
-function ColoredFDJacobian(u0::ComponentVector, prototype::Union{Nothing, SparseMatrixCSC})
+function ColoredFDJacobian(u0::ComponentVector, prototype::Union{Nothing, SparseMatrixCSC}; named_state::Bool=true)
     n = length(u0)
     skip = _heat_load_mask(u0)
     colors = if prototype === nothing
@@ -220,9 +220,16 @@ function ColoredFDJacobian(u0::ComponentVector, prototype::Union{Nothing, Sparse
         color_cols[fill_at[c]] = j
         fill_at[c] += 1
     end
-    return ColoredFDJacobian(getaxes(u0), colors, color_ptr, color_cols,
+    return ColoredFDJacobian(named_state ? getaxes(u0) : nothing, colors, color_ptr, color_cols,
         zeros(n), zeros(n), zeros(n), zeros(n), Ref(0))
 end
+
+# A copy of a solver state in the engine's named layout (`template`'s axes).
+_named_state_copy(u::ComponentVector, template) = deepcopy(u)
+_named_state_copy(u::AbstractVector, template::ComponentVector) = ComponentVector(copy(u), getaxes(template))
+
+@inline _fd_state(x, ::Nothing) = x
+@inline _fd_state(x, axes) = ComponentArray(x, axes)
 
 @inline function _fd_store_column!(J::SparseMatrixCSC, j::Int, fx1, fx0, h)
     rv = rowvals(J)
@@ -244,7 +251,7 @@ function (jf::ColoredFDJacobian)(J, u, p, t)
     copyto!(x0, u)
     copyto!(x, x0)
     J isa SparseMatrixCSC ? fill!(nonzeros(J), 0.0) : fill!(J, 0.0)
-    f!(dx, xv) = spacecraft_dynamics!(ComponentArray(dx, jf.axes), ComponentArray(xv, jf.axes), p, t)
+    f!(dx, xv) = spacecraft_dynamics!(_fd_state(dx, jf.axes), _fd_state(xv, jf.axes), p, t)
     for c in 1:(length(jf.color_ptr) - 1)
         cols = view(jf.color_cols, jf.color_ptr[c]:(jf.color_ptr[c + 1] - 1))
         @inbounds for j in cols
@@ -352,6 +359,9 @@ end
         throw(ArgumentError("Mounted sensors need a solver mode that takes each step once with the run's callbacks; " *
             "solver_mode=$(repr(mode)) does not. Use :tsit5, :dp8, :rodas5p, :auto_stiff or :split_imex."))
     end
+    # The solver holds the plain vector; the RHS and callbacks see it through
+    # p.state_layout (StateViews). The gravity backbone keeps its own split state.
+    u_solver = solver_data(state_view(u0, p))
     if mode == :gravity_backbone_split
         q0, dq0 = _gravity_backbone_initial_states(u0, p.args)
         return SecondOrderODEProblem(
@@ -366,7 +376,7 @@ end
         return SplitODEProblem(
             _split_component_function(spacecraft_dynamics_implicit_atmosphere!, jac_prototype),
             spacecraft_dynamics_explicit_remainder!,
-            u0,
+            u_solver,
             tspan,
             p,
             callback=callbacks
@@ -377,12 +387,12 @@ end
         # SciML's MRI methods take the fast component first. The original
         # Strang path below retains its historical slow-first order.
         return SplitODEProblem(spacecraft_dynamics_mri_fast!, spacecraft_dynamics_mri_slow!,
-            u0, tspan, p; callback=callbacks)
+            u_solver, tspan, p; callback=callbacks)
     elseif mode == :multirate
         return SplitODEProblem(
             _split_component_function(spacecraft_dynamics_slow!, jac_prototype),
             _split_component_function(spacecraft_dynamics_fast_control!, jac_prototype),
-            u0,
+            u_solver,
             tspan,
             p,
             callback=callbacks
@@ -396,14 +406,14 @@ end
     if mode in (:rodas5p, :auto_stiff) && u0 isa ComponentVector &&
             (jac_prototype !== nothing ||
              (length(u0.sc) == 1 && !_config_has_cross_satellite_coupling(p.args)))
-        jac = ColoredFDJacobian(u0, jac_prototype)
+        jac = ColoredFDJacobian(u0, jac_prototype; named_state=p.state_layout === nothing)
     end
     if jac_prototype !== nothing || jac !== nothing
         f = ODEFunction{true, SciMLBase.FullSpecialize}(spacecraft_dynamics!;
             jac_prototype=jac_prototype, jac=jac)
-        return ODEProblem(f, u0, tspan, p; callback=callbacks)
+        return ODEProblem(f, u_solver, tspan, p; callback=callbacks)
     end
-    return ODEProblem(spacecraft_dynamics!, u0, tspan, p, callback=callbacks)
+    return ODEProblem(spacecraft_dynamics!, u_solver, tspan, p, callback=callbacks)
 end
 
 @inline function _build_typed_solver_problem(u0, tspan, p, callbacks,
@@ -1168,7 +1178,8 @@ function run_simulation(
     reltol_tol, abstol_tol = if solver_mode == :gravity_backbone_split
         args.integration_tolerances.reltol_orbit, args.integration_tolerances.abstol_orbit
     else
-        _build_solver_tolerances(u_start, args)
+        reltol_state, abstol_state = _build_solver_tolerances(u_start, args)
+        solver_data(state_view(reltol_state, p)), solver_data(state_view(abstol_state, p))
     end
     # Block-diagonal Jacobian sparsity for the implicit solver paths.
     #
@@ -1324,7 +1335,7 @@ function run_simulation(
             last_sol = seg_sol
             _require_successful_solve(seg_sol, results_inputs, "Checkpointed solve")
             t_cursor = Float64(seg_sol.t[end])
-            u_cursor = deepcopy(seg_sol.u[end])
+            u_cursor = _named_state_copy(seg_sol.u[end], u_cursor)
             # The rows first: a checkpoint never records rows that are not in the file.
             # A run that streams its results writes all but the last row now.
             _preserve_earlier_results!(rows_log)

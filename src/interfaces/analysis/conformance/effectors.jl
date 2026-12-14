@@ -267,7 +267,7 @@ function _capture_samples(configuration, index::Int)
                 next[] += 1
             end
             try
-                p, u = integrator.p, integrator.u
+                p, u = integrator.p, SimulationModel.state_view(integrator)
                 args = p.args
                 model = args.dynamics_model.dynamic_effectors[index]
                 requirements = SimulationModel.environment_requirements(model)

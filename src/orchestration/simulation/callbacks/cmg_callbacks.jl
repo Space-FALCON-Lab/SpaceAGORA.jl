@@ -31,6 +31,7 @@ function get_cmg_callbacks(num_sats::Int, args::SimulationConfiguration)
     end
     isempty(stopped) && return ()
     function condition!(out, u, t, integrator)
+        u = state_view(u, integrator.p)
         spacecraft = integrator.p.args.dynamics_model.spacecraft
         @inbounds for (k, (i, j)) in enumerate(stopped)
             cmg = _cmg_gimbal(spacecraft[i].root.rw_assembly, j)
@@ -49,7 +50,7 @@ function get_cmg_callbacks(num_sats::Int, args::SimulationConfiguration)
             events[e] < 0 || continue
             i, j = stopped[(e + 1) ÷ 2]
             cmg = _cmg_gimbal(spacecraft[i].root.rw_assembly, j)
-            integrator.u.sc[i].cmg_angles[j] = isodd(e) ? cmg.max_gimbal_angle_rad : cmg.min_gimbal_angle_rad
+            state_view(integrator).sc[i].cmg_angles[j] = isodd(e) ? cmg.max_gimbal_angle_rad : cmg.min_gimbal_angle_rad
             changed = true
         end
         _mark_discontinuity!(integrator, changed)

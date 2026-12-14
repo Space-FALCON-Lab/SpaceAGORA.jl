@@ -307,6 +307,7 @@ owner here: a control tick may already have installed the next interval's comman
 The returned diagnostic retains the pre-handoff discrepancy; only owned kinematic fields change.
 """
 function _capture_external_checkpoint_endpoint!(p, u, t::Float64)
+    u = state_view(u, p)
     isempty(_external_propagators(p.args)) && return nothing
     EP = SimulationModel.ExternalPropagation
     updates = NamedTuple[]

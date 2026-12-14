@@ -622,7 +622,8 @@ export RhsEffectorDecision, RhsExecutionPlan
     end
 
     struct HarmonicsScratchWorkspace
-        A::Matrix{Float64}
+        A::Matrix{Float64}       # [L+4, 3]: rolling 3-row window over the ALF triangle
+        diag::Vector{Float64}    # [L+4]: position-independent diagonal A[r, r]
         R::Vector{Float64}
         I::Vector{Float64}
     end

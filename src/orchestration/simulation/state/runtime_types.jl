@@ -908,6 +908,12 @@ export RhsEffectorDecision, RhsExecutionPlan
         # `(trial, route, started_ns)`); the next entry closes the step sample.
         gram_step_pending::Base.RefValue{Any} = Ref{Any}(nothing)
         harmonics_workspaces::Vector{Union{Nothing, _HarmonicsWorkspaceMap}} = _typed_nothing_vector(_HarmonicsWorkspaceMap, n_sats)
+        # Force and torque accumulators of spacecraft i at 2i-1 and 2i. They are
+        # passed to non-inlined callees, so a fresh MVector per RHS call escapes
+        # to the heap: four allocations per spacecraft per RHS call. Each
+        # spacecraft is assembled by one worker per call, as for the workspaces
+        # above, so a slot per spacecraft is never shared.
+        rhs_force_scratch::Vector{MVector{3, Float64}} = [zero(MVector{3, Float64}) for _ in 1:(2 * n_sats)]
         nbody_workspaces::Vector{Union{Nothing, NBodyScratchWorkspace}} = _typed_nothing_vector(NBodyScratchWorkspace, n_sats)
         aero_workspaces::Vector{Union{Nothing, AeroScratchWorkspace}} = _typed_nothing_vector(AeroScratchWorkspace, n_sats)
         nbody_ephemeris_cache::Base.RefValue{Union{Nothing, NBodyEphemerisCache}} = Ref{Union{Nothing, NBodyEphemerisCache}}(nothing)

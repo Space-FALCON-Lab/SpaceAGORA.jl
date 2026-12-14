@@ -1974,6 +1974,9 @@ function _initialize_harmonics_workspace_buffers!(p)
         resize!(workspaces, n_sats)
     end
     fill!(workspaces, nothing)
+    scratch = p.shared_buffers.rhs_force_scratch
+    length(scratch) == 2 * n_sats ||
+        (resize!(scratch, 2 * n_sats); scratch .= [zero(MVector{3, Float64}) for _ in 1:(2 * n_sats)])
     return nothing
 end
 

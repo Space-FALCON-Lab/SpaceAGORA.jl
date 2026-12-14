@@ -762,7 +762,10 @@ function _harmonics_lpi_at!(
 
     # The RHS evaluates all spacecraft at the same t. Avoid repeating the same
     # SPICE pxform inside every harmonics force evaluation.
-    if shared.harmonics_lpi_key[] == key
+    # The key slot is `Ref{Any}`; comparing against it untyped boxes `key`, a
+    # heap allocation per spacecraft per RHS call on the per-spacecraft routes.
+    cached_key = shared.harmonics_lpi_key[]
+    if cached_key isa typeof(key) && cached_key == key
         return shared.harmonics_lpi[]
     end
 

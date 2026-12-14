@@ -61,8 +61,10 @@ starts no worker processes.
 ### Machine calibration constants are no longer measured
 
 The predictive campaign planner is removed, and with it the per-machine cost
-constants only it read. Campaigns start on threads and start the process pool only
-when the remaining work earns its startup, so there is nothing to calibrate:
+constants only it read. Campaigns start on threads and start the process pool once
+the threaded time spent by campaigns that could use it, counted across campaigns
+within one Julia process, reaches one startup (it is not persisted between runs),
+so there is nothing to calibrate:
 
 - A run no longer measures constants on its first run,
   and `scripts/calibration/calibrate_machine.jl` is deleted. Existing

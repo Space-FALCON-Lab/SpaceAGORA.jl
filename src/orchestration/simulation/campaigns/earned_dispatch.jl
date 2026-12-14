@@ -3,10 +3,12 @@
 #
 # Independent samples start on this process's threads, one sample per thread.
 # When the first wave has finished, its rate gives the time the rest would take
-# on threads. If that is at least `_POOL_EARN_FACTOR` times what the pool costs
-# to start, the pool starts in the background while the threads keep working;
-# once it is ready its workers join the same queue and the coordinator parks
-# the threads they displace. After as many worker samples as workers have finished, the
+# on threads. Once the threaded time paid since the pool last started (earlier
+# campaigns, this one so far, and its queued samples at that rate) reaches what
+# the pool costs to start, the pool starts in the background while the threads
+# keep working; once it is ready its workers join the same queue and the
+# coordinator parks the threads they displace. Campaigns too short to earn a
+# pool on their own add their time to the next one's rent. After as many worker samples as workers have finished, the
 # mixed allocation's rate over one more round is compared with the
 # threads-only rate, and the pool is withdrawn if it is slower.
 #
@@ -21,13 +23,28 @@
 # per-workload prices if the first start's default misprices real campaigns.
 const _POOL_STARTUP_DEFAULT_S = 15.0
 const _POOL_STARTUP_S = Base.Threads.Atomic{Float64}(NaN)  # written by the join task, read by every campaign
-const _POOL_EARN_FACTOR = 3.0
 const _POOL_KEEP_MARGIN = 1.1
 
-# The pool earns its start when the threads alone would need at least
-# `_POOL_EARN_FACTOR` startups to finish the remaining samples.
-_pool_earned(remaining::Int, rate::Float64, startup::Float64)::Bool =
-    remaining / rate >= _POOL_EARN_FACTOR * startup
+# Threaded seconds that campaigns able to use the pool have spent since the
+# pool last started: the rent toward the next start (see `_pool_earned`). An
+# Atomic, not the dispatch lock, because it outlives any one campaign's
+# dispatch state and is read and written from campaign code on different
+# threads; the lock is per campaign.
+# ponytail: a racing add can be lost; per-campaign accounting if concurrent
+# top-level campaigns become common.
+const _POOL_RENT_S = Base.Threads.Atomic{Float64}(0.0)
+
+# Rent or buy: start the pool once the threaded time paid toward it reaches
+# what a start costs. Against the best plan in hindsight this pays at most
+# twice, whatever the pool's speed turns out to be; with a known speed a
+# higher threshold can do better, but the speed is measured only after the
+# pool joins. Record: JAIS-2026-SpaceAGORA data/raw/theory_routing_20261213/ski_rental.
+_pool_earned(rent_s::Float64, startup_s::Float64)::Bool = rent_s >= startup_s
+
+# Rent paid and still queued: earlier campaigns, this one so far, and this
+# one's queued samples at the threads' rate.
+_pool_rent(elapsed_s::Float64, remaining::Int, rate::Float64)::Float64 =
+    _POOL_RENT_S[] + elapsed_s + remaining / rate
 
 function _pool_startup_estimate(pool::ProcessPool, workers::Int)::Float64
     lock(() -> length(pool.workers), pool.lock) >= workers && return 0.0
@@ -157,7 +174,7 @@ function _earned_step!(d::_EarnedDispatch, start_pool)
             remaining = Base.n_avail(d.jobs)
             rate = d.done[] / _seconds_since(d.started_ns)
             d.threads_rate = rate
-            d.phase = start_pool(remaining, rate) ? :starting : :final
+            start_pool(remaining, rate) && (d.phase = :starting)
         elseif d.phase === :joined && d.worker_done[] >= length(d.workers)
             # Each worker's first sample carries its compilation; the comparison
             # window starts after it.
@@ -199,12 +216,13 @@ function _earned_join!(d::_EarnedDispatch, f, workers::Int, features::OuterRoute
         return nothing
     end
     grows && (_POOL_STARTUP_S[] = _seconds_since(t0))
-    active = ids[1:min(workers, length(ids))]
     lock(d.lock) do
         if d.finished || !isready(d.jobs)
             d.phase = :final
             return nothing
         end
+        # The remainder at decision time is stale by the start's duration.
+        active = ids[1:min(workers, length(ids), Base.n_avail(d.jobs))]
         runner = _make_dispatch_runner(f)
         caching_pool = CachingPool(copy(active))
         d.caching_pool = caching_pool
@@ -239,14 +257,18 @@ function _dispatch_earned(f, seeds::Vector, locals::Int, pool_cap::Int,
     trace = _dispatch_trace_enabled()
     local step
     start_pool = (remaining, rate) -> begin
-        workers = min(pool_cap, remaining)
-        workers >= 2 || return false
-        startup = _pool_startup_estimate(pool, workers)
-        earned = _pool_earned(remaining, rate, startup)
-        trace && println("[earned] wave done=$(d.done[]) rate=$(round(rate; digits=3))/s " *
-                         "remaining=$(remaining) startup_est=$(round(startup; digits=2))s earned=$(earned)")
+        pool_cap >= 2 || return false
+        startup = _pool_startup_estimate(pool, pool_cap)
+        rent = _pool_rent(_seconds_since(d.started_ns), remaining, rate)
+        earned = _pool_earned(rent, startup)
+        # Sized by pool_cap, not the remainder, so a one-wave campaign can buy
+        # a pool for the campaigns after it.
+        trace && (earned || d.done[] == d.first_check) && println(
+            "[earned] wave done=$(d.done[]) rate=$(round(rate; digits=3))/s remaining=$(remaining) " *
+            "rent=$(round(rent; digits=2))s startup_est=$(round(startup; digits=2))s earned=$(earned)")
         earned || return false
-        Base.Threads.@spawn _earned_join!(d, f, workers, features, tuning, fail_fast, step)
+        _POOL_RENT_S[] = 0.0
+        Base.Threads.@spawn _earned_join!(d, f, pool_cap, features, tuning, fail_fast, step)
         return true
     end
     step = () -> _earned_step!(d, start_pool)
@@ -257,12 +279,13 @@ function _dispatch_earned(f, seeds::Vector, locals::Int, pool_cap::Int,
     # Locals end only when the queue is drained (or on fail_fast), so a feeder
     # registered after this point finds nothing to take. A pool still starting
     # is left to finish in the background: the next campaign finds it warm.
-    pool_tasks = lock(d.lock) do
+    unearned, pool_tasks = lock(d.lock) do
         d.finished = true
-        copy(d.pool_tasks)
+        d.phase === :threads, copy(d.pool_tasks)
     end
     foreach(wait, pool_tasks)
     elapsed_s = _seconds_since(d.started_ns)
+    pool_cap >= 2 && unearned && Base.Threads.atomic_add!(_POOL_RENT_S, elapsed_s)
     if d.caching_pool !== nothing
         Distributed.clear!(d.caching_pool)
         _collect_on_workers(d.workers)

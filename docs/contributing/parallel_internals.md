@@ -118,15 +118,17 @@ measurements and their observed spread rather than a single number.
 ### Threads first, a process pool when it earns its startup
 
 A parallel campaign runs a campaign's first wave of samples on this process's threads, one
-sample per thread. From that wave's rate it prices the rest of the campaign on
-threads. If that time is at least three times what starting the process pool
-costs, the pool starts in the background and its workers join the same queue.
-After every worker has finished a sample, the mixed rate over one more round is
-compared with the threads-only rate, and the pool is withdrawn if it is more
-than 10% slower. Short campaigns therefore never pay for a pool. The decision
-uses only this campaign's own measurements; nothing is calibrated per machine or
-persisted between runs. The dispatcher is
-`src/orchestration/simulation/campaigns/earned_dispatch.jl`.
+sample per thread. The process pool starts, in the background, once the threaded
+time spent by campaigns that could have used it since it last started reaches
+one startup price: earlier campaigns, this one so far, and its queued samples at
+the rate the first wave measured. Against the best plan in hindsight this costs
+at most twice, whatever the pool's speed turns out to be. The count runs across
+campaigns within one Julia process, so a run of short campaigns buys a pool for
+the later ones; it is not persisted between runs. The pool's workers then join
+the same queue. After every worker has finished a sample, the mixed rate over
+one more round is compared with the threads-only rate, and the pool is withdrawn
+if it is more than 10% slower. Nothing is calibrated per machine. The dispatcher
+is `src/orchestration/simulation/campaigns/earned_dispatch.jl`.
 
 ## Pinning a route for validation
 

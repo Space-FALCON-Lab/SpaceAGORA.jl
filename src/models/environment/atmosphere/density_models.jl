@@ -433,7 +433,9 @@ the single `RuntimeServices.GRAM_LOCK` process-wide, `:model`
 `instance_lock`, so distinct [`GRAMAtmosphereModel`](@ref) instances evaluate
 concurrently. `:model` relies on the same safety premise as the isolated-pool
 batch path (`SPACEAGORA_GRAM_ISOLATED_POOL`): independent GRAM model instances
-may be called concurrently as long as each single instance is serialized.
+may be called concurrently as long as each single instance is serialized. That holds because
+injection keeps native GRAM out of CSPICE; see [`_gram_concurrent_instances_safe`](@ref),
+which keeps stock Mars-GRAM on the process-wide lock.
 Threaded Monte Carlo campaigns whose samples build their own GRAM models need
 `:model` to scale; with `:global` all samples serialize on one lock.
 """
@@ -448,6 +450,75 @@ Threaded Monte Carlo campaigns whose samples build their own GRAM models need
         "Unsupported SPACEAGORA_GRAM_LOCK_SCOPE='$raw'. Use one of: global, model."
     ))
 end
+
+"""
+    _gram_concurrent_instances_safe(model) -> Bool
+
+Whether separate native GRAM instances of `model` may be called from different
+threads at once (`SPACEAGORA_GRAM_LOCK_SCOPE=model`, the isolated pool).
+
+The premise is that no per-update call reaches CSPICE, which is not
+thread-safe. The injected ephemeris state removes GRAM's own ephemeris calls on
+every planet, and the first update of each instance is taken serially
+(`_warm_gram_pool_model!`). Stock Mars-GRAM still calls `timout_c` on every
+update from `MarsAtmosphere::updateWavePertubation()` and discards the result; a
+second thread aborts the process (`SPICE(BADSUBSCRIPT)` in `trcpkg`, measured on
+16 satellites, 2026-12-09). The four-line change that removes that call is
+byte-identical to the stock library over 400 states on Mars, Venus and Earth, but
+it lives in the GRAM C++ source, not in this repository. Mars therefore needs
+proof that `libGRAM` carries it: a patched build exports
+`int gram_thread_safe_instances(void)` returning 1, or
+`SPACEAGORA_GRAM_MARS_THREAD_SAFE_LIB=1` asserts it. Every other planet needs
+nothing. Without proof a Mars run keeps the process-wide lock.
+"""
+@inline _gram_concurrent_instances_safe(::Any)::Bool = true
+
+@inline function _gram_concurrent_instances_safe(model::GRAMAtmosphereModel)::Bool
+    core = model.core
+    hasproperty(core, :planet_name) || return true
+    lowercase(String(getproperty(core, :planet_name))) == "mars" || return true
+    _gram_library_reports_thread_safe(core) && return true
+    return lowercase(strip(get(ENV, "SPACEAGORA_GRAM_MARS_THREAD_SAFE_LIB", "0"))) in ("1", "true", "yes", "on")
+end
+
+# Called once per batch, but the answer is a property of the library file, so it
+# is looked up once per path.
+const _GRAM_THREAD_SAFE_CACHE = Dict{String, Bool}()
+const _GRAM_THREAD_SAFE_CACHE_LOCK = ReentrantLock()
+
+function _gram_library_reports_thread_safe(core)::Bool
+    path = try
+        hasproperty(core, :gram) || return false
+        # invokelatest: Julia 1.12 warns when the binding is read from a world
+        # older than its definition, which is where this runs in a long session.
+        String(Base.invokelatest(Base.invokelatest(getproperty, core.gram, :_libgram)))
+    catch
+        return false
+    end
+    return lock(_GRAM_THREAD_SAFE_CACHE_LOCK) do
+        get!(_GRAM_THREAD_SAFE_CACHE, path) do
+            try
+                sym = Base.Libc.Libdl.dlsym_e(Base.Libc.Libdl.dlopen(path), :gram_thread_safe_instances)
+                sym != C_NULL && ccall(sym, Cint, ()) == 1
+            catch
+                false
+            end
+        end
+    end
+end
+@inline _gram_concurrent_instances_safe(model::GRAMAtmosphereModelSurrogate)::Bool =
+    _gram_concurrent_instances_safe(model.base_model)
+
+"""
+    _gram_pool_worker_models(template, n) -> Vector
+
+`n` independent models in the state a fresh construction from `template`'s
+recipe would have, for the isolated worker pool. The GRAMSuite extension builds
+one fresh model and clones its native atmosphere `n - 1` times, which skips
+re-reading the planet's data files for every worker; any other model is
+deep-copied.
+"""
+_gram_pool_worker_models(template, n::Int) = [deepcopy(template) for _ in 1:n]
 
 # These Refs are set by SpaceAGORAGRAMSuiteExt when GRAMSuite is loaded.
 const _GRAM_USE_GLOBAL_LOCK_FN = Ref{Function}(() -> false)
@@ -506,7 +577,9 @@ Whether the values `model` returns depend on the order and number of earlier
 queries on the same instance, not only on the query itself. True for a native
 GRAM model whose requested winds are perturbed: GRAM advances a correlated
 random walk on every native update, so each query changes what the next one
-returns. Density and temperature come from the mean state and do not.
+returns, and for a model whose mean depends on the previous query position
+([`density_model_mean_history_dependent`](@ref)). For perturbed winds alone,
+density and temperature come from the mean state and do not depend on history.
 
 Callers that may issue queries in a scheduling-dependent order (threaded RHS
 evaluation or threaded callbacks) use this to fall back to a single, ordered
@@ -514,7 +587,8 @@ query stream. The default is `false`.
 """
 density_model_history_dependent(::Any)::Bool = false
 density_model_history_dependent(model::GRAMAtmosphereModel)::Bool =
-    _gram_core_wind_is_history_dependent(model.core)
+    _gram_core_wind_is_history_dependent(model.core) ||
+    _gram_core_mean_is_history_dependent(model.core)
 # A surrogate answers in-grid queries from its fixed table, with no native call.
 # It reaches its native base model routinely only below a configured
 # `point_fallback_below_m`, and it is history-dependent only then (and only if
@@ -526,6 +600,32 @@ density_model_history_dependent(model::GRAMAtmosphereModel)::Bool =
 density_model_history_dependent(model::GRAMAtmosphereModelSurrogate)::Bool =
     model.point_fallback_below_m !== nothing &&
     density_model_history_dependent(model.base_model)
+
+# Unknown raw cores are taken to have a pure mean; the GRAMSuite extension names
+# the planets whose mean is not.
+@inline _gram_core_mean_is_history_dependent(_core)::Bool = false
+
+"""
+    density_model_mean_history_dependent(model) -> Bool
+
+Whether the mean density and winds `model` returns depend on where it was
+queried before, even with nominal winds. True for native Venus-GRAM: its mean
+density at a point can differ by tens of percent depending on the previous
+query's horizontal position (measured 2026-12-09: 45% at the probe's state, up to 88% over 400
+random states; `data/raw/gram_multisat_20261209/scripts/probe_hist.jl`). Unlike the
+wind walk this is not a seeded stream, so reseeding does not remove it.
+
+Such a model has no right-hand side that is a function of state unless the
+density is sampled once per step, and its instances cannot be pooled, because
+each instance keeps its own history. The default for the freeze policy and the
+routing of the isolated pool follow from this.
+"""
+density_model_mean_history_dependent(::Any)::Bool = false
+density_model_mean_history_dependent(model::GRAMAtmosphereModel)::Bool =
+    _gram_core_mean_is_history_dependent(model.core)
+density_model_mean_history_dependent(model::GRAMAtmosphereModelSurrogate)::Bool =
+    model.point_fallback_below_m !== nothing &&
+    density_model_mean_history_dependent(model.base_model)
 
 """
     reset_density_model_history!(model) -> Bool
@@ -631,6 +731,11 @@ function _gram_walk_sample(model, h::Float64, lat::Float64, lon::Float64, el_tim
 end
 function _gram_last_density_state(model)
     _gram_not_loaded_error("GRAM density state read")
+end
+#   _gram_walk_wind_delta(model) -> (perturbed - mean) wind of the instance's most
+#       recent update as an SVector (East, North, Up) in m/s; non-finite parts are 0.
+function _gram_walk_wind_delta(model)
+    _gram_not_loaded_error("GRAM perturbation walk wind")
 end
 #   _gram_walk_reseed!(model, seed) -> reseed the instance's random generator.
 #   _gram_recipe_seed(model) -> the seed the instance was constructed with.

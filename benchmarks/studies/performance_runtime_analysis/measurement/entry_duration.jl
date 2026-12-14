@@ -58,8 +58,8 @@ function run_entry_duration_sweep(spec::ProfileSpec, cases::Vector{BenchmarkCase
         end
 
         if !isempty(thread_indices)
-            for (env_pairs, payload) in _thread_plan_groups(selected, thread_indices, :threads)
-                withenv(env_pairs...) do
+            for (in_plan, payload) in _thread_plan_groups(selected, thread_indices, :threads)
+                in_plan() do
                     Threads.@threads for j in eachindex(payload)
                         idx, _ = payload[j]
                         local_rows, local_logs = measure_entry_duration_scenario(
@@ -91,7 +91,6 @@ function run_entry_duration_sweep(spec::ProfileSpec, cases::Vector{BenchmarkCase
 
         for (idx, base_case) in enumerate(selected)
             println("  measured scenario $(idx)/$(length(selected)) = $(base_case.name)")
-            _record_outer_route_feedback!(base_case, scenario_rows[idx]; route=chosen_routes[idx])
             append!(rows, scenario_rows[idx])
             for log_line in scenario_logs[idx]
                 println(log_line)
@@ -113,7 +112,6 @@ function run_entry_duration_sweep(spec::ProfileSpec, cases::Vector{BenchmarkCase
         end
         for (idx, base_case) in enumerate(selected)
             println("  measured scenario $(idx)/$(length(selected)) = $(base_case.name)")
-            _record_outer_route_feedback!(base_case, scenario_results[idx].rows; route=:process)
             append!(rows, scenario_results[idx].rows)
             for log_line in scenario_results[idx].logs
                 println(log_line)
@@ -124,8 +122,8 @@ function run_entry_duration_sweep(spec::ProfileSpec, cases::Vector{BenchmarkCase
         scenario_logs = Vector{Vector{String}}(undef, length(selected))
         thread_indices, serial_indices = _split_threadsafe_indices(selected, collect(eachindex(selected)))
 
-        for (env_pairs, payload) in _thread_plan_groups(selected, thread_indices, :threads)
-            withenv(env_pairs...) do
+        for (in_plan, payload) in _thread_plan_groups(selected, thread_indices, :threads)
+            in_plan() do
                 Threads.@threads for j in eachindex(payload)
                     idx, _ = payload[j]
                     local_rows, local_logs = measure_entry_duration_scenario(
@@ -155,7 +153,6 @@ function run_entry_duration_sweep(spec::ProfileSpec, cases::Vector{BenchmarkCase
         for (idx, base_case) in enumerate(selected)
             println("  measured scenario $(idx)/$(length(selected)) = $(base_case.name)")
             route = idx in serial_indices ? :none : :threads
-            _record_outer_route_feedback!(base_case, scenario_rows[idx]; route=route)
             append!(rows, scenario_rows[idx])
             for log_line in scenario_logs[idx]
                 println(log_line)
@@ -171,7 +168,6 @@ function run_entry_duration_sweep(spec::ProfileSpec, cases::Vector{BenchmarkCase
                 outer_route=:none,
                 run_role="measured"
             )
-            _record_outer_route_feedback!(base_case, local_rows; route=:none)
             append!(rows, local_rows)
             for log_line in local_logs
                 println(log_line)

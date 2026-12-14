@@ -4,6 +4,7 @@ using CSV
 using DataFrames
 using SPICE
 using SpaceAGORA
+include(joinpath(@__DIR__, "..", "helpers", "withenv_plan.jl"))
 using SpaceAGORA.SimulationModel
 
 const SimulationModel = SpaceAGORA.SimulationModel
@@ -166,7 +167,7 @@ det_args = SpaceAGORA.SimulationModel.SimConfig._with_configuration(args;
 )
 
 function det_run(env_pairs::Vector{Pair{String, String}})::Tuple{Matrix{Float64}, Vector{String}}
-    return withenv(env_pairs...) do
+    return withenv_plan(env_pairs...) do
         mktempdir() do tmp
             cd(tmp) do
                 run_simulation(det_args)

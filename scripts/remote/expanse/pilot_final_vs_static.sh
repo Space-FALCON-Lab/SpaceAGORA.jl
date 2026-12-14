@@ -10,8 +10,7 @@
 #
 # Startup cost: all calls run in ONE controller process (--points-file), so the package loads once, not once per call.
 # Isolation: ONE harness call per point, SPACEAGORA_PPB_SHARED_PROCESS=0, so every point runs in its own fresh Julia
-# process (harness child) with its own FRESH RHS calibration store, snapshot dir and emptied policy-state dir
-# (cost constants put back). No process, store or compiled-code sharing between points.
+# process (harness child) with its own FRESH RHS calibration store, snapshot dir and emptied policy-state dir. No process, store or compiled-code sharing between points.
 # Order: ROUNDS rounds; each round holds every (case, mode) pair once. Pairs are indexed i = 0..P-1 in list order (cases
 # in order, modes within case). Round r runs pair i at position (i + 3r) mod P (a cyclic shift by 3 pairs per round), so
 # each pair visits three different positions and drift/position effects average out; inner_only is replicated 3x per case,
@@ -34,7 +33,6 @@ MODES="${MODES:-inner_only,predictive}"
 BASE=(${MODES//,/ })
 ROUNDS="${ROUNDS:-3}"; REPEATS="${REPEATS:-8}"; WARMUP="${WARMUP:-1}"
 STORE=output/parallel_policy_state
-CONSTANTS="$OUT/constants"
 
 PAIRS=()   # "<case>:<mode>", cases in order, modes within case
 for cs in $CASES; do for m in "${BASE[@]}"; do PAIRS+=("$cs:$m"); done; done
@@ -51,14 +49,11 @@ run() { say "+ $*"; [ "$DRY" = 1 ] && return 0; "$@"; }
 
 export JULIA_NUM_THREADS="" SPACEAGORA_PERF_PROCS="" SPACEAGORA_PPB_WORKLOAD=0
 # Anything that would leak into a mode run (modes set their own SPACEAGORA_RHS_CALIBRATE / REGION_WIDTH via extra_env).
-unset JULIA_NUM_GC_THREADS JULIA_THREAD_SLEEP_THRESHOLD SPACEAGORA_RHS_CALIBRATE SPACEAGORA_RHS_CALIBRATE_SEED_TOPK \
-      SPACEAGORA_RHS_CALIBRATE_SKIP_RATIO SPACEAGORA_RHS_CALIBRATE_SEED_ACCEPT_WINNER SPACEAGORA_POLICY_REGRET_GUARD \
-      SPACEAGORA_POLICY_REGRET_MARGIN SPACEAGORA_POLICY_REGRET_MIN_SOLVES SPACEAGORA_RHS_CALIBRATE_SWEEP_NS_FLOOR \
-      SPACEAGORA_RHS_CALIBRATE_PIN_MARGIN SPACEAGORA_RHS_REGION_WIDTH SPACEAGORA_RHS_CALIBRATE_CONFIRM \
-      SPACEAGORA_RHS_CALIBRATE_CONFIRM_SOLVES SPACEAGORA_RHS_CALIBRATE_CONFIRM_MARGIN
+unset JULIA_NUM_GC_THREADS JULIA_THREAD_SLEEP_THRESHOLD SPACEAGORA_RHS_CALIBRATE \
+      SPACEAGORA_RHS_REGION_WIDTH
 export SPACEAGORA_CORE_BUDGET=$BUDGET SPACEAGORA_PPC_PHYSICAL_CORES=$BUDGET SPACEAGORA_PPC_EQUAL_CORE_BUDGET=1
 export SPACEAGORA_PPB_SHARED_PROCESS=0 SPACEAGORA_PPB_WARMUP_SPAN=0.1 SPACEAGORA_HARMONICS_BATCH_SPIN_BARRIER=auto
-export SPACEAGORA_CAMPAIGN_CORRECTIONS=off SPACEAGORA_CAMPAIGN_DISPATCH_TRACE=1 SPACEAGORA_PPB_NO_PLOTS=1
+export SPACEAGORA_CAMPAIGN_DISPATCH_TRACE=1 SPACEAGORA_PPB_NO_PLOTS=1
 export OPENBLAS_NUM_THREADS=1
 
 say "job=$JOB host=$(hostname) commit=${GIT_COMMIT:-unknown} DRY=$DRY repeats=$REPEATS warmup=$WARMUP budget=$BUDGET"
@@ -73,8 +68,7 @@ done
 # Not timed: bring both precompile caches up to date for this source tree. Normally already done on the `shared`
 # partition (precompile_tree.sh, run via `expanse.sh run` without --bench), so each line here is only a cache check
 # (~10 s). If it prints `Precompiling`, the exclusive node is paying for it: say so, and the run is still valid
-# (every timed child starts after this). Machine cost constants (usl_alpha_base, usl_beta_alloc): measured once at the
-# budget's thread count, put back into the emptied policy store before every call.
+# (every timed child starts after this).
 [ "$DRY" = 1 ] || mkdir -p "$OUT"
 # The examples manifest is gitignored. Instantiate it first (a no-op when it is complete; if the file is missing, run
 # `julia --project=. examples/setup.jl` on the shared partition first, e.g. via precompile_tree.sh).
@@ -91,22 +85,15 @@ for proj in . examples; do
   [ "${PIPESTATUS[0]}" -eq 0 ] || { say "ERROR: prelude --project=$proj failed"; exit 6; }
   grep -q Precompiling "$pl" && say "WARNING: --project=$proj precompiled on the exclusive node; run precompile_tree.sh on the shared partition first next time"
 done
-if [ "${SKIP_CALIBRATE:-0}" != 1 ]; then
-  run mkdir -p "$CONSTANTS"
-  run julia --project=. --threads=$BUDGET scripts/calibration/calibrate_machine.jl
-  if [ "$DRY" != 1 ]; then
-    cp -p "$STORE"/cost_constants_*.toml "$CONSTANTS"/ || { say "ERROR: calibration wrote no constants"; exit 5; }
-  fi
-fi
 
 
 # ONE controller process runs all calls (no package load per call). Points file: tag, case, mode, outdir, store, snapshot dir.
 # Per call the controller sets SPACEAGORA_RHS_CALIBRATION_PATH / SPACEAGORA_PPB_SNAPSHOT_DIR, runs the prep command
-# (fresh policy-state dir and snapshot dir, cost constants put back, no store), then runs the same harness call as before
+# (fresh policy-state dir and snapshot dir, no store), then runs the same harness call as before
 # (--cases=<case> --modes=<mode> --outdir=<outdir>) with a fresh child, logging to <outdir>.log. A call fails on a failed
 # child or a `Precompiling` line in its log.
 POINTS="$OUT/points.tsv"
-export SPACEAGORA_PPC_POINT_PREP="rm -rf '$STORE' \"\$SPACEAGORA_PPB_SNAPSHOT_DIR\"; mkdir -p '$STORE' \"\$SPACEAGORA_PPB_SNAPSHOT_DIR\"; cp -p '$CONSTANTS'/cost_constants_*.toml '$STORE'/ 2>/dev/null; rm -f \"\$SPACEAGORA_RHS_CALIBRATION_PATH\""
+export SPACEAGORA_PPC_POINT_PREP="rm -rf '$STORE' \"\$SPACEAGORA_PPB_SNAPSHOT_DIR\"; mkdir -p '$STORE' \"\$SPACEAGORA_PPB_SNAPSHOT_DIR\"; rm -f \"\$SPACEAGORA_RHS_CALIBRATION_PATH\""
 run mkdir -p "$OUT/stores" "$OUT/calls"
 pts=""
 for item in "${SEQ[@]}"; do

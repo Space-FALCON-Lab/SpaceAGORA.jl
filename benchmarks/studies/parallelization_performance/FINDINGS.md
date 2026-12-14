@@ -19,7 +19,7 @@ code performs.
   resource ladder explicitly; `SPACEAGORA_PPC_PHYSICAL_CORES` overrides the
   harness's physical-core detection.
 - Record the outer concurrency that actually ran.
-  `SPACEAGORA_OUTER_PARALLEL_ACTIVE` means an enclosing split owns the resource
+  An active outer split (the harness records it as `outer_split`) means an enclosing split owns the resource
   budget; a parallel-sounding mode name does not make a single constellation
   solve outer-parallel.
 - Static profiles pin their routes. To measure the shipped behavior of an

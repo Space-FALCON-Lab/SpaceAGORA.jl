@@ -223,7 +223,6 @@ end
     sample = odd(:MonteCarloSampleResult)
     @test isempty(wrong_fields(SC._stamp_finished(sample), sample;
         changed=(finished_ns=t -> isfinite(t) && t != 99.0,)))
-    @test isempty(wrong_fields(SC._reindexed_sample(sample, 9), sample; changed=(index=9,)))
 end
 
 end # module ConfigFieldCopyTests

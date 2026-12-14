@@ -424,7 +424,7 @@ function _initialize_external_runtimes!(p, u0)
     buffers.external_present[] = true
     if _rhs_env_config(p).execution_mode == :flat_constellation_effector_queue
         throw(ArgumentError(
-            "SPACEAGORA_RHS_EXECUTION_MODE=flat is not supported with externally propagated spacecraft; use auto, serial or satellite."))
+            "A forced flat RHS plan is not supported with externally propagated spacecraft; use auto, serial or satellite."))
     end
     return nothing
 end

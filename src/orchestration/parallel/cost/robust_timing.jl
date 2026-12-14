@@ -1,3 +1,5 @@
+using Statistics: median
+
 # Measurement primitives for the timings the machine calibration and the RHS
 # calibration take.
 #
@@ -48,7 +50,8 @@ through, so that a pure kernel is not dead-code eliminated.
     free candidate, and a caller choosing by it would rank it accordingly.
 
     Callers timing a pure kernel must give it runtime-opaque arguments (a
-    `Vector` filled at run time, a value read from a `Ref`).
+    `Vector` filled at run time, a value read from a `Ref`). Compare against
+    [`timing_noise_floor`](@ref) to detect the failure when in doubt.
 """
 function timed_min(f::F; k::Int = 9, warmup::Int = 2, target_window_ns::Int = 20_000)::Float64 where {F}
     k = max(1, k)
@@ -99,21 +102,239 @@ const _TIMING_SINK = Ref{Float64}(0.0)
     return nothing
 end
 
+"""
+    timing_noise_floor(; k = 9) -> Float64
+
+Nanoseconds per call of the measurement harness itself, timing a closure that
+does nothing.
+
+The floor a real measurement must clear. A [`timed_min`](@ref) result at or
+below this is not a fast kernel, it is an absent one -- constant-folded away, or
+a closure that never did the work. Distinguishing "cheap" from "elided" is not
+possible from the duration alone, which is why the floor is measured rather than
+assumed: it moves with the machine exactly as the measurements it validates do.
+"""
+function timing_noise_floor(; k::Int = 9)::Float64
+    sink = Ref(1.0)
+    return timed_min(() -> sink[]; k = k, warmup = 3)
+end
+
+"""
+    PairedComparison
+
+Outcome of an interleaved A-versus-B comparison: how many pairs each side won,
+the median of the per-pair ratios, and whether the win count clears a two-sided
+sign test at the requested level.
+"""
+struct PairedComparison
+    wins_a::Int
+    wins_b::Int
+    median_ratio::Float64
+    significant::Bool
+end
+
+"""
+    paired_compare(fa, fb; pairs = 15, alpha = 0.05) -> PairedComparison
+
+Compare two candidates by measuring them **interleaved** -- A, B, A, B, ... --
+and reducing over per-pair differences rather than over separate batches.
+
+Interleaving is what makes this robust to drift. Thermal throttling and
+background load change slowly relative to one adjacent pair, so they scale both
+halves of a pair by nearly the same factor and cancel in the ratio. Measuring
+`AAAA...` then `BBBB...` gives drift a full batch to move between the groups,
+which shows up as a difference that is not there.
+
+The decision is a **sign test** on pair wins, not a difference of means: it
+needs no distributional assumption, is immune to a single wild pair, and yields
+an explicit significance verdict. That last part matters most -- the existing
+sweep takes `argmin` over noisy means with no notion of "too close to call", so
+it always picks a winner even when the evidence does not support one. A caller
+that gets `significant = false` should keep its current choice rather than
+switch on noise.
+"""
+function paired_compare(fa::FA, fb::FB; pairs::Int = 15, alpha::Float64 = 0.05)::PairedComparison where {FA, FB}
+    pairs = max(1, pairs)
+    ratios = Vector{Float64}(undef, pairs)
+    wins_a = 0
+    wins_b = 0
+
+    for i in 1:pairs
+        # ORDER ALTERNATES WITHIN THE PAIR, and this is not a refinement.
+        #
+        # A fixed a-then-b order lets any first-position effect register as a
+        # difference between the alternatives: a GC landing on the first call,
+        # caches or branch predictors warmed by it for the second, a frequency
+        # step between them. Measured here on a whole-solve comparison, fixed
+        # ordering reported the identification path 59% SLOWER at 15-0 and
+        # significant; alternating the order on the same workload in the same
+        # session reported it 40% FASTER at 15-0 and significant. The effect was
+        # larger than the effect under test and had the opposite sign.
+        #
+        # `scripts/calibration/paired_profile_probe.jl` and `paired_campaign_probe.jl` both
+        # alternate for exactly this reason and say so in their headers; this
+        # function did not, so a caller reaching for the library instead of the
+        # scripts got the bias silently.
+        ta, tb = if isodd(i)
+            a = timed_min(fa; k = 1, warmup = i == 1 ? 2 : 0)
+            b = timed_min(fb; k = 1, warmup = i == 1 ? 2 : 0)
+            (a, b)
+        else
+            b = timed_min(fb; k = 1, warmup = 0)
+            a = timed_min(fa; k = 1, warmup = 0)
+            (a, b)
+        end
+        ratios[i] = tb > 0.0 ? ta / tb : Inf
+        if ta < tb
+            wins_a += 1
+        elseif tb < ta
+            wins_b += 1
+        end
+    end
+
+    sort!(ratios)
+    median_ratio = pairs % 2 == 1 ?
+        ratios[(pairs + 1) ÷ 2] :
+        0.5 * (ratios[pairs ÷ 2] + ratios[pairs ÷ 2 + 1])
+
+    decided = wins_a + wins_b
+    winner_wins = max(wins_a, wins_b)
+    significant = decided > 0 && _sign_test_two_sided(winner_wins, decided) <= alpha
+
+    return PairedComparison(wins_a, wins_b, median_ratio, significant)
+end
+
+# P(Binomial(n, 1/2) <= k), summed in BigFloat: the tails the intervals are
+# built from are near 1e-3, where a Float64 sum of large binomials loses digits.
+function _binomial_cdf_half(n::Int, k::Int)::Float64
+    tail = big(0.0)
+    for i in 0:k
+        tail += binomial(big(n), big(i)) / big(2)^n
+    end
+    return Float64(tail)
+end
+
 # Two-sided sign test: P(as extreme as `wins` out of `n` under Binomial(n, 1/2)).
 function _sign_test_two_sided(wins::Int, n::Int)::Float64
     n <= 0 && return 1.0
     wins = max(wins, n - wins)
-    tail = 0.0
-    for i in wins:n
-        tail += binomial(big(n), big(i)) / big(2)^n
+    # P(Bin(n, 1/2) >= wins) = P(Bin(n, 1/2) <= n - wins) by symmetry.
+    return min(1.0, 2.0 * _binomial_cdf_half(n, n - wins))
+end
+
+# ── Confidence-interval decisions ─────────────────────────────────────────────
+#
+# A fixed margin ("the challenger must be 10% faster") states no error rate: it
+# is a property of the measurement noise, and it rejects a real gain smaller
+# than itself more often than not. The rule below states one. An incumbent
+# (the heuristic, the static width) and a challenger are timed in ABBA-ordered
+# pairs of blocks, and each pair gives r = log(challenger / incumbent). At each
+# look the sign-test interval for median(r) decides:
+#
+#   whole interval < 0                       -> the challenger
+#   whole interval > log(1 - epsilon)        -> the incumbent, certified
+#   otherwise, or out of looks or budget     -> undecided, which keeps the incumbent
+#
+# Guarantee, for independent pairs: the challenger is chosen while not being
+# faster with probability at most `CALIBRATION_DELTA`, and a certified
+# incumbent is within `CALIBRATION_EPSILON` of the best. The sign-test interval
+# needs no noise model, so it holds under the heavy tails these timings have.
+# Derivation and the measured noise: JAIS-2026-SpaceAGORA
+# data/raw/theory_routing_20261213/confidence_calibration/theory.md (§4.2).
+
+"Relative regret one decision may accept (theory.md §4.3)."
+const CALIBRATION_EPSILON = 0.05
+
+"Probability of choosing a challenger that is not faster (theory.md §4.2)."
+const CALIBRATION_DELTA = 0.05
+
+# Pair counts at which the interval is checked. `CALIBRATION_DELTA` is split
+# evenly over them, so the number and spacing of the looks cost power, never
+# validity.
+const CI_LOOKS = (8, 16, 32, 64, 128)
+
+"""
+    median_interval(r, level) -> (lo, hi)
+
+Distribution-free confidence interval for the median of `r` (the sign-test
+interval): for iid continuous `r` it misses the median with probability at most
+`level`. `(-Inf, Inf)` when `r` is too short to exclude anything at `level`.
+"""
+function median_interval(r::AbstractVector{Float64}, level::Float64)
+    n = length(r)
+    s = sort(r)
+    l = 0
+    while l < n ÷ 2 && 2 * _binomial_cdf_half(n, l) <= level
+        l += 1
     end
-    return min(1.0, 2.0 * Float64(tail))
+    return l == 0 ? (-Inf, Inf) : (s[l], s[n - l + 1])
+end
+
+"""
+    ci_verdict(r) -> :challenger | :incumbent | :undecided
+
+`r` holds per-pair log(challenger / incumbent). Call it only when
+`length(r) in CI_LOOKS`: the confidence level is split evenly over those looks.
+"""
+function ci_verdict(r::AbstractVector{Float64})::Symbol
+    lo, hi = median_interval(r, CALIBRATION_DELTA / length(CI_LOOKS))
+    hi < 0.0 && return :challenger
+    lo > log1p(-CALIBRATION_EPSILON) && return :incumbent
+    return :undecided
+end
+
+@inline _is_measured(ns::Float64) = isfinite(ns) && ns > 0.0
+
+"""
+    paired_ci_compare(measure, block_calls, max_cost_ns)
+        -> (verdict, pairs, incumbent_ns, challenger_ns, log_ratios)
+
+Compare an incumbent (arm 1) with a challenger (arm 2) in ABBA-ordered pairs.
+`measure(arm)` times one block of `block_calls` calls and returns ns per call.
+Stops at the first decisive look, after the last look, or once the blocks have
+cost `max_cost_ns` (then `:undecided`). An arm that cannot be measured
+(non-finite or not positive) loses at once. `incumbent_ns` and `challenger_ns` are the medians
+of each arm's block times, for the record; `log_ratios` is every pair's
+log(challenger / incumbent).
+"""
+function paired_ci_compare(measure::F, block_calls::Int, max_cost_ns::Float64) where {F}
+    log_ratios = Float64[]
+    incumbent_ns = Float64[]
+    challenger_ns = Float64[]
+    cost_ns = 0.0
+    verdict = :undecided
+    for j in 1:last(CI_LOOKS)
+        # Alternating the order within the pair, and across pairs, makes a
+        # first-position effect symmetric (see `paired_compare`).
+        if isodd(j)
+            h = measure(1); c = measure(2)
+        else
+            c = measure(2); h = measure(1)
+        end
+        push!(incumbent_ns, h)
+        push!(challenger_ns, c)
+        if !_is_measured(c)
+            verdict = :incumbent
+            break
+        elseif !_is_measured(h)
+            verdict = :challenger
+            break
+        end
+        push!(log_ratios, log(c / h))
+        cost_ns += block_calls * (h + c)
+        if j in CI_LOOKS
+            verdict = ci_verdict(log_ratios)
+            verdict === :undecided || break
+        end
+        cost_ns >= max_cost_ns && break
+    end
+    return verdict, length(log_ratios), median(incumbent_ns), median(challenger_ns), log_ratios
 end
 
 # ── Streaming paired identification ───────────────────────────────────────────
 #
-# A driver that calls both alternatives itself, in a loop it controls, is not
-# enough for in-run identification, which needs the inverse. The solver decides
+# `paired_compare` above is a driver: it calls both alternatives itself, in a
+# loop it controls. In-run identification needs the inverse. The solver decides
 # when the RHS is evaluated; the trial can only say which arm the next call
 # should use and be told afterwards what it cost.
 #

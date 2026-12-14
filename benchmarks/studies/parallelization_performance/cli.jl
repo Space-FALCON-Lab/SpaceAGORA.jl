@@ -278,7 +278,7 @@ end
 function _ppc_defaults(profile::String)::NamedTuple
     if profile == "test"
         return (
-            modes=["serial", "outer_threads", "outer_process", "inner_only", "full_smart"],
+            modes=["serial", "outer_threads", "outer_process", "inner_only", "predictive"],
             cases=["montecarlo_multi_sat"],
             parity_cases=["montecarlo_multi_sat"],
             threads=[max(1, min(2, Sys.CPU_THREADS))],
@@ -289,7 +289,7 @@ function _ppc_defaults(profile::String)::NamedTuple
         )
     elseif profile == "smoke"
         return (
-            modes=["serial", "full_smart"],
+            modes=["serial", "predictive"],
             cases=["single_inverse_square_vacuum", "gravity_4sat_inverse_square_vacuum", "montecarlo_high_accuracy"],
             parity_cases=["single_harmonics_l20_vacuum", "gravity_16sat_l20_vacuum", "montecarlo_high_accuracy"],
             threads=[1, max(1, min(2, Sys.CPU_THREADS))],
@@ -300,7 +300,7 @@ function _ppc_defaults(profile::String)::NamedTuple
         )
     elseif profile == "full"
         return (
-            modes=["serial", "outer_threads", "outer_process", "inner_only", "outer_inner_static", "outer_inner_adaptive", "full_smart"],
+            modes=["serial", "outer_threads", "outer_process", "inner_only", "outer_inner_static", "predictive"],
             cases=[
                 "single_inverse_square_vacuum",
                 "gravity_4sat_inverse_square_vacuum",

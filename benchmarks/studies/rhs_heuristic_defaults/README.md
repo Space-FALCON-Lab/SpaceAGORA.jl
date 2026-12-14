@@ -9,7 +9,7 @@ thread budget.
 The pinned parallel routes (`R1a`, `R2` and `R3` in the paper study, which lives
 in the SpaceAGORAParallelizationStudies repository) run whatever
 `_rhs_execution_plan_uncached` in `src/orchestration/simulation/engine/setup.jl`
-decides. The adaptive routes (`R6`, `R7`) run whatever the calibration sweep
+decides. The adaptive route (`R7`) run whatever the calibration sweep
 before the solve measured. Compare the heuristic and calibrated plans at the
 same resource budget before you change either one.
 `docs/architecture/rhs_heuristic_defaults.md` describes the shipped rule and
@@ -42,8 +42,9 @@ hold on another machine.
 
 Through the production calibration cache, not a private hook. Each plan gets a
 one-row TOML store, handed to the engine with `SPACEAGORA_RHS_CALIBRATION_PATH`,
-and `SPACEAGORA_RHS_CALIBRATE_MIN_SOLVE_S` is raised above any solve length
-here so the cached choice is used instead of being swept again. The `heuristic`
+and the row carries a sweep cost no solve time can repay and a finished
+confirmation, so the cached choice is used instead of being swept or confirmed
+again. The `heuristic`
 row runs with `SPACEAGORA_RHS_CALIBRATE=off` instead, exactly as the pinned
 routes in the paper harness do. Every row records the plan the engine reports
 it applied (`applied_source`, `applied_mode`, `applied_allotment`,

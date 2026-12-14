@@ -79,6 +79,7 @@ Base.@kwdef mutable struct GramRuntimeStats
     miss_time_window::Int64 = 0
     miss_state_tolerance::Int64 = 0
     direct_calls::Int64 = 0
+    native_calls::Int64 = 0   # model evaluations actually issued (direct_calls minus memo hits)
     refresh_calls::Int64 = 0
     refresh_points_total::Int64 = 0
     refresh_points_max::Int64 = 0
@@ -125,6 +126,7 @@ function _gram_runtime_stats_snapshot()
             miss_time_window=s.miss_time_window,
             miss_state_tolerance=s.miss_state_tolerance,
             direct_calls=s.direct_calls,
+            native_calls=s.native_calls,
             refresh_calls=s.refresh_calls,
             refresh_points_total=s.refresh_points_total,
             refresh_points_max=s.refresh_points_max,

@@ -198,7 +198,14 @@ function get_orbit_end_callback(num_sats::Int)
         end
     end
 
-    return _directional_vector_callback(condition!, affect!, nothing, num_sats)
+    # RightRootFind: the event is reported on the post-crossing side (condition >= 0), so the
+    # next step starts with a non-negative sign and cannot detect the same apoapsis again.
+    # The default LeftRootFind reports the last pre-crossing float; when that lies within an ulp
+    # of a step end (e.g. a guidance/control tick tstop), the next step has dt ~ 0, the DiffEq
+    # repeat nudge (dt * repeat_nudge) is below time resolution, and the same root is found again
+    # (double count, or endless re-trigger at dt = 0 until MaxIters).
+    return _directional_vector_callback(condition!, affect!, nothing, num_sats;
+                                        rootfind=SciMLBase.RightRootFind)
 end
 
 function get_entry_end_callback(num_sats::Int, args::SimulationConfiguration)

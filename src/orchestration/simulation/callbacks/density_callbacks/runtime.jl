@@ -245,32 +245,41 @@ function _density_state_from_kinematics_unmasked!(
     wind_on = EnvironmentModels._environment_wind_enabled(p)
     if _density_memo_eligible(p, density_model) && sat_idx <= length(p.shared_buffers.density_memos)
         return _density_memoized(p.shared_buffers.density_memos, sat_idx, density_model, alt, lat, lon, t, wind_on) do
+            stats_enabled && _gram_runtime_stats_update!(s -> (s.native_calls += 1))
             getDensity(density_model, alt, lat, lon, t, wind_on, p)
         end
     end
+    stats_enabled && _gram_runtime_stats_update!(s -> (s.native_calls += 1))
     return getDensity(density_model, alt, lat, lon, t, wind_on, p)
 end
 
-# Exact-input memo of one satellite's last native GRAM mean query. A stiff
-# solver builds its finite-difference Jacobian with one RHS call per state
-# column, and only the three position columns change the density inputs, so
-# the rest would repeat a native call with bit-identical arguments; the density
-# callback and forced re-evaluations also re-ask for the step-end point.
+# Exact-input memo of one satellite's last native GRAM mean query. Every consumer
+# of one state asks the same question: the drag effector and the heat-rate stage
+# inside one RHS call, the FSAL re-evaluation of an accepted step, the density
+# callback and the saving callback. A stiff solver's finite-difference Jacobian
+# also repeats the query once per velocity column. All of these pass bit-identical
+# arguments, so the second and later calls are served from the slot.
 #
 # Only a deterministic native GRAM mean is memoized: repeated identical queries
 # must be able to return different values nowhere else on this path. Excluded:
-#   - a history-dependent model (perturbed winds advance GRAM's random walk on
-#     every update, so the same query returns different values);
-#   - any installed SPACEAGORA_GRAM_DENSITY_PERTURBATION mode, whose naive_rhs
-#     control reads the mean instance's state after its last update and so
-#     needs every update to really happen;
+#   - a run whose wind is on and whose model is history-dependent (perturbed
+#     winds advance GRAM's random walk on every update, so the same query returns
+#     different winds). With `EnvironmentModel.wind = false` the wind is
+#     discarded and density and temperature come from the mean state, which no
+#     earlier query changes, so such a run is memoized even though GRAM's
+#     default wind mode (`auto` = perturbed) makes the model history-dependent;
+#   - the SPACEAGORA_GRAM_DENSITY_PERTURBATION `naive_rhs` negative control,
+#     which reads the mean instance's state after its last update and so needs
+#     every update to really happen. The `step` and `pass` modes draw their
+#     factor from separate walk instances and leave the mean query a pure
+#     function of its inputs;
 #   - every model that is not native GRAM (cheap and pure, nothing to save, or
 #     a cache/surrogate that handles reuse itself).
 @inline function _density_memo_eligible(p, density_model)::Bool
     density_model isa EnvironmentModels.GRAMAtmosphereModel || return false
     hasproperty(p.shared_buffers, :density_memos) || return false
-    EnvironmentModels.density_model_history_dependent(density_model) && return false
-    return _installed_gram_perturbation_mode(p) === :off
+    _callback_env_config(p).density_history_dependent && return false
+    return _installed_gram_perturbation_mode(p) !== :naive_rhs
 end
 
 # Return the stored result when the model and every input match bit for bit

@@ -171,6 +171,10 @@ end
     @inbounds return (1.0 - f) * knots[i + 1] + f * knots[i + 2]
 end
 
+# Optional external density multiplier `(t, alt) -> factor` for truth-atmosphere studies (e.g. SpaceAGORA-Algorithms: algorithms/aerobraking_rendezvous/src/truth_corr.jl).
+# `nothing` (default): `_apply_gram_density_perturbation` returns exactly what it did before. Set by the caller before run_simulation; process-global.
+const _TRUTH_DENSITY_MULTIPLIER = Ref{Any}(nothing)
+
 """
     _apply_gram_density_perturbation(p, sat_idx, t, alt, rho, T, wind)
 
@@ -179,6 +183,15 @@ perturbation mode is installed (the default -- the same value, not a product
 with 1.0), otherwise `rho * r` at or below the entry interface.
 """
 @inline function _apply_gram_density_perturbation(p, sat_idx::Int, t::Float64, alt::Float64,
+                                                  rho::Float64, T::Float64,
+                                                  wind::SVector{3, Float64})::Tuple{Float64, Float64, SVector{3, Float64}}
+    m = _TRUTH_DENSITY_MULTIPLIER[]
+    m === nothing && return _apply_gram_density_perturbation_base(p, sat_idx, t, alt, rho, T, wind)
+    rho2, T2, wind2 = _apply_gram_density_perturbation_base(p, sat_idx, t, alt, rho, T, wind)
+    return rho2 * Float64(m(t, alt)), T2, wind2
+end
+
+@inline function _apply_gram_density_perturbation_base(p, sat_idx::Int, t::Float64, alt::Float64,
                                                   rho::Float64, T::Float64,
                                                   wind::SVector{3, Float64})::Tuple{Float64, Float64, SVector{3, Float64}}
     # Custom and grid-adapter contexts need no optional native perturbation slot.

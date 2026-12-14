@@ -38,10 +38,9 @@ function _spaceagora_precompile_args(; planet=SimulationModel.Mars(),
     )
 end
 
-const _SPACEAGORA_PRECOMPILE_ENV = Dict("SPACEAGORA_PARALLEL_PROFILE" => "R2", "SPACEAGORA_SAVE_BUNDLE" => "0", "SPACEAGORA_WARN_DEPRECATED_CONFIG" => "0")
+const _SPACEAGORA_PRECOMPILE_ENV = Dict("SPACEAGORA_SAVE_BUNDLE" => "0", "SPACEAGORA_WARN_DEPRECATED_CONFIG" => "0")
 
 function _run_spaceagora_precompile_workload(; workspace::AbstractString=tempdir())
-    ParallelProfiles.parse_parallel_profile("R2")
     engine_config = simulation_engine_config_from_env(_SPACEAGORA_PRECOMPILE_ENV)
     # `ODEParams` specialises on planet, density and effector types, and the
     # callback set on `results`, so each combination is its own compilation. After
@@ -80,56 +79,22 @@ function _run_spaceagora_precompile_workload(; workspace::AbstractString=tempdir
     end
 end
 
-# `_warm_campaign_dispatchers` (SimulationCampaigns, monte_carlo.jl) exercises
-# the low-level Monte Carlo dispatchers directly -- the serial loop, the mixed
-# dispatcher, the threaded dispatcher -- but never the campaign-level PLANNING
-# layer above them (`_campaign_route_plan`/`_run_campaign_with_route_env` for
-# the default bandit route, `predictive_plan`/`_run_campaign_predictive` for
-# R7), because it calls those dispatchers straight, not through
-# `run_monte_carlo`. Both warmups below go through that public entry instead,
-# with two trivial samples so a route plan resolves without ever reaching a
-# process pool (`_mc_process_worth_exploring` requires >= 16 samples or a
-# 3600 s mission; two samples with the default zero mission time clears
-# neither, on any tuning). Route persistence is forced off for the same
-# reason `_reset_furnished_kernels!` exists below: `ensure_campaign_route_state_loaded!`
-# and `predictive_machine_constants` both cache into module-level `const`s the
-# first time a campaign reads them, and an untouched cache would otherwise be
-# serialised into the pkgimage -- an "already loaded" flag with nothing
-# actually loaded, or this precompiling machine's calibration file (or absence
-# of one) served to every process that later loads the same pkgimage. Each
-# warmup uses its own throwaway `OuterRouteState()` rather than the process
-# default, so a trivial `seed -> seed * 2` timing never pollutes the route
-# bandit's history for a real campaign that runs later in the same process.
-const _SPACEAGORA_PRECOMPILE_ROUTE_ENV = Dict(
-    "SPACEAGORA_PARALLEL_POLICY_PERSISTENT_HINTS" => "0",
-    "SPACEAGORA_PARALLEL_POLICY_STATE_PERSIST" => "0",
-)
-
-function _warm_predictive_campaign()::Nothing
+# `_warm_campaign_dispatchers` (SimulationCampaigns, monte_carlo.jl) calls the
+# low-level Monte Carlo dispatchers directly, never through `run_monte_carlo`,
+# so the campaign-level allocation above them (the earned dispatcher) would
+# otherwise compile on a user's first campaign. This goes through the public
+# entry with two trivial samples, which no pool is ever started for: the
+# dispatcher only considers a pool after its first wave of samples, and a
+# single wave covers both.
+function _warm_campaign_entry()::Nothing
     sample = seed -> seed * 2
     seeds = collect(1:2)
-    withenv(_SPACEAGORA_PRECOMPILE_ROUTE_ENV..., "SPACEAGORA_CAMPAIGN_PLANNER" => "predictive") do
-        run_monte_carlo(
-            sample, seeds;
-            threads=:auto,
-            route_state=ParallelProfiles.OuterRouteState(),
-            route_tuning=ParallelProfiles.OuterRouteTuning(process_max_workers=1),
-        )
-    end
-    return nothing
-end
-
-function _warm_mixed_dispatch_campaign()::Nothing
-    sample = seed -> seed * 2
-    seeds = collect(1:2)
-    withenv(_SPACEAGORA_PRECOMPILE_ROUTE_ENV...) do
-        run_monte_carlo(
-            sample, seeds;
-            threads=:auto,
-            route_state=ParallelProfiles.OuterRouteState(),
-            route_tuning=ParallelProfiles.OuterRouteTuning(process_max_workers=1),
-        )
-    end
+    # The single-thread note is for users; keep it out of the precompile log.
+    SimulationEngine._SINGLE_THREAD_NOTED[] = true
+    run_monte_carlo(
+        sample, seeds;
+        route_tuning=ParallelProfiles.OuterRouteTuning(process_max_workers=1),
+    )
     return nothing
 end
 
@@ -140,10 +105,7 @@ Clear every module-level cache that records a fact about the process or host
 it was filled in: the machine topology (cores, affinity, cgroup quota and
 memory limit, and the `SPACEAGORA_CORE_BUDGET` / `SPACEAGORA_PHYSICAL_CORES`
 overrides read when it was filled), the RHS calibration machine label and its
-loaded store, the measured hint-consultation overhead, the planner's machine
-constants, corrections and warm-pool record, the "already loaded" and
-"exit hook registered" flags of the persisted route and hint state, and the
-native-lock counters with the time their window started.
+loaded store, and the native-lock counters with the time their window started.
 
 A `const` cache filled during precompilation is serialized into the pkgimage
 and served, unchanged, to every process that loads it: a container image built
@@ -169,37 +131,14 @@ function _reset_process_local_state!()::Nothing
         empty!(SE._rhs_calib_solve_start)
         empty!(SE._rhs_calib_solve_honoured)
     end
-    SE._PARALLEL_FLAG_ONE_THREAD_NOTED[] = false
+    SE._SINGLE_THREAD_NOTED[] = false
     SE._clear_ephemeris_reuse_cache!()
 
     PPol = SimulationModel.ParallelPolicy
-    PPol._HINT_OVERHEAD_NS[] = -1.0
     PPol._MULTIBODY_MODE_CACHE[] = nothing
-    lock(PPol._persistent_hint_lock) do
-        PPol._persistent_hint_state[] = PPol._PersistentHintState()
-        PPol._persistent_hint_atexit_registered[] = false
-    end
     PPol._global_policy_context[] = PPol.PolicyContext()
 
-    PC = SimulationModel.ParallelCost
-    lock(PC._ENSURE_CONSTANTS_LOCK) do
-        empty!(PC._ENSURED_CONSTANTS_PATHS)
-    end
-
     SC = SimulationCampaigns
-    SC.reset_predictive_machine_constants!()
-    lock(SC._CAMPAIGN_ROUTE_STATE_LOCK) do
-        SC._CAMPAIGN_ROUTE_STATE_LOADED[] = false
-        SC._CAMPAIGN_ROUTE_STATE_ATEXIT[] = false
-    end
-    ParallelProfiles.reset_outer_route_state!(SC._CAMPAIGN_OUTER_ROUTE_STATE)
-    lock(SC._CAMPAIGN_CORRECTIONS_LOCK) do
-        SC._CAMPAIGN_CORRECTIONS[] = nothing
-        SC._CAMPAIGN_CORRECTIONS_PATH[] = ""
-    end
-    lock(SC._PREDICTIVE_WARM_LOCK) do
-        empty!(SC._PREDICTIVE_WARM_WORKERS)
-    end
     SC._GC_DEBT[] = false
 
     RuntimeServices.reset_native_lock_stats!()
@@ -209,8 +148,7 @@ end
 @setup_workload begin
     @compile_workload begin
         _run_spaceagora_precompile_workload()
-        _warm_predictive_campaign()
-        _warm_mixed_dispatch_campaign()
+        _warm_campaign_entry()
         # The Monte Carlo dispatchers compile on their first campaign in a
         # process: the job channel, the feeders and local consumers of the mixed
         # dispatcher, the sample wrapper, the steady-cost estimator. Measured on

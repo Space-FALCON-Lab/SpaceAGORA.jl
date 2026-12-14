@@ -11,7 +11,6 @@ const ProcessPool = SpaceAGORA.ParallelProcess.ProcessPool
 const MonteCarloSpec = Campaigns.MonteCarloSpec
 const MonteCarloResult = Campaigns.MonteCarloResult
 const MonteCarloSampleResult = Campaigns.MonteCarloSampleResult
-const DispatchAdmission = Campaigns.DispatchAdmission
 const PROCESS_WARMUP = SpaceAGORA.PROCESS_WARMUP
 const POOL = Ref(ProcessPool(Base.active_project()))
 const BOOTSTRAPPED = Int[]

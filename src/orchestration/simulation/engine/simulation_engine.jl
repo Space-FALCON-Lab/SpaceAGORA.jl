@@ -21,7 +21,6 @@ using SparseArrays
 # correctness, purely a missing import.
 import LinearSolve: KLUFactorization
 
-include(joinpath(@__DIR__, "config", "parallel_config.jl"))
 include(joinpath(@__DIR__, "config", "runtime_policy_config.jl"))
 include(joinpath(@__DIR__, "config", "artifact_config.jl"))
 include(joinpath(@__DIR__, "config", "simulation_engine_config.jl"))
@@ -49,7 +48,6 @@ include(joinpath(@__DIR__, "execution.jl"))
 include(joinpath(@__DIR__, "public_api.jl"))
 include(joinpath(@__DIR__, "callback_services.jl"))
 
-export ParallelConfig
 export SolverConfig
 export RuntimePolicyConfig
 export ArtifactConfig

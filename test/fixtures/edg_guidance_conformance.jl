@@ -36,7 +36,7 @@ function edg_guidance_configuration(; guidance::Symbol=:binding, algorithm=Space
         guidance_model=SpaceAGORA.GuidanceModel((model,), [1 / 3]),
         control_model=SpaceAGORA.ControlModel((control,), [1 / 3]),
         initial_time=SpaceAGORA.InitialTime(year=2024, month=1, day=1),
-        solver_config=SpaceAGORA.SolverConfig(solver_mode=:tsit5, parallel=false))
+        solver_config=SpaceAGORA.SolverConfig(solver_mode=:tsit5))
 end
 
 """

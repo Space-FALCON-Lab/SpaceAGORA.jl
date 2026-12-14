@@ -125,9 +125,6 @@ end
         @test _R6_SE._calib_sat_bucket(n) == bucket
     end
 
-    withenv("SPACEAGORA_RHS_CALIBRATE_OVERRIDE_MARGIN" => "x") do
-        @test_throws ArgumentError _R6_SE._rhs_calibrate_override_margin()
-    end
     withenv("SPACEAGORA_RHS_CALIBRATE_MIN_SOLVE_S" => "x") do
         @test_throws ArgumentError _R6_SE._rhs_calibrate_min_solve_seconds()
     end
@@ -226,7 +223,7 @@ end
     effs = args_v.dynamics_model.dynamic_effectors
     dir = mktempdir()
     try
-        withenv_plan("SPACEAGORA_RHS_CALIBRATE" => "force", "SPACEAGORA_RHS_CALIBRATE_N_WARMUP" => "1", "SPACEAGORA_RHS_CALIBRATE_N_TIMED" => "2", "SPACEAGORA_RHS_CALIBRATE_OVERRIDE_MARGIN" => "0.0", "SPACEAGORA_HARMONICS_BATCH_MIN_SATS_PER_WORKER" => "1", "SPACEAGORA_RHS_CALIBRATION_PATH" => joinpath(dir, "sweep.toml"); adaptive = false) do
+        withenv_plan("SPACEAGORA_RHS_CALIBRATE" => "force", "SPACEAGORA_RHS_CALIBRATE_N_WARMUP" => "1", "SPACEAGORA_RHS_CALIBRATE_N_TIMED" => "2", "SPACEAGORA_HARMONICS_BATCH_MIN_SATS_PER_WORKER" => "1", "SPACEAGORA_RHS_CALIBRATION_PATH" => joinpath(dir, "sweep.toml"); adaptive = false) do
             _r6_reset_calib_cache!()
             # The sweep itself, verbose: the ladder print-out and the ranking.
             plan, elapsed, verdict, rival_ns, rival_plan = _R6_SE._run_rhs_sweep!(p_v, u_v, effs, true, args_v)
@@ -367,9 +364,9 @@ end
             @test _R6_SE._callback_width_min_steps() == 0.0
             @test _R6_SE._callback_width_candidates(1) == [1]
             @test _R6_SE._callback_width_candidates(6) == [1, 2, 4, 6]
-            @test _R6_SE._choose_callback_width(Dict(1 => 10.0, 2 => 4.0), 2, 0.1) == 0
-            @test _R6_SE._choose_callback_width(Dict(1 => 4.0, 2 => 10.0), 2, 0.1) == 1
-            @test _R6_SE._choose_callback_width(Dict(1 => 4.0), 2, 0.1) == 1
+            @test _R6_SE._choose_callback_width(Dict(1 => 10.0, 2 => 4.0), 2) == 2
+            @test _R6_SE._choose_callback_width(Dict(1 => 4.0, 2 => 10.0), 2) == 1
+            @test _R6_SE._choose_callback_width(Dict(1 => 4.0), 2) == 1
             @test _R6_SE._estimated_accepted_steps(p_c) > 0.0
             _R6_SE._initialize_runtime_env_config!(p_c)
             penv = p_c.shared_buffers.policy_env_config[]

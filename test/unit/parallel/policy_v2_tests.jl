@@ -379,20 +379,20 @@ end
     end
 end
 
-@testset "Density callback width ladder and no-regret chooser" begin
+@testset "Density callback width ladder and finalist" begin
     SE = SpaceAGORA.SimulationEngine
     @test SE._callback_width_candidates(12) == [1, 2, 4, 8, 12]
     @test SE._callback_width_candidates(8) == [1, 2, 4, 8]
     @test SE._callback_width_candidates(1) == [1]
     @test SE._callback_width_candidates(3) == [1, 2, 3]
-    # Static width 8 measured at 50; width 4 at 40 clears a 10% margin.
-    @test SE._choose_callback_width(Dict(1 => 100.0, 2 => 60.0, 4 => 40.0, 8 => 50.0), 8, 0.10) == 4
-    # Inside the margin: static retained (0 = no override).
-    @test SE._choose_callback_width(Dict(1 => 100.0, 2 => 60.0, 4 => 46.0, 8 => 50.0), 8, 0.10) == 0
-    # Static fastest: retained.
-    @test SE._choose_callback_width(Dict(1 => 100.0, 4 => 60.0, 8 => 50.0), 8, 0.10) == 0
+    # The screen returns the finalist; whether it replaces the static width is
+    # the confidence-interval comparison's decision, not this function's.
+    @test SE._choose_callback_width(Dict(1 => 100.0, 2 => 60.0, 4 => 40.0, 8 => 50.0), 8) == 4
+    @test SE._choose_callback_width(Dict(1 => 100.0, 2 => 60.0, 4 => 46.0, 8 => 50.0), 8) == 4
+    # Static fastest: it is its own finalist.
+    @test SE._choose_callback_width(Dict(1 => 100.0, 4 => 60.0, 8 => 50.0), 8) == 8
     # Static unmeasurable: the best measured candidate is taken.
-    @test SE._choose_callback_width(Dict(1 => 100.0, 4 => 60.0, 8 => Inf), 8, 0.10) == 4
+    @test SE._choose_callback_width(Dict(1 => 100.0, 4 => 60.0, 8 => Inf), 8) == 4
     # Ties resolve to the narrower width.
-    @test SE._choose_callback_width(Dict(2 => 40.0, 4 => 40.0, 8 => 50.0), 8, 0.10) == 2
+    @test SE._choose_callback_width(Dict(2 => 40.0, 4 => 40.0, 8 => 50.0), 8) == 2
 end

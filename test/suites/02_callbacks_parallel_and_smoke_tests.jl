@@ -1774,14 +1774,13 @@ end
             "SPACEAGORA_RHS_CALIBRATE_N_TIMED" => "2",
             "SPACEAGORA_HARMONICS_BATCH_MIN_SATS_PER_WORKER" => "1",
             "SPACEAGORA_RHS_CALIBRATION_PATH" => joinpath(mktempdir(), "calib_force_gate.toml"),
-            "SPACEAGORA_RHS_CALIBRATE_OVERRIDE_MARGIN" => "0.0"
         ) do
-            # End to end, EITHER outcome is correct and which one occurs is a
-            # timing race: at margin zero the heuristic is still retained
-            # whenever it is faster by any amount, which on a four-satellite
-            # fixture it often is. An earlier version of this asserted an
-            # override was installed and passed only by luck of the draw. So
-            # assert the outcome is well formed rather than which way it went.
+            # End to end, an override is correct only if the comparison decided
+            # for it, which is a timing outcome (and on this 30 s fixture the
+            # comparison's budget ends it after one pair, see below). An earlier
+            # version of this asserted an override was installed and passed only
+            # by luck of the draw. So assert the outcome is well formed rather
+            # than which way it went.
             p_calib.shared_buffers.rhs_plan_override[] = nothing
             SimulationEngine._calibrate_rhs_plan_if_needed!(p_calib, u_calib, args_calib)
             override = p_calib.shared_buffers.rhs_plan_override[]
@@ -1811,37 +1810,31 @@ end
         end
 
         # ── No-regret floor ──────────────────────────────────────────────────
-        # The sweep may only displace the runtime heuristic when it beats it by
-        # more than the sweep's own resolution. Without this the sweep could pin
-        # a plan worse than doing nothing and no measurement could detect it,
-        # because the heuristic's answer was never one of its candidates:
-        # measured on gravity_4096sat_l50_vacuum_1hr and heavy_1024sat_l50_6hr
-        # at eight threads, where policy_decisions_total is zero for every
-        # profile and the whole 10-12% gap was a pinned plan losing to the
-        # heuristic it was never compared against.
+        # The sweep may only displace the runtime heuristic when a paired
+        # confidence interval says the winner is faster, and a comparison may
+        # spend only a twentieth of the solve it decides. This fixture's solve
+        # is one step (30 s at a 30 s step limit), far too short to repay even
+        # one pair, so the comparison ends undecided and the heuristic must be
+        # retained, and the verdict cached so the sweep is not repeated.
         withenv(
             "SPACEAGORA_RHS_CALIBRATE" => "force",
             "SPACEAGORA_RHS_CALIBRATE_N_WARMUP" => "1",
             "SPACEAGORA_RHS_CALIBRATE_N_TIMED" => "2",
             "SPACEAGORA_HARMONICS_BATCH_MIN_SATS_PER_WORKER" => "1",
             "SPACEAGORA_RHS_CALIBRATION_PATH" => joinpath(mktempdir(), "calib_floor_gate.toml"),
-            # An unreachable margin: nothing can clear it, so the heuristic must
-            # always be retained regardless of what the sweep measured.
-            "SPACEAGORA_RHS_CALIBRATE_OVERRIDE_MARGIN" => "0.89"
         ) do
             p_calib.shared_buffers.rhs_plan_override[] = nothing
             SimulationEngine._calibrate_rhs_plan_if_needed!(p_calib, u_calib, args_calib)
             @test p_calib.shared_buffers.rhs_plan_override[] === nothing
-        end
-
-        @test SimulationEngine._rhs_calibrate_override_margin() ≈ 0.10
-        withenv("SPACEAGORA_RHS_CALIBRATE_OVERRIDE_MARGIN" => "0.25") do
-            @test SimulationEngine._rhs_calibrate_override_margin() ≈ 0.25
-        end
-        # Clamped into [0, 0.9] so a mistyped value cannot disable calibration
-        # entirely or make every sweep override.
-        withenv("SPACEAGORA_RHS_CALIBRATE_OVERRIDE_MARGIN" => "5.0") do
-            @test SimulationEngine._rhs_calibrate_override_margin() ≈ 0.9
+            sig_floor = SimulationEngine._rhs_calib_signature(
+                p_calib, args_calib.dynamics_model.dynamic_effectors,
+                args_calib.environment_model.density_model)
+            @test SimulationEngine._rhs_calib_lookup(sig_floor) === :heuristic
+            lock(SimulationEngine._rhs_calib_lock) do
+                empty!(SimulationEngine._rhs_calib_cache)
+                SimulationEngine._rhs_calib_loaded[] = false
+                SimulationEngine._rhs_calib_loaded_path[] = ""
+            end
         end
     end
 end

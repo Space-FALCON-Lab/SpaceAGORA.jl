@@ -89,6 +89,19 @@ and `SPACEAGORA_RHS_LOCK_CAP_FLOOR_RHO`. The sweep is unchanged at defaults.
 Setting one warns once per process and is ignored. Calibration stores that
 carry the `sweep_seeded` field still load; the field is not written again.
 
+### RHS calibration decides with a confidence interval
+
+The sweep no longer pins a plan that beats the heuristic by a fixed 10%.
+`SPACEAGORA_RHS_CALIBRATE_OVERRIDE_MARGIN` is removed (it warns once and is
+ignored). The winner and the heuristic are timed in alternating pairs, and the
+winner is pinned only when the confidence interval for its cost ratio (5%
+error over the whole comparison) lies wholly below one. A gain smaller than 10% can now be pinned, and a plan that
+only looked 10% faster by chance no longer is (at most 5% of the time). The
+density callback width uses the same comparison. The comparison spends at most
+5% of the solve's estimated RHS time, so a very short solve keeps the
+heuristic. Stores written before this change are not replayed: the cache key
+carries a new code token, so every shape is swept again once.
+
 ### Maneuver corrections
 
 These corrections are new in 0.7.1.

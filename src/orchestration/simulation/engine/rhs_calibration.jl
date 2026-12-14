@@ -88,31 +88,6 @@ end
     return max(1, n)
 end
 
-# Which schedulers the flat ladder is swept over. Restricting this to a single
-# value reproduces the pre-change sweep (one scheduler, allotment only) and is
-# the escape hatch if the doubled sweep cost ever matters on a short solve.
-# How much faster a swept plan must be before it displaces the heuristic.
-#
-# Not zero: the sweep's readings carry real spread, and overriding on a
-# difference inside that spread trades a plan that adapts per call for one that
-# cannot, on no evidence. Ten percent is above the repeat-to-repeat spread
-# measured on this harness and well below the margins that motivate calibration
-# in the first place -- the wins it exists to capture are 3-5x, not 3%.
-@inline function _rhs_calibrate_override_margin()::Float64
-    raw = strip(_engine_env_get("SPACEAGORA_RHS_CALIBRATE_OVERRIDE_MARGIN", "0.10"))
-    v = try
-        parse(Float64, raw)
-    catch
-        throw(ArgumentError("SPACEAGORA_RHS_CALIBRATE_OVERRIDE_MARGIN must be a float, got '$raw'"))
-    end
-    return clamp(v, 0.0, 0.9)
-end
-
-# True when the winner clears the heuristic by `margin` (an unmeasurable
-# heuristic never blocks; an unmeasurable winner always does).
-_rhs_pin_accepts(best_ns::Float64, heuristic_ns::Float64, margin::Float64)::Bool =
-    isfinite(best_ns) && !(isfinite(heuristic_ns) && best_ns > heuristic_ns * (1.0 - margin))
-
 # Persist a "the heuristic won" verdict, so it is reached once per machine
 # rather than re-derived once per solve.
 #
@@ -139,6 +114,9 @@ _rhs_pin_accepts(best_ns::Float64, heuristic_ns::Float64, margin::Float64)::Bool
 # backward-compatible.
 const _CALIB_HEURISTIC_MODE = "heuristic"
 
+# Which schedulers the flat ladder is swept over. Restricting this to a single
+# value reproduces the pre-change sweep (one scheduler, allotment only) and is
+# the escape hatch if the doubled sweep cost ever matters on a short solve.
 function _rhs_calibrate_schedulers()::Vector{Symbol}
     raw = lowercase(strip(_engine_env_get("SPACEAGORA_RHS_CALIBRATE_SCHEDULERS", "static,dynamic")))
     out = Symbol[]
@@ -227,10 +205,13 @@ _rhs_calib_density_token(density_model)::String = string(nameof(typeof(density_m
 # and ran 18-51% behind the plan a fresh sweep would have chosen.
 #
 # Any value never used before invalidates everything written before it; the
-# date of the change is a convenient one. `2026-12-11` post-dates every store
-# written before the once-per-step GRAM sampling default, the sampling-mode term
-# and the exact spacecraft bucket above 256.
-const _RHS_CALIB_CODE_TOKEN = "2026-12-11"
+# date of the change is a convenient one. `2026-12-14` post-dates every store
+# whose final comparison used a fixed margin: those verdicts carry no error
+# probability (the confidence-interval rule's carries `CALIBRATION_DELTA`) and
+# must not be replayed. `2026-12-11` had post-dated every store written before
+# the once-per-step GRAM sampling default, the sampling-mode term and the exact
+# spacecraft bucket above 256.
+const _RHS_CALIB_CODE_TOKEN = "2026-12-14"
 
 # Whether the RHS reads density frozen once per accepted step or samples it at
 # every stage. Native GRAM inside the RHS costs a lock-serialised query per
@@ -364,10 +345,12 @@ const _RHS_CALIB_STORE_SCHEMA = 2
 # the budget it was measured under (a satellite_batch allotment of 1 means the
 # whole budget); `reps` is how many timed calls the score came from and `round`
 # which round produced it, 0 for the sweep's final paired round; `default`
-# marks the plan the runtime heuristic would have run, so a reader can see the
-# margin the verdict was formed against.
-function _rhs_sweep_timing_record(plan, ns::Float64, reps::Int, round::Int, is_default::Bool)::Dict{String, Any}
-    return Dict{String, Any}(
+# marks the plan the runtime heuristic would have run, so a reader can see what
+# the verdict was formed against. `pairs` is the number of ABBA pairs the final
+# round ran (0, and absent from the record, for the halving rounds).
+function _rhs_sweep_timing_record(plan, ns::Float64, reps::Int, round::Int, is_default::Bool;
+                                  pairs::Int = 0)::Dict{String, Any}
+    record = Dict{String, Any}(
         "mode"      => String(plan.mode),
         "allotment" => Int(plan.allotment),
         "scheduler" => String(plan.scheduler),
@@ -377,6 +360,8 @@ function _rhs_sweep_timing_record(plan, ns::Float64, reps::Int, round::Int, is_d
         "round"     => round,
         "default"   => is_default,
     )
+    pairs > 0 && (record["pairs"] = pairs)
+    return record
 end
 
 function _rhs_calib_candidates_from_toml(raw)::Vector{Dict{String, Any}}
@@ -387,7 +372,7 @@ function _rhs_calib_candidates_from_toml(raw)::Vector{Dict{String, Any}}
         ns = get(c, "ns", nothing)
         width = get(c, "width", nothing)
         (ns isa Real && isfinite(ns) && ns > 0 && width isa Integer && width >= 1) || continue
-        push!(out, Dict{String, Any}(
+        record = Dict{String, Any}(
             "mode"      => String(get(c, "mode", "")),
             "allotment" => Int(get(c, "allotment", 1)),
             "scheduler" => String(get(c, "scheduler", "auto")),
@@ -396,7 +381,10 @@ function _rhs_calib_candidates_from_toml(raw)::Vector{Dict{String, Any}}
             "reps"      => Int(get(c, "reps", 0)),
             "round"     => Int(get(c, "round", 0)),
             "default"   => get(c, "default", false) === true,
-        ))
+        )
+        pairs = get(c, "pairs", 0)
+        pairs isa Integer && pairs > 0 && (record["pairs"] = Int(pairs))
+        push!(out, record)
     end
     return out
 end
@@ -437,6 +425,10 @@ function _rhs_calib_load!()::Nothing
             )
             timings = _rhs_calib_candidates_from_toml(get(row, "candidates", nothing))
             isempty(timings) || (entry["candidates"] = timings)
+            ratios = get(row, "pair_log_ratios", nothing)
+            if ratios isa AbstractVector && !isempty(ratios) && all(x -> x isa Real && isfinite(x), ratios)
+                entry["pair_log_ratios"] = Float64.(ratios)
+            end
             _rhs_calib_cache[sig] = entry
         end
         return nothing
@@ -482,6 +474,10 @@ function _rhs_calib_save!()::Nothing
             # the winner's time. Readers of schema 1 ignore the key.
             timings = get(e, "candidates", nothing)
             (timings isa AbstractVector && !isempty(timings)) && (row["candidates"] = timings)
+            # The final comparison's per-pair log(challenger / heuristic): the
+            # call-level noise data that nothing else records.
+            ratios = get(e, "pair_log_ratios", nothing)
+            (ratios isa AbstractVector && !isempty(ratios)) && (row["pair_log_ratios"] = ratios)
             push!(rows, row)
         end
         payload = Dict{String, Any}(
@@ -517,12 +513,16 @@ end
 # A verdict's per-candidate timings: the new sweep's when it recorded any,
 # otherwise whatever the previous row carried -- the timings are a measurement
 # of the shape, not of the verdict, and a verdict formed without a sweep (a
-# test's direct store, a flip) does not make them less true.
-@inline function _rhs_calib_carry_timings!(entry::Dict{String, Any}, prev, timings)::Nothing
+# test's direct store, a flip) does not make them less true. The final
+# comparison's pair ratios belong to those timings and travel with them.
+@inline function _rhs_calib_carry_timings!(entry::Dict{String, Any}, prev, timings,
+                                           pair_log_ratios = Float64[])::Nothing
     if timings isa AbstractVector && !isempty(timings)
         entry["candidates"] = collect(timings)
+        isempty(pair_log_ratios) || (entry["pair_log_ratios"] = collect(pair_log_ratios))
     elseif prev !== nothing && haskey(prev, "candidates")
         entry["candidates"] = prev["candidates"]
+        haskey(prev, "pair_log_ratios") && (entry["pair_log_ratios"] = prev["pair_log_ratios"])
     end
     return nothing
 end
@@ -655,6 +655,7 @@ function _rhs_confirm_sample!(sig::String, sample::Float64)::Nothing
             )
             haskey(prev, "solve_ns") && (entry["solve_ns"] = prev["solve_ns"])
             haskey(prev, "candidates") && (entry["candidates"] = prev["candidates"])
+            haskey(prev, "pair_log_ratios") && (entry["pair_log_ratios"] = prev["pair_log_ratios"])
             _rhs_calib_cache[sig] = entry
         end
     end
@@ -663,7 +664,7 @@ function _rhs_confirm_sample!(sig::String, sample::Float64)::Nothing
 end
 
 function _rhs_calib_store_heuristic!(sig::String, heuristic_ns::Float64 = 0.0; sweep_ns::Float64 = 0.0,
-                                     timings = nothing)::Nothing
+                                     timings = nothing, pair_log_ratios = Float64[])::Nothing
     _rhs_calib_load!()
     lock(_rhs_calib_lock) do
         prev = get(_rhs_calib_cache, sig, nothing)
@@ -685,7 +686,7 @@ function _rhs_calib_store_heuristic!(sig::String, heuristic_ns::Float64 = 0.0; s
             "honoured_ns"     => 0.0,
         )
         prev !== nothing && haskey(prev, "solve_ns") && (entry["solve_ns"] = prev["solve_ns"])
-        _rhs_calib_carry_timings!(entry, prev, timings)
+        _rhs_calib_carry_timings!(entry, prev, timings, pair_log_ratios)
         _rhs_calib_cache[sig] = entry
     end
     return nothing
@@ -703,7 +704,7 @@ function _rhs_calib_heuristic_votes(sig::String)::Int
 end
 
 function _rhs_calib_store!(sig::String, plan, elapsed_mean_ns::Float64; sweep_ns::Float64 = 0.0,
-                           timings = nothing)::Nothing
+                           timings = nothing, pair_log_ratios = Float64[])::Nothing
     # Settle the lazy one-time disk load first: otherwise a later first lookup
     # would load persisted entries over fresher in-process stores.
     _rhs_calib_load!()
@@ -735,7 +736,7 @@ function _rhs_calib_store!(sig::String, plan, elapsed_mean_ns::Float64; sweep_ns
                 "plan_votes"      => 0,
             )
             haskey(prev, "solve_ns") && (entry["solve_ns"] = prev["solve_ns"])
-            _rhs_calib_carry_timings!(entry, prev, timings)
+            _rhs_calib_carry_timings!(entry, prev, timings, pair_log_ratios)
             _rhs_calib_cache[sig] = entry
             return nothing
         end
@@ -759,7 +760,7 @@ function _rhs_calib_store!(sig::String, plan, elapsed_mean_ns::Float64; sweep_ns
         # dropping it here put every freshly pinned plan back into "never
         # measured", i.e. the sweep regime, until the next solve re-measured it.
         prev !== nothing && haskey(prev, "solve_ns") && (entry["solve_ns"] = prev["solve_ns"])
-        _rhs_calib_carry_timings!(entry, prev, timings)
+        _rhs_calib_carry_timings!(entry, prev, timings, pair_log_ratios)
         _rhs_calib_cache[sig] = entry
     end
     return nothing
@@ -952,6 +953,11 @@ function _rhs_sweep_measure!(p, du, u0, candidate, reps::Int)::Float64
     end
 end
 
+# Calls per block in the final comparison. Validity does not depend on it (the
+# interval is over pairs); it sets how much of a straggler's cost a block mean
+# keeps.
+const _RHS_BLOCK_CALLS = 10
+
 function _run_rhs_sweep_core!(p, u0, dynamic_effectors, verbose::Bool, args)
     n_warmup   = _rhs_calibrate_n_warmup()
     n_timed    = _rhs_calibrate_n_timed()
@@ -987,9 +993,10 @@ function _run_rhs_sweep_core!(p, u0, dynamic_effectors, verbose::Bool, args)
 
     # What every candidate measured, kept for the store (schema 2): each
     # candidate's score from the LAST round it took part in, i.e. its most
-    # precise reading, with that round's rep count. The sixth return value.
+    # precise reading, with that round's rep count. The sixth return value; the
+    # seventh is the final comparison's per-pair log ratios.
     recorded = Dict{Any, Tuple{Float64, Int, Int}}()
-    final_recorded = Tuple{Any, Float64, Bool}[]
+    final_recorded = Tuple{Any, Float64, Bool, Int}[]
     is_default(c) = heuristic !== nothing && c.mode === heuristic.mode &&
                     c.allotment == heuristic.allotment && c.scheduler === heuristic.scheduler
     timings() = begin
@@ -999,14 +1006,15 @@ function _run_rhs_sweep_core!(p, u0, dynamic_effectors, verbose::Bool, args)
             r === nothing && continue
             push!(out, _rhs_sweep_timing_record(c, r[1], r[2], r[3], is_default(c)))
         end
-        for (c, ns, dflt) in final_recorded
-            isfinite(ns) && push!(out, _rhs_sweep_timing_record(c, ns, max(2, n_timed), 0, dflt))
+        for (c, ns, dflt, pairs) in final_recorded
+            isfinite(ns) && push!(out, _rhs_sweep_timing_record(
+                c, ns, pairs * _RHS_BLOCK_CALLS, 0, dflt; pairs = pairs))
         end
         out
     end
 
     # Nothing to compare: only the baseline candidate exists.
-    length(candidates) <= 1 && return nothing, 0.0, :aborted, 0.0, nothing, Dict{String, Any}[]
+    length(candidates) <= 1 && return nothing, 0.0, :aborted, 0.0, nothing, Dict{String, Any}[], Float64[]
 
     du = zero(u0)
 
@@ -1043,7 +1051,7 @@ function _run_rhs_sweep_core!(p, u0, dynamic_effectors, verbose::Bool, args)
     catch e
         @warn "RHS calibration: warm-up failed; skipping calibration." exception=e
         p.shared_buffers.rhs_plan_override[] = nothing
-        return nothing, 0.0, :aborted, 0.0, nothing, Dict{String, Any}[]
+        return nothing, 0.0, :aborted, 0.0, nothing, Dict{String, Any}[], Float64[]
     finally
         p.shared_buffers.rhs_plan_override[] = nothing
     end
@@ -1112,7 +1120,7 @@ function _run_rhs_sweep_core!(p, u0, dynamic_effectors, verbose::Bool, args)
         empty!(scores)
         total_calls += _measure_round!(survivors, reps, scores)
         viable = [c for c in survivors if isfinite(get(scores, c, Inf))]
-        isempty(viable) && return nothing, 0.0, :aborted, 0.0, nothing, Dict{String, Any}[]
+        isempty(viable) && return nothing, 0.0, :aborted, 0.0, nothing, Dict{String, Any}[], Float64[]
         for c in viable
             recorded[c] = (scores[c], reps, round_index)
         end
@@ -1201,8 +1209,9 @@ function _run_rhs_sweep_core!(p, u0, dynamic_effectors, verbose::Bool, args)
     end
 
     heuristic_ns = 0.0
+    pair_log_ratios = Float64[]
     # Measure the heuristic on the same footing and keep it unless the swept
-    # winner clears it by more than the sweep's own resolution. Returning
+    # winner is shown to be faster than it. Returning
     # `nothing` leaves rhs_plan_override unset, so the runtime heuristic runs --
     # which is strictly better than pinning a copy of it, since it re-derives
     # per call rather than freezing the pre-solve answer.
@@ -1225,31 +1234,41 @@ function _run_rhs_sweep_core!(p, u0, dynamic_effectors, verbose::Bool, args)
             verbose && println("  → heuristic retained (swept winner is the heuristic's own plan)")
             # No rival: nothing was compared, so there is no evidence to store
             # and a later confirm has nothing to re-run. Signalled by the zeros.
-            return nothing, 0.0, :heuristic, 0.0, nothing, timings()
+            return nothing, 0.0, :heuristic, 0.0, nothing, timings(), Float64[]
         end
-        final_reps = max(2, n_timed)
-        final_scores = Dict{Any, Float64}()
-        total_calls += _measure_round!(Any[best_plan, heuristic], final_reps, final_scores)
-        best_final  = get(final_scores, best_plan, best_elapsed)
-        heuristic_ns = get(final_scores, heuristic, Inf)
-        push!(final_recorded, (best_plan, best_final, false))
-        push!(final_recorded, (heuristic, heuristic_ns, true))
-        margin = _rhs_calibrate_override_margin()
-        # An unmeasurable heuristic must not win by default: `Inf` here means the
-        # floor could not be evaluated, and retaining it would hand the solve a
-        # plan the probe could not even run once.
-        if !_rhs_pin_accepts(best_final, heuristic_ns, margin)
+        # The decisive comparison: the swept winner (challenger) against the
+        # heuristic (incumbent) in ABBA-ordered pairs of blocks, ended by a
+        # confidence interval instead of a margin. A winner is pinned only when
+        # the interval for its log cost ratio lies wholly below zero, which
+        # happens by chance with probability at most `CALIBRATION_DELTA`.
+        # Undecided keeps the heuristic. An arm that cannot be measured loses
+        # at once, so a heuristic the probe cannot run does not win by default.
+        #
+        # What it may spend is `CALIBRATION_EPSILON` of the solve it decides,
+        # so a short solve ends undecided after one pair rather than paying for
+        # a certificate it cannot repay.
+        est_solve_ns = _rhs_estimated_evaluations(p) * best_elapsed
+        measure(arm) = _rhs_sweep_measure!(
+            p, du, u0, arm == 1 ? heuristic : best_plan, _RHS_BLOCK_CALLS)
+        verdict, pairs, heuristic_ns, best_final, pair_log_ratios =
+            SimulationModel.ParallelCost.paired_ci_compare(
+                measure, _RHS_BLOCK_CALLS,
+                SimulationModel.ParallelCost.CALIBRATION_EPSILON * est_solve_ns)
+        total_calls += 2 * pairs * _RHS_BLOCK_CALLS
+        push!(final_recorded, (best_plan, best_final, false, pairs))
+        push!(final_recorded, (heuristic, heuristic_ns, true, pairs))
+        if verdict !== :challenger
             if verbose
                 println("  → heuristic retained ($(round(heuristic_ns / 1e6, digits=3)) ms/call " *
                         "vs best swept $(round(best_final / 1e6, digits=3)); " *
-                        "margin $(round(100 * margin, digits=1))% not cleared)")
+                        "$(verdict) after $(pairs) pairs)")
             end
             # :heuristic, not :aborted. This is a MEASURED verdict -- the sweep
             # ran, the floor compared, and the heuristic won -- so it is worth
             # caching. The :aborted returns above are failures to measure and
             # must stay uncached, or one transient error would permanently
             # suppress calibration for that signature.
-            return nothing, heuristic_ns, :heuristic, best_final, best_plan, timings()
+            return nothing, heuristic_ns, :heuristic, best_final, best_plan, timings(), pair_log_ratios
         end
         # Carry the paired measurement forward: it is the one taken on the same
         # footing as the number it beat, so it is what should be cached.
@@ -1264,7 +1283,7 @@ function _run_rhs_sweep_core!(p, u0, dynamic_effectors, verbose::Bool, args)
                 "$(total_calls) timed calls)")
     end
 
-    return best_plan, best_elapsed, :pinned, heuristic_ns, heuristic, timings()
+    return best_plan, best_elapsed, :pinned, heuristic_ns, heuristic, timings(), pair_log_ratios
 end
 
 # ── Public entry point ────────────────────────────────────────────────────────
@@ -1655,7 +1674,7 @@ function _calibrate_rhs_plan_if_needed!(p, u0, args)
     # computes them and they are the natural place to hang outcome feedback off
     # when phase 6 lands.
     sweep_started = time_ns()
-    best_plan, best_elapsed, verdict, _rival_ns, _rival_plan, sweep_timings =
+    best_plan, best_elapsed, verdict, _rival_ns, _rival_plan, sweep_timings, pair_log_ratios =
         _run_rhs_sweep!(p, u0, dynamic_effectors, verbose, args)
     sweep_ns = Float64(time_ns() - sweep_started)
     # The solve is timed from here, not from before the sweep: the gate reads
@@ -1670,7 +1689,8 @@ function _calibrate_rhs_plan_if_needed!(p, u0, args)
             SimulationModel.ParallelPolicy.record_rhs_plan_selection!(
                 :sweep, :heuristic, 0, :none; sweep_ns=sweep_ns
             )
-            _rhs_calib_store_heuristic!(sig, best_elapsed; sweep_ns=sweep_ns, timings=sweep_timings)
+            _rhs_calib_store_heuristic!(sig, best_elapsed; sweep_ns=sweep_ns, timings=sweep_timings,
+                                       pair_log_ratios=pair_log_ratios)
             _rhs_calib_save!()
         end
         return
@@ -1682,7 +1702,8 @@ function _calibrate_rhs_plan_if_needed!(p, u0, args)
     SimulationModel.ParallelPolicy.record_rhs_plan_selection!(
         :sweep, best_plan.mode, best_plan.allotment, best_plan.scheduler; sweep_ns=sweep_ns
     )
-    _rhs_calib_store!(sig, best_plan, best_elapsed; sweep_ns=sweep_ns, timings=sweep_timings)
+    _rhs_calib_store!(sig, best_plan, best_elapsed; sweep_ns=sweep_ns, timings=sweep_timings,
+                      pair_log_ratios=pair_log_ratios)
     _rhs_calib_save!()
 
     return nothing
@@ -2052,14 +2073,13 @@ function _callback_width_candidates(static_allotment::Int)::Vector{Int}
     return out
 end
 
-# The width to pin, or 0 to keep the static per-call decision. A candidate
-# displaces the static width only by clearing `margin`; an unmeasurable static
-# width (Inf) yields to the best measured candidate, since retaining it would
-# hand the solve a width the probe could not even run.
-function _choose_callback_width(scores::Dict{Int, Float64}, static_w::Int, margin::Float64)::Int
-    static_ns = get(scores, static_w, Inf)
+# The width with the lowest screening score: the finalist the confidence-interval
+# comparison then has to separate from the static width. Ties resolve to the
+# narrower width, and a static width that could not be measured (absent or Inf)
+# yields to the best measured one.
+function _choose_callback_width(scores::Dict{Int, Float64}, static_w::Int)::Int
     best_w = static_w
-    best_ns = static_ns
+    best_ns = get(scores, static_w, Inf)
     for w in sort!(collect(keys(scores)))
         ns = scores[w]
         isfinite(ns) || continue
@@ -2068,9 +2088,19 @@ function _choose_callback_width(scores::Dict{Int, Float64}, static_w::Int, margi
             best_w = w
         end
     end
-    best_w == static_w && return 0
-    isfinite(static_ns) || return best_w
-    return best_ns < static_ns * (1.0 - margin) ? best_w : 0
+    return best_w
+end
+
+# Mean cost of one density callback call over a block of `n_calls`, as the sweep
+# scores a candidate.
+function _time_callback_block(cb, stub, n_calls::Int)::Float64
+    samples = Float64[]
+    for _ in 1:n_calls
+        t0 = time_ns()
+        cb.affect!(stub)
+        push!(samples, Float64(time_ns() - t0))
+    end
+    return _rhs_reduce_samples(samples)
 end
 
 # Accepted steps the solve will take, by the same crude estimate the in-run
@@ -2099,6 +2129,7 @@ function _calibrate_density_callback_width!(p, u0, args)::Nothing
     stub = (p=p, u=u0, t=0.0)
     n_timed = _callback_width_n_timed()
     scores = Dict{Int, Float64}()
+    chosen = 0
     try
         # Warm the threaded and the serial path once each before timing.
         sb.density_callback_width[] = static.allotment
@@ -2108,20 +2139,28 @@ function _calibrate_density_callback_width!(p, u0, args)::Nothing
         for w in candidates
             sb.density_callback_width[] = w
             cb.affect!(stub)
-            samples = Float64[]
-            for _ in 1:n_timed
-                t0 = time_ns()
-                cb.affect!(stub)
-                push!(samples, Float64(time_ns() - t0))
+            scores[w] = _time_callback_block(cb, stub, n_timed)
+        end
+        # The ladder only screens. The finalist replaces the static width only
+        # if the same confidence-interval comparison the plan sweep uses says
+        # it is faster, within ε of the callback time over the whole solve.
+        best_w = _choose_callback_width(scores, static.allotment)
+        if best_w != static.allotment
+            measure(arm) = begin
+                sb.density_callback_width[] = arm == 1 ? static.allotment : best_w
+                _time_callback_block(cb, stub, n_timed)
             end
-            scores[w] = _rhs_reduce_samples(samples)
+            solve_callback_ns = _estimated_accepted_steps(p) * get(scores, static.allotment, Inf)
+            verdict = SimulationModel.ParallelCost.paired_ci_compare(
+                measure, n_timed,
+                SimulationModel.ParallelCost.CALIBRATION_EPSILON * solve_callback_ns)[1]
+            verdict === :challenger && (chosen = best_w)
         end
     catch e
         sb.density_callback_width[] = 0
         @debug "density callback width calibration failed; static width retained" exception=e
         return nothing
     end
-    chosen = _choose_callback_width(scores, static.allotment, _rhs_calibrate_override_margin())
     sb.density_callback_width[] = chosen
     SimulationModel.ParallelPolicy.record_callback_width_selection!(
         :density, chosen, static.allotment)

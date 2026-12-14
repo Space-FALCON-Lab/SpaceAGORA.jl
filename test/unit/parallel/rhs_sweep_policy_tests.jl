@@ -35,6 +35,41 @@ const SEng = SpaceAGORA.SimulationEngine
     end
 end
 
+@testset "the final comparison's pair ratios round-trip through the store with their timings" begin
+    plan = SEng._make_calib_flat_plan(2, :static)
+    record(; pairs = 8) = SEng._rhs_sweep_timing_record(plan, 1.0e5, 10 * pairs, 0, false; pairs = pairs)
+    mktempdir() do dir
+        path = joinpath(dir, "s.toml")
+        withenv("SPACEAGORA_RHS_CALIBRATION_PATH" => path) do
+            reset_cache() = lock(SEng._rhs_calib_lock) do
+                SEng._rhs_calib_loaded[] = false; SEng._rhs_calib_loaded_path[] = ""; empty!(SEng._rhs_calib_cache)
+            end
+            reset_cache()
+            try
+                SEng._rhs_calib_store_heuristic!("a", 1.0; sweep_ns = 1.0, timings = [record()],
+                                                 pair_log_ratios = [-0.1, 0.02])
+                # A verdict formed without a sweep carries the previous row's
+                # timings, and the ratios that belong to them.
+                SEng._rhs_calib_store_heuristic!("a", 1.0; sweep_ns = 1.0)
+                # New timings without ratios replace the old pair data.
+                SEng._rhs_calib_store_heuristic!("b", 1.0; sweep_ns = 1.0, timings = [record()],
+                                                 pair_log_ratios = [0.5])
+                SEng._rhs_calib_store_heuristic!("b", 1.0; sweep_ns = 1.0, timings = [record(pairs = 0)])
+                SEng._rhs_calib_save!()
+                reset_cache()
+                SEng._rhs_calib_load!()
+                a = SEng._rhs_calib_cache["a"]
+                @test a["pair_log_ratios"] == [-0.1, 0.02]
+                @test only(a["candidates"])["pairs"] == 8
+                @test !haskey(SEng._rhs_calib_cache["b"], "pair_log_ratios")
+                @test !haskey(only(SEng._rhs_calib_cache["b"]["candidates"]), "pairs")
+            finally
+                reset_cache()
+            end
+        end
+    end
+end
+
 @testset "sweep_ns floor keeps max(new, previous), default off" begin
     f = SEng._rhs_stored_sweep_ns
     prev = Dict{String, Any}("sweep_ns" => 2.0e9)

@@ -920,7 +920,7 @@ end
     end
 
     policy = SimulationModel.ParallelPolicy.thread_policy_decision(
-        n_effectors;
+        n_effectors, penv;
         mode=mode,
         threshold=env.effector_thread_threshold,
         heavy_work=heavy_work,
@@ -928,7 +928,6 @@ end
         outer_active=outer_active,
         allow_with_outer=allow_with_outer,
         source=:dynamic_effectors,
-        env=penv
     )
     allotment = min(policy.allotment, max_allotment)
     use_threads = policy.use_threads && allotment > 1

@@ -6,7 +6,6 @@ import ..CallbackServices
 @inline CallbackServices._initialize_save_cache_buffers!(args...; kwargs...) = _initialize_save_cache_buffers!(args...; kwargs...)
 @inline CallbackServices._inside_atmosphere_at_state(args...; kwargs...) = _inside_atmosphere_at_state(args...; kwargs...)
 @inline CallbackServices._is_gravity_backbone_state(args...; kwargs...) = _is_gravity_backbone_state(args...; kwargs...)
-@inline CallbackServices._rhs_plan_step_cache_enabled(args...; kwargs...) = _rhs_plan_step_cache_enabled(args...; kwargs...)
 @inline CallbackServices._run_solver_config(args...; kwargs...) = _run_solver_config(args...; kwargs...)
 @inline CallbackServices._set_state_position_velocity_ii!(args...; kwargs...) = _set_state_position_velocity_ii!(args...; kwargs...)
 @inline CallbackServices._state_heat_loads(args...; kwargs...) = _state_heat_loads(args...; kwargs...)

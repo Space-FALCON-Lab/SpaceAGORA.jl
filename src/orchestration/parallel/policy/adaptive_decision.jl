@@ -39,6 +39,15 @@ per-item tasking. See `NESTED_INNER_MAX_ITEMS_PER_THREAD`.
     return num_items <= NESTED_INNER_MAX_ITEMS_PER_THREAD * max(1, budget)
 end
 
+# `thread_policy_decision` with `env` split out of its keywords. Callers hold
+# `env` as a `Union{Nothing, PolicyDecisionEnvConfig}`; passed as a keyword, the
+# Union makes the keyword NamedTuple abstract, so the call is dynamic and boxes
+# its arguments (~450 B per call, per callback per step). Branching here gives
+# each call a concrete keyword type.
+@inline thread_policy_decision(num_items::Int, env::Union{Nothing, PolicyDecisionEnvConfig}; kwargs...) =
+    env === nothing ? thread_policy_decision(num_items; kwargs..., env=nothing) :
+                      thread_policy_decision(num_items; kwargs..., env=env)
+
 @inline function thread_policy_decision(
     num_items::Int;
     mode::Symbol,

@@ -50,7 +50,7 @@ const PP = SpaceAGORA.ParallelProfiles
         )
     end
 
-    @testset "adaptive campaign selects :threads for analytic-density Monte Carlo" begin
+    @testset "analytic-density Monte Carlo starts on threads unless the pool is warm" begin
         # This testset used to be "selects :process on a forced-large machine",
         # and it asserted the behaviour that made R4/R5 lose every Monte Carlo
         # case in the benchmark catalog by +33% to +201% against the best static
@@ -64,67 +64,51 @@ const PP = SpaceAGORA.ParallelProfiles
         #
         # An analytic-density campaign now routes to threads.
         tuning = PP.OuterRouteTuning(process_max_workers=2)
-        state = PP.OuterRouteState()
         features = SC.campaign_route_features(samples=16, density_family="exponential", mission_time_s=1000.0)
+        warm_before = length(SC.campaign_process_pool().workers) >= 2
         result = withenv("SPACEAGORA_PERF_HARDWARE_CLASS" => "large") do
-            SC._run_campaign_adaptive(seed -> seed, 1:16; fail_fast=false, features=features, state=state, tuning=tuning)
+            SC._run_campaign_adaptive(seed -> seed, 1:16; fail_fast=false, features=features, tuning=tuning)
         end
         @test result isa SC.MonteCarloResult
         @test length(result.successful) == 16
-
-        sig = PP.outer_route_signature(features)
-        snap = PP.outer_route_stats_snapshot(state, sig)
-        # Which non-process route is taken depends on the thread count this
-        # suite happens to run under: with worker threads it is :threads, and on
-        # a single-threaded run threads_available is false and the rule falls
-        # through to :none. Both are correct and neither is :process, which is
-        # the property under test. Asking default_outer_route for the expected
-        # answer keeps this green at any thread count without weakening it.
-        expected = PP.default_outer_route(
-            features; tuning=tuning, machine_class=:large,
-            threads_available=(Threads.nthreads() > 1), parallel_enabled=true
-        )
-        @test expected in (:threads, :none)
-        @test haskey(snap, expected)
-        @test snap[expected].samples == 16
-        @test snap[expected].success_rate == 1.0
-        @test !haskey(snap, :process)
+        # A short campaign never earns a cold pool's startup: :threads, or
+        # :none on a single-threaded run. A pool left warm by the testset above
+        # costs nothing to start, and the route rule then prefers it.
+        @test warm_before ? result.route === :process : result.route in (:threads, :none)
         # The process route must remain a CANDIDATE even though it is no longer
-        # the default, or the bandit could never rediscover it where it wins.
+        # the default, or the planner could never rediscover it where it wins.
         @test :process in PP.outer_route_candidates(
             features; tuning=tuning, machine_class=:large,
             threads_available=true, parallel_enabled=true
         )
     end
 
-    @testset "adaptive campaign still selects :process for native GRAM density" begin
-        # Native GRAM is not thread-safe, so there the process route is a
-        # correctness requirement rather than a performance preference, and
-        # _is_native_gram_point_density decides it before the Monte Carlo rule
-        # above is consulted. This keeps the process path covered end-to-end now
-        # that analytic-density campaigns no longer exercise it.
+    @testset "native GRAM campaigns use a warm pool, and otherwise start on threads" begin
+        # The default GRAM lock is process-wide, so native GRAM samples on
+        # threads are safe but serialized. A warm pool is used at once; a cold
+        # one only when the earn rule says so, which a short campaign never does.
         tuning = PP.OuterRouteTuning(process_max_workers=2)
-        state = PP.OuterRouteState()
         features = SC.campaign_route_features(samples=16, density_family="gram_point", mission_time_s=1000.0)
-        result = withenv("SPACEAGORA_PERF_HARDWARE_CLASS" => "large") do
-            SC._run_campaign_adaptive(seed -> seed, 1:16; fail_fast=false, features=features, state=state, tuning=tuning)
+        run_gram() = withenv("SPACEAGORA_PERF_HARDWARE_CLASS" => "large") do
+            SC._run_campaign_adaptive(seed -> seed, 1:16; fail_fast=false, features=features, tuning=tuning)
         end
-        @test result isa SC.MonteCarloResult
+        warm_before = length(SC.campaign_process_pool().workers) >= 2
+        result = run_gram()
         @test length(result.successful) == 16
-        @test result.threads <= 2
-
-        sig = PP.outer_route_signature(features)
-        snap = PP.outer_route_stats_snapshot(state, sig)
-        @test haskey(snap, :process)
-        @test snap[:process].samples == 16
-        @test snap[:process].success_rate == 1.0
-    end
-
-    @testset "_record_campaign_route_feedback! short-circuits on empty result" begin
-        state = PP.OuterRouteState()
-        features = SC.campaign_route_features(samples=0)
-        empty_result = SC.MonteCarloResult(SC.MonteCarloSampleResult[], 0.0, 0)
-        @test SC._record_campaign_route_feedback!(state, features, :process, empty_result; tuning=PP.OuterRouteTuning()) === nothing
-        @test isempty(state.history)
+        @test (result.route === :process) == warm_before
+        @test :process in PP.outer_route_candidates(
+            features; tuning=tuning, machine_class=:large,
+            threads_available=true, parallel_enabled=true
+        )
+        # The process dispatch itself, end to end, through a forced plan.
+        forced = withenv("SPACEAGORA_PERF_HARDWARE_CLASS" => "large") do
+            PP.with_forced_plan(campaign="process@w2") do
+                SC._run_campaign_adaptive(seed -> seed, 1:16; fail_fast=false, features=features, tuning=tuning)
+            end
+        end
+        @test length(forced.successful) == 16
+        @test forced.route === :process
+        @test forced.threads <= 2
+        @test run_gram().route === :process     # the pool is warm now
     end
 end

@@ -65,14 +65,13 @@ checks the same list.
 | `test/gates/ci_runtime_legacy_surface_gate.jl` | The active runtime does not regain prohibited legacy entry points, such as dictionary-typed `args` or the old `gravity_*` functions. |
 | `test/gates/ci_translational_ownership_gate.jl` | The translational equations appear only under `src/models/dynamics/translational/`. |
 | `test/gates/ci_runtime_any_hotpath_gate.jl` | No new explicit `Vector{Any}` or `Dict{Symbol, Any}` in the runtime hot paths, whatever the spacing or qualification; each listed heterogeneous boundary occurs exactly once, in its declared owner. |
-| `test/gates/ci_ppc_mode_profile_parity_gate.jl` | The parallelization benchmark's base modes, scheduler and profile identities agree with the shipped routing profiles they name. |
 | `test/gates/ci_runtime_analysis_copy_overhead_gate.jl` | On synthetic rows: the runtime-analysis summary and report copy-overhead values, successful-run denominators, the failed, empty and zero cases, ordering and input preservation. It runs no simulation and measures nothing. |
 | `test/gates/ci_removed_hook_names_gate.jl` | No method, declaration or other use of an extension hook name removed in 0.5.0, and no five-argument `wrench` method or call, in `src/`, `ext/`, `templates/` or `examples/` (found by parsing); no file of the contributor starters names a removed hook. |
 
 The workload-coverage check for the parallelization paper, which confirms that
 the research workload names every case and mode its phases run, lives with
-SpaceAGORAParallelizationStudies, not here. The mode-profile parity and
-runtime-analysis gates above stay required in this repository.
+SpaceAGORAParallelizationStudies, not here. The runtime-analysis
+gate above stays required in this repository.
 
 ## Coverage floors
 

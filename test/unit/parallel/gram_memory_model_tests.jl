@@ -10,6 +10,7 @@
 
 using Test
 using SpaceAGORA
+include(joinpath(@__DIR__, "..", "..", "helpers", "withenv_plan.jl"))
 const PPm = SpaceAGORA.ParallelProfiles
 
 const MB = 1 << 20
@@ -67,32 +68,32 @@ end
     end
     # The single env override applies to every path, as it did before the model
     # was split, so an operator who pins it still pins the whole model.
-    withenv("SPACEAGORA_GRAM_SAT_MEMORY_MB" => "7") do
+    withenv_plan("SPACEAGORA_GRAM_SAT_MEMORY_MB" => "7") do
         for p in (:point, :freeze_per_step, :lookahead, :surrogate)
             @test PPm.native_gram_worker_extra_bytes(10; path = p) == 10 * 7 * MB
         end
     end
-    withenv("SPACEAGORA_GRAM_SAT_MEMORY_MB" => "0") do
+    withenv_plan("SPACEAGORA_GRAM_SAT_MEMORY_MB" => "0") do
         @test PPm.native_gram_worker_extra_bytes(4096) == 0
     end
     for bad in ("-1", "abc")
-        withenv("SPACEAGORA_GRAM_SAT_MEMORY_MB" => bad) do
+        withenv_plan("SPACEAGORA_GRAM_SAT_MEMORY_MB" => bad) do
             @test_throws ArgumentError PPm.native_gram_worker_extra_bytes(4)
         end
     end
 end
 
 @testset "headroom override supplies a machine other than the host" begin
-    withenv(profile_env(headroom_gb = 223.5)...) do
+    withenv_plan(profile_env(headroom_gb = 223.5)...) do
         @test PPm.memory_headroom_bytes() == round(Int, 223.5 * GB)
     end
     # The budget still binds when it is the smaller term.
-    withenv("SPACEAGORA_MEMORY_BUDGET_GB" => "2",
+    withenv_plan("SPACEAGORA_MEMORY_BUDGET_GB" => "2",
             "SPACEAGORA_MEMORY_AVAILABLE_GB" => "1000") do
         @test PPm.memory_headroom_bytes() <= 2 * GB
     end
     for bad in ("0", "-1", "abc")
-        withenv("SPACEAGORA_MEMORY_AVAILABLE_GB" => bad) do
+        withenv_plan("SPACEAGORA_MEMORY_AVAILABLE_GB" => bad) do
             @test_throws ArgumentError PPm.memory_headroom_bytes()
         end
     end
@@ -101,7 +102,7 @@ end
 @testset "worker cap arithmetic on fabricated facts" begin
     # 52.5 GB of headroom, 1.5 GB per worker image: 35 workers with no workload
     # term at all.
-    withenv(profile_env(headroom_gb = 52.5)...) do
+    withenv_plan(profile_env(headroom_gb = 52.5)...) do
         @test PPm.memory_worker_cap() == 35
         # A 1 GB workload term prices each worker at 2.5 GB: 21 workers.
         @test PPm.memory_worker_cap(extra_per_worker = GB) == 21
@@ -115,7 +116,7 @@ end
 end
 
 @testset "local slot cap on fabricated facts" begin
-    withenv(profile_env(headroom_gb = 52.5)...) do
+    withenv_plan(profile_env(headroom_gb = 52.5)...) do
         extra = PPm.native_gram_worker_extra_bytes(1024)
         # With no workload term there is nothing measurable to reserve.
         @test PPm.memory_local_slot_cap(4) == typemax(Int) >> 1
@@ -135,12 +136,12 @@ end
     # This workstation's profile: 60 GB less the 10% OS reserve, less the
     # coordinator's own image, and a worker image pinned at 1.5 GB so the
     # arithmetic is the same on any host this runs on.
-    withenv(profile_env(headroom_gb = 52.5, cores = 12)...) do
+    withenv_plan(profile_env(headroom_gb = 52.5, cores = 12)...) do
         PPm.refresh_machine_topology!()
         try
             for n in (256, 1024, 4096)
                 f = gram_features(n)
-                before = withenv("SPACEAGORA_GRAM_SAT_MEMORY_MB" => "90") do
+                before = withenv_plan("SPACEAGORA_GRAM_SAT_MEMORY_MB" => "90") do
                     PPm.effective_process_workers(f, tuning())
                 end
                 after = PPm.effective_process_workers(f, tuning())
@@ -152,7 +153,7 @@ end
             # At 1024 and beyond the old constant priced one worker above the
             # whole budget, so the process route was withdrawn outright.
             for n in (1024, 4096)
-                withenv("SPACEAGORA_GRAM_SAT_MEMORY_MB" => "90") do
+                withenv_plan("SPACEAGORA_GRAM_SAT_MEMORY_MB" => "90") do
                     @test PPm.effective_process_workers(gram_features(n), tuning()) < 2
                 end
             end

@@ -534,26 +534,18 @@ end
 end
 
 @inline function _effector_parallel_mode()::Symbol
-    return SimulationModel.ParallelPolicy.parse_parallel_mode_env("SPACEAGORA_EFFECTOR_PARALLEL"; default="auto")
+    return SimulationModel.ParallelPolicy.policy_mode(:effector)
 end
 
 @inline function _rhs_batch_parallel_mode()::Symbol
-    return SimulationModel.ParallelPolicy.parse_parallel_mode_env("SPACEAGORA_RHS_BATCH_PARALLEL"; default="auto")
+    return SimulationModel.ParallelPolicy.policy_mode(:rhs_batch)
 end
 
 @inline function _rhs_batch_thread_threshold()::Int
     return SimulationModel.ParallelPolicy.parse_thread_threshold_env("SPACEAGORA_RHS_BATCH_THREAD_THRESHOLD", 16)
 end
 
-@inline function _profile_forces_serial_rhs()::Bool
-    raw = lowercase(strip(_engine_env_get("SPACEAGORA_PARALLEL_PROFILE", "")))
-    return raw in ("r0", "serial", "r0_true_serial", "true_serial")
-end
-
 @inline function _rhs_batch_parallel_enabled(env::SimulationModel.RhsPlanEnvConfig, num_spacecraft::Int)::Bool
-    if env.profile_forces_serial
-        return false
-    end
     mode = env.batch_parallel_mode
     if mode == :off
         return false
@@ -1022,21 +1014,8 @@ end
 end
 
 @inline function _rhs_execution_mode_env()::Symbol
-    raw = lowercase(strip(_engine_env_get("SPACEAGORA_RHS_EXECUTION_MODE", "auto")))
-    if raw in ("auto", "")
-        return :auto
-    elseif raw in ("serial", "off", "none")
-        return :serial
-    elseif raw in ("satellite", "satellite_batch", "batch")
-        return :satellite_batch
-    elseif raw in ("per_satellite", "per_satellite_effector_reduce", "effector")
-        return :per_satellite_effector_reduce
-    elseif raw in ("flat", "flat_constellation", "flat_constellation_effector_queue")
-        return :flat_constellation_effector_queue
-    end
-    throw(ArgumentError(
-        "Unsupported SPACEAGORA_RHS_EXECUTION_MODE='$raw'. Use one of: auto, serial, satellite, per_satellite, flat."
-    ))
+    forced = SimulationModel.ParallelPolicy.forced_plan().rhs_mode
+    return forced === nothing ? :auto : forced
 end
 
 @inline function _rhs_final_assembly_direct_layout_enabled()::Bool
@@ -1166,7 +1145,6 @@ RHS evaluation.
 function _snapshot_rhs_plan_env_config()::SimulationModel.RhsPlanEnvConfig
     return SimulationModel.RhsPlanEnvConfig(
         _rhs_execution_mode_env(),
-        _profile_forces_serial_rhs(),
         _rhs_final_assembly_direct_layout_enabled(),
         _rhs_batch_parallel_mode(),
         _rhs_batch_thread_threshold(),
@@ -1455,14 +1433,16 @@ end
     dynamic_effectors::Tuple,
     num_sats::Int
 )::SimulationModel.RhsExecutionPlan
-    # Calibration override: return the pre-measured best plan without heuristic routing.
-    if p !== nothing && hasproperty(p, :shared_buffers)
-        override = p.shared_buffers.rhs_plan_override[]
-        override === nothing || return override
-    end
     env = _rhs_env_config(p)
     penv = _policy_env_config(p)
     forced_mode = env.execution_mode
+    # Calibration override: return the pre-measured best plan without heuristic
+    # routing. A forced RHS mode is the caller's statement of what to run, so a
+    # cached or swept plan must not replace it.
+    if forced_mode == :auto && p !== nothing && hasproperty(p, :shared_buffers)
+        override = p.shared_buffers.rhs_plan_override[]
+        override === nothing || return override
+    end
     n_effectors = length(dynamic_effectors)
     active_sats = if p === nothing || !hasproperty(p, :is_active)
         num_sats
@@ -1471,18 +1451,6 @@ end
     end
     budget = penv === nothing ?
         SimulationModel.ParallelPolicy.effective_inner_thread_budget() : penv.inner_thread_budget
-    # SPACEAGORA_PARALLEL_PROFILE=R0 means "true serial baseline, no parallelism
-    # anywhere". It used to reach only _rhs_batch_parallel_enabled, which turns
-    # off the batched-effector pre-pass but leaves the routed allotment alone --
-    # so an R0 run launched with >1 Julia thread still threaded the flat queue's
-    # per-satellite passes and came out ~3x faster than a genuinely serial run
-    # (measured 1272 us/RHS-call at 1 thread vs 387 at 12, same profile). That
-    # silently understates every speedup reported against the R0 baseline
-    # whenever the baseline is not pinned to a single-threaded process. Clamping
-    # the budget here makes the profile mean what it says at any thread count.
-    if env.profile_forces_serial
-        budget = 1
-    end
     outer_active = penv === nothing ?
         SimulationModel.ParallelPolicy.outer_parallel_active() : penv.outer_parallel_active
     # Compute the threading preference from the policy; route selection below may
@@ -1521,7 +1489,7 @@ end
         )
     elseif forced_mode == :flat_constellation_effector_queue
         # Same nested-outer-split hazard as the auto-routed flat/harmonics
-        # branches below -- an explicit SPACEAGORA_RHS_EXECUTION_MODE=flat
+        # branches below -- a forced flat RHS mode
         # request is still subject to it, since this route fires every RHS
         # step and the other outer_parallel_active-aware call sites in this
         # codebase (density/control/thermal callbacks, dynamic effectors)
@@ -1991,6 +1959,11 @@ end
 function _initialize_gram_isolated_pool_buffers!(p)
     empty!(p.shared_buffers.gram_isolated_pool_models)
     empty!(p.shared_buffers.gram_isolated_pool_locks)
+    empty!(p.shared_buffers.gram_route_trials)
+    p.shared_buffers.gram_batches_seen[] = 0
+    p.shared_buffers.gram_pool_build_s[] = NaN
+    p.shared_buffers.gram_serial_batch_s[] = Inf
+    p.shared_buffers.gram_step_pending[] = nothing
     return nothing
 end
 
@@ -2782,7 +2755,7 @@ function _initialize_articulated_runtimes!(p)
     p.shared_buffers.articulated_live_loads[] = any_art && args.simulation_settings.articulated_live_pose_loads
     if any_art && _rhs_env_config(p).execution_mode == :flat_constellation_effector_queue
         throw(ArgumentError(
-            "SPACEAGORA_RHS_EXECUTION_MODE=flat is not supported with articulated spacecraft; use auto, serial or satellite."
+            "A forced flat RHS plan is not supported with articulated spacecraft; use auto, serial or satellite."
         ))
     end
     return nothing
@@ -2886,7 +2859,7 @@ function _initialize_attachment_runtimes!(p)
     p.shared_buffers.attachments_present[] = any_att
     if any_att && _rhs_env_config(p).execution_mode == :flat_constellation_effector_queue
         throw(ArgumentError(
-            "SPACEAGORA_RHS_EXECUTION_MODE=flat is not supported with compliant attachments; use auto, serial or satellite."
+            "A forced flat RHS plan is not supported with compliant attachments; use auto, serial or satellite."
         ))
     end
     return nothing
@@ -2972,42 +2945,6 @@ function _prepare_run_execution_policy!(p, u_start, args)
     # Auto-calibration: time candidate execution plans before the solve and pin the
     # fastest one for the duration.  No-ops when budget <= 1, SPACEAGORA_RHS_CALIBRATE=off,
     # or a cached result already exists for this machine + scenario signature.
-    # The native-lock Amdahl bound for this solve.
-    #
-    # THE DENOMINATOR IS THE WHOLE DIFFICULTY. What bounds inner width is the
-    # fraction of an RHS EVALUATION spent holding the shared native lock,
-    # because that is the part a wider split cannot divide. Dividing instead by
-    # the solve's wall clock folds in the solver spine, the callbacks and the
-    # saving path -- work that has nothing to do with the RHS split -- and
-    # understates it by two orders of magnitude. Measured on a live-GRAM solve:
-    # hold over RHS time is 0.89, hold over solve wall is 0.008, and only the
-    # first is a statement about what widening the RHS can achieve. A first
-    # version of this took the wall-clock ratio and the cap never engaged on the
-    # one workload it exists for.
-    #
-    # `probe_contention_inputs!` measures exactly that ratio over warm passes,
-    # so the ceiling is derived from it rather than from the lock counters'
-    # running totals. A failed or invalid probe applies no constraint: "not
-    # measured" and "no constraint" must reach the same place, since a bound
-    # invented from a failed measurement is worse than none.
-    if _rhs_lock_width_cap_enabled()
-        contention = try
-            probe_contention_inputs!(
-                p, u_start, args;
-                k = 5,
-                t_step = Float64(args.mission_configuration.mission_time) / 8)
-        catch err
-            @debug "Lock width cap: contention probe failed; no constraint." exception=err
-            nothing
-        end
-        if contention !== nothing && contention.valid
-            rho = SimulationModel.ParallelCost.lock_duty_cycle(contention, 1)
-            if rho >= _rhs_lock_cap_floor_rho()
-                p.shared_buffers.rhs_width_ceiling[] = max(1, ceil(Int, 1.0 / rho))
-            end
-        end
-    end
-
     # Per-solve refresh of the multibody parallel mode the per-satellite
     # decision reads (see _multibody_parallel_mode).
     SimulationModel.DynamicEffectors.AerodynamicEffectors.refresh_multibody_parallel_mode!()

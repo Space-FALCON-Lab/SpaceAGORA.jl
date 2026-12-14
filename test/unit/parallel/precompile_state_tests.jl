@@ -24,7 +24,7 @@ using SpaceAGORA
 # write/generation counters that only ever count up.
 const PS_VOLATILE = Set(["_NATIVE_LOCK_RESET_NS", "_native_lock_entry_ns", "_native_lock_entry_site",
                          "_native_lock_entry_wait_ns", "_ATOMIC_WRITE_COUNTER",
-                         "_MACHINE_CONSTANTS_GENERATION", "_SPICE_KERNEL_POOL_GENERATION"])
+                         "_SPICE_KERNEL_POOL_GENERATION"])
 
 function ps_describe(v)
     v isa Base.RefValue && return isassigned(v) ? "Ref " * repr(v[]; context = :limit => true) : "Ref #undef"
@@ -60,8 +60,7 @@ topology_at_load = SpaceAGORA.ParallelProfiles._TOPOLOGY_CACHE[]
 
 # The workload, exactly as the precompile block runs it, then its reset.
 SpaceAGORA._run_spaceagora_precompile_workload()
-SpaceAGORA._warm_campaign("SPACEAGORA_CAMPAIGN_PLANNER" => "predictive")
-SpaceAGORA._warm_campaign()
+SpaceAGORA._warm_campaign_entry()
 SpaceAGORA.SimulationCampaigns._warm_campaign_dispatchers()
 filled = SpaceAGORA.ParallelProfiles._TOPOLOGY_CACHE[] !== nothing
 SpaceAGORA.SimulationModel.Planets._reset_furnished_kernels!()
@@ -89,9 +88,7 @@ function ps_run(env::Pair...)
 end
 
 @testset "the precompile workload leaves no process or host state behind" begin
-    ok, out = ps_run("SPACEAGORA_CORE_BUDGET" => "3",
-                     "SPACEAGORA_PARALLEL_POLICY_PERSISTENT_HINTS" => "0",
-                     "SPACEAGORA_PARALLEL_POLICY_STATE_PERSIST" => "0")
+    ok, out = ps_run("SPACEAGORA_CORE_BUDGET" => "3")
     @test ok
     ok || println(out)
     # A fresh process starts with no topology reading ...
@@ -109,17 +106,13 @@ end
 @testset "the reset clears the caches a run fills" begin
     PP = SpaceAGORA.ParallelProfiles
     SE = SpaceAGORA.SimulationEngine
-    PPol = SpaceAGORA.SimulationModel.ParallelPolicy
     PP.machine_topology()
     SE._calib_machine_label()
-    PPol.hint_overhead_ns()
     @test PP._TOPOLOGY_CACHE[] !== nothing
     @test !isempty(SE._CALIB_MACHINE_LABEL[])
-    @test PPol._HINT_OVERHEAD_NS[] >= 0.0
     SpaceAGORA._reset_process_local_state!()
     @test PP._TOPOLOGY_CACHE[] === nothing
     @test isempty(SE._CALIB_MACHINE_LABEL[])
-    @test PPol._HINT_OVERHEAD_NS[] == -1.0
     # A changed override is read on the next use.
     withenv("SPACEAGORA_CORE_BUDGET" => "5") do
         @test PP.usable_core_budget() == 5

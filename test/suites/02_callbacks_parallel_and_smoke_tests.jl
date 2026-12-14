@@ -1327,20 +1327,6 @@ end
     @test !SimulationEngine.probe_contention_inputs!(p_late, u_late, args_late; k = 2, t_step = 1.0).valid
 end
 
-@testset "Contention probe: the width cap reaches it" begin
-    # The cap logs a failed probe at debug level and runs on without a
-    # constraint, so a broken call (a renamed or removed keyword) would leave
-    # every run succeeding. A cap-on solve must not log that failure.
-    args_cap, _, _ = _contention_probe_case((InverseSquaredJ2GravityModel(),))
-    logger = Test.TestLogger(min_level = Logging.Debug)
-    withenv("SPACEAGORA_RHS_LOCK_WIDTH_CAP" => "1") do
-        Logging.with_logger(logger) do
-            run_simulation(args_cap)
-        end
-    end
-    @test !any(r -> occursin("contention probe failed", string(r.message)), logger.logs)
-end
-
 @testset "Successive-halving sweep" begin
     # The sweep now eliminates candidates in rounds instead of giving every one
     # the full timed block. What must hold is that it still returns a plan drawn
@@ -1618,7 +1604,7 @@ end
                 # honouring whichever landed last.
                 SimulationEngine._rhs_calib_store!(test_sig, flat_plan, 0.9e6)
                 flipped = SimulationEngine._rhs_calib_lookup(test_sig)
-                @test flipped == (SimulationEngine._rhs_calibrate_cache_heuristic() ? :heuristic : nothing)
+                @test flipped == :heuristic
 
                 # A plan pinned over the heuristic entry is stored as a fresh pin.
                 SimulationEngine._rhs_calib_store!(test_sig, flat_plan, 0.9e6)

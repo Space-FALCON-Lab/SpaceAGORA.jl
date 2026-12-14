@@ -128,9 +128,6 @@ end
     withenv("SPACEAGORA_RHS_CALIBRATE_OVERRIDE_MARGIN" => "x") do
         @test_throws ArgumentError _R6_SE._rhs_calibrate_override_margin()
     end
-    withenv("SPACEAGORA_RHS_CALIBRATE_TIE_MARGIN" => "x") do
-        @test_throws ArgumentError _R6_SE._rhs_calibrate_tie_margin()
-    end
     withenv("SPACEAGORA_RHS_CALIBRATE_MIN_SOLVE_S" => "x") do
         @test_throws ArgumentError _R6_SE._rhs_calibrate_min_solve_seconds()
     end
@@ -142,18 +139,6 @@ end
     end
     withenv("SPACEAGORA_RHS_CALIBRATE_REVERIFY_SHARE" => "0.25") do
         @test _R6_SE._rhs_calibrate_reverify_share() == 0.25
-    end
-    withenv("SPACEAGORA_RHS_CALIBRATE_SCORE" => "best") do
-        @test _R6_SE._rhs_calibrate_score_statistic() === :min
-    end
-    withenv("SPACEAGORA_RHS_CALIBRATE_SCORE" => "bogus") do
-        @test_throws ArgumentError _R6_SE._rhs_calibrate_score_statistic()
-    end
-    withenv("SPACEAGORA_RHS_CALIBRATE_HEURISTIC_VOTES" => "abc") do
-        @test _R6_SE._rhs_calibrate_heuristic_votes_needed() == 3
-    end
-    withenv("SPACEAGORA_RHS_CALIBRATE_HEURISTIC_VOTES" => "0") do
-        @test _R6_SE._rhs_calibrate_heuristic_votes_needed() == 1
     end
     withenv("SPACEAGORA_RHS_CALIBRATE_SCHEDULERS" => "dynamic, static") do
         @test _R6_SE._rhs_calibrate_schedulers() == Symbol[:dynamic, :static]
@@ -241,7 +226,7 @@ end
     effs = args_v.dynamics_model.dynamic_effectors
     dir = mktempdir()
     try
-        withenv_plan("SPACEAGORA_RHS_CALIBRATE" => "force", "SPACEAGORA_RHS_CALIBRATE_N_WARMUP" => "1", "SPACEAGORA_RHS_CALIBRATE_N_TIMED" => "2", "SPACEAGORA_RHS_CALIBRATE_INTERLEAVE" => "1", "SPACEAGORA_RHS_CALIBRATE_SCORE" => "min", "SPACEAGORA_RHS_CALIBRATE_OVERRIDE_MARGIN" => "0.0", "SPACEAGORA_HARMONICS_BATCH_MIN_SATS_PER_WORKER" => "1", "SPACEAGORA_RHS_CALIBRATION_PATH" => joinpath(dir, "sweep.toml"); adaptive = false) do
+        withenv_plan("SPACEAGORA_RHS_CALIBRATE" => "force", "SPACEAGORA_RHS_CALIBRATE_N_WARMUP" => "1", "SPACEAGORA_RHS_CALIBRATE_N_TIMED" => "2", "SPACEAGORA_RHS_CALIBRATE_OVERRIDE_MARGIN" => "0.0", "SPACEAGORA_HARMONICS_BATCH_MIN_SATS_PER_WORKER" => "1", "SPACEAGORA_RHS_CALIBRATION_PATH" => joinpath(dir, "sweep.toml"); adaptive = false) do
             _r6_reset_calib_cache!()
             # The sweep itself, verbose: the ladder print-out and the ranking.
             plan, elapsed, verdict, rival_ns, rival_plan = _R6_SE._run_rhs_sweep!(p_v, u_v, effs, true, args_v)
@@ -405,13 +390,12 @@ end
     end
 end
 
-@testset "R6 coverage: lock width cap and identification inside a solve" begin
+@testset "R6 coverage: identification inside a solve" begin
     args_s, _, _ = _r6_fixture(mission_time = 60.0)
     dir = mktempdir()
     try
         withenv(
             "SPACEAGORA_RHS_CALIBRATE" => "off",
-            "SPACEAGORA_RHS_LOCK_WIDTH_CAP" => "1",
             "SPACEAGORA_RHS_IDENTIFY" => "1",
             "SPACEAGORA_RHS_IDENTIFY_ROUNDS" => "2",
             "SPACEAGORA_RHS_IDENTIFY_MIN_RATIO" => "0.001",
@@ -419,7 +403,6 @@ end
             "SPACEAGORA_HARMONICS_BATCH_MIN_SATS_PER_WORKER" => "1",
             "SPACEAGORA_RHS_CALIBRATION_PATH" => joinpath(dir, "solve.toml"),
         ) do
-            @test _R6_SE._rhs_lock_width_cap_enabled()
             @test_nowarn run_simulation(args_s)
             @test !isfile(joinpath(dir, "solve.toml"))
         end

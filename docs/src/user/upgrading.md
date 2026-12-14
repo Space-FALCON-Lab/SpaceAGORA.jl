@@ -78,6 +78,17 @@ so there is nothing to calibrate:
 - `PredictivePlannerConfig`, `PredictivePlan`, `PredictivePlanning` and
   `predictive_plan` are no longer exported from `SimulationCampaigns`.
 
+### RHS calibration knobs removed
+
+The pre-solve plan sweep no longer reads these variables, all of which were off
+or had no effect at their defaults: `SPACEAGORA_RHS_CALIBRATE_SEED_TOPK`,
+`..._SEED_DISAGREE_MARGIN`, `..._SEED_ACCEPT_WINNER`, `..._TIE_MARGIN`,
+`..._INTERLEAVE`, `..._SCORE`, `..._SKIP_RATIO`, `..._PIN_MARGIN`,
+`..._HEURISTIC_VOTES`, `..._CACHE_HEURISTIC`, `SPACEAGORA_RHS_LOCK_WIDTH_CAP`
+and `SPACEAGORA_RHS_LOCK_CAP_FLOOR_RHO`. The sweep is unchanged at defaults.
+Setting one warns once per process and is ignored. Calibration stores that
+carry the `sweep_seeded` field still load; the field is not written again.
+
 ### Maneuver corrections
 
 These corrections are new in 0.7.1.

@@ -328,6 +328,7 @@ end
         Vector{Union{Nothing, SimulationModel.GramTrackCache}}
     @test fieldtype(shared_buffers_type, :gram_isolated_pool_models) ==
         Vector{SimulationModel.GRAMAtmosphereModel}
+    @test fieldtype(shared_buffers_type, :gram_route_trials) == Dict{Int, Any}
     @test fieldtype(shared_buffers_type, :harmonics_workspaces) ==
         Vector{Union{Nothing, Dict{UInt, SimulationModel.HarmonicsScratchWorkspace}}}
     @test fieldtype(shared_buffers_type, :nbody_workspaces) ==
@@ -493,7 +494,7 @@ end
     @test Core.eval(sandbox, :(Base.isexported(SpaceAGORA, :run_monte_carlo)))
 
     result = Core.eval(sandbox, quote
-        SpaceAGORA.run_monte_carlo(10:12; threads=1) do seed
+        SpaceAGORA.run_monte_carlo(SpaceAGORA.MonteCarloSpec(seeds=10:12, threads=1)) do seed
             seed + 1
         end
     end)
@@ -516,9 +517,11 @@ end
     @test length(mixed.failed) == 1
     @test mixed.failed[1].seed == 2
 
-    @test_throws ArgumentError Core.eval(sandbox, :(
+    # `threads=` was removed: it is ignored, and the policy picks the width.
+    ignored = Core.eval(sandbox, :(
         SpaceAGORA.run_monte_carlo(identity, 1:1; threads=Threads.nthreads() + 1)
     ))
+    @test [sample.value for sample in ignored.samples] == [1]
 end
 
 @testset "Root Environment Contract" begin
@@ -611,7 +614,6 @@ end
     @test occursin("include(joinpath(@__DIR__, \"precompile_workload.jl\"))", spaceagora_src)
 
     @test occursin("@compile_workload", precompile_src)
-    @test occursin("parse_parallel_profile(\"R2\")", precompile_src)
     @test occursin("simulation_engine_config_from_env", precompile_src)
     @test occursin("run_simulation(engine_config, args; return_solution=true)", precompile_src)
     @test occursin("SimpleEphemeridesModel()", precompile_src)
@@ -625,7 +627,7 @@ end
     @test nameof(typeof(precompile_args.environment_model.density_model)) == :ExponentialAtmosphereModel
     @test nameof(typeof(precompile_args.environment_model.ephemerides_model)) == :SimpleEphemeridesModel
     @test precompile_args.simulation_settings.results === false
-    @test SpaceAGORA._SPACEAGORA_PRECOMPILE_ENV["SPACEAGORA_PARALLEL_PROFILE"] == "R2"
+    @test !haskey(SpaceAGORA._SPACEAGORA_PRECOMPILE_ENV, "SPACEAGORA_PARALLEL_PROFILE")
 
     precompile_solution = SpaceAGORA._run_spaceagora_precompile_workload(workspace=tempdir())
     @test precompile_solution !== nothing

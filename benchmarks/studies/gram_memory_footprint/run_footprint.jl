@@ -68,14 +68,10 @@ end
 path here is the same path the S2 scenario measured."""
 function path_env(path::String)::Vector{Pair{String, String}}
     base = Pair{String, String}[
-        "SPACEAGORA_RHS_EXECUTION_MODE" => "serial",
+        # The worker is one Julia thread, so the policy has nothing to thread.
         "SPACEAGORA_HARMONICS_BATCH_ENABLED" => "0",
-        "SPACEAGORA_EFFECTOR_PARALLEL" => "off",
-        "SPACEAGORA_OUTER_PARALLEL_ACTIVE" => "0",
-        "SPACEAGORA_PARALLEL_POLICY_ADAPTIVE" => "0",
         "SPACEAGORA_RHS_CALIBRATE" => "off",
         "SPACEAGORA_INNER_THREAD_BUDGET" => "1",
-        "SPACEAGORA_DENSITY_CALLBACK_PARALLEL" => "off",
     ]
     if path == "gram_point"
         # Direct native point density: no per-step freeze, no cache. This is the

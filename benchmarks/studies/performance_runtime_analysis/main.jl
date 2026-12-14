@@ -4,16 +4,6 @@ const SPICE_PATH = joinpath(REPO_ROOT, "data/GRAMSuite.jl/GRAM Suite 2.0", "SPIC
 const EARTH_HARMONICS_FILE = joinpath(REPO_ROOT, "data/planets/gravity", "EarthGGM05C.csv")
 const EARTH_GRAM_SURROGATE_FILE = joinpath(REPO_ROOT, "data", "planets", "gram_surrogate", "earth_surrogate.jls")
 const PERF_BASELINE_SCENARIO = "single_j2"
-const _PERF_POLICY_ENV_NAMES = (
-    "SPACEAGORA_OUTER_PARALLEL_ACTIVE",
-    "SPACEAGORA_DENSITY_CALLBACK_PARALLEL",
-    "SPACEAGORA_CONTROL_CALLBACK_PARALLEL",
-    "SPACEAGORA_MULTIBODY_PARALLEL",
-)
-const _PERF_POLICY_ENV_BASELINE = Dict{String, Union{Nothing, String}}(
-    name => (haskey(ENV, name) ? String(ENV[name]) : nothing)
-    for name in _PERF_POLICY_ENV_NAMES
-)
 const _PERF_THREADS_BACKEND_WARNING_EMITTED = Ref(false)
 
 # Use the prepared caller environment and the package's canonical module identities.

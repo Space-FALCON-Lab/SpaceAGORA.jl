@@ -24,6 +24,7 @@ using Test
 using StaticArrays
 using ComponentArrays
 using SpaceAGORA
+include(joinpath(@__DIR__, "..", "..", "helpers", "withenv_plan.jl"))
 using SpaceAGORA.SimulationModel
 
 const SM_ABP = SpaceAGORA.SimulationModel
@@ -115,8 +116,6 @@ function abp_env(mode::String, budget::Int)
         "SPACEAGORA_EFFECTOR_FLAT_MIN_EFFECTORS" => "1",
         "SPACEAGORA_DENSITY_FREEZE_PER_STEP" => nothing,
         "SPACEAGORA_VACUUM_GRAM_CACHE" => nothing,
-        "SPACEAGORA_PARALLEL_POLICY_PERSISTENT_HINTS" => "0",
-        "SPACEAGORA_PARALLEL_POLICY_STATE_PERSIST" => "0",
     ]
 end
 
@@ -131,7 +130,7 @@ function abp_derivative(args, mode::String, budget::Int, t::Float64)
     p = ODEParams(n_sats=n_sats, args=args)
     SE_ABP._initialize_save_cache_buffers!(p)
     SE_ABP._initialize_heat_rate_buffers!(p)
-    taken = withenv(abp_env(mode, budget)...) do
+    taken = withenv_plan(abp_env(mode, budget)...) do
         plan = SE_ABP._rhs_execution_plan(args, p, args.dynamics_model.dynamic_effectors, n_sats)
         SE_ABP.spacecraft_dynamics!(du, u, p, t)
         plan.mode
@@ -307,7 +306,7 @@ end
     # per-satellite sampler called directly on the same state. These are the
     # values the aero effector then reads, so a difference here would be a
     # difference in the force even if the wrench code were untouched.
-    withenv(abp_env("flat", max(1, min(4, Threads.nthreads())))...) do
+    withenv_plan(abp_env("flat", max(1, min(4, Threads.nthreads())))...) do
         SE_ABP._prefill_environment_samples!(p, 0.0, u.sc; atmosphere=true)
     end
     batched_rho = copy(p.shared_buffers.densities[1:n_sats])
@@ -316,7 +315,7 @@ end
 
     mismatches = 0
     for i in 1:n_sats
-        sample = withenv(abp_env("satellite", 1)...) do
+        sample = withenv_plan(abp_env("satellite", 1)...) do
             SE_ABP.sample_atmosphere(u.sc[i], p, i, 0.0; write_buffers=false)
         end
         abp_bits(batched_rho[i]) === abp_bits(sample.rho_kg_m3) || (mismatches += 1)

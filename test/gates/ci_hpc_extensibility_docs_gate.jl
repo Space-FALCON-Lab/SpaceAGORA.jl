@@ -33,7 +33,6 @@ api_doc = read(joinpath(REPO_ROOT, "docs", "src", "public_api_policy.md"), Strin
 for marker in (
     "SPACEAGORA_PERF_PROCS",
     "SPACEAGORA_PERF_WORKER_PROJECT",
-    "SPACEAGORA_PARALLEL_POLICY_STATE_PATH",
     "shared depot",
     "scripts/hpc/slurm_process_runtime_analysis.sh",
 )

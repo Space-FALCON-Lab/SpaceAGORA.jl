@@ -32,29 +32,29 @@ Three environment variables control them:
 |---|---|
 | `SPACEAGORA_PERF_PROCS` | how many process workers a benchmark or study launcher starts |
 | `SPACEAGORA_PERF_WORKER_PROJECT` | the Julia project the workers are started with |
-| `SPACEAGORA_PERF_MACHINE_LABEL` | the machine label that persistent hint signatures include |
+| `SPACEAGORA_PERF_MACHINE_LABEL` | the machine label recorded with the calibration store and the benchmark rows |
 
 Use `.`, the root project, as the worker project unless you have a reason to
 start the workers in another environment.
 
 ## Process backend for campaigns
 
-In a library campaign, the parallel flag lets the planner choose among the
-eligible routes. `run_constellation_ensemble` works out what it needs to know
-about the workload from its configuration. A plain `run_monte_carlo` callback
-tells the planner much less, so without explicit `route_features`,
-`parallel=true` keeps the work inside the coordinator process. A process route
+In a library campaign, the planner chooses among the eligible routes.
+`run_constellation_ensemble` works out what it needs to know about the workload
+from its configuration. A plain `run_monte_carlo` callback tells the planner
+much less, so without explicit `route_features` it keeps the work inside the
+coordinator process. A process route
 also needs workload metadata and workers that already have the callback's
 definitions, dependencies and assets: starting the pool does not copy functions
 or state from `Main` to the workers.
 
-For example, once your study defines `make_config_for_seed`, this fragment asks
-for parallel execution but does not by itself ask for process workers:
+For example, once your study defines `make_config_for_seed`, this fragment does
+not by itself ask for process workers:
 
 ```julia
 using SpaceAGORA
 
-result = run_monte_carlo(1:100; parallel=true) do seed
+result = run_monte_carlo(1:100) do seed
     run_simulation(make_config_for_seed(seed); return_solution=true)
 end
 ```
@@ -80,7 +80,7 @@ walks through this route. It is separate from the `addprocs`-based benchmark
 route above: it needs neither `SPACEAGORA_PERF_PROCS` nor a worker project,
 because the pool starts its workers in the coordinator's own active project.
 
-Two settings decide how outer and inner parallel work share a machine's threads
+One setting decides how outer and inner parallel work share a machine's threads
 once a route is chosen:
 
 - `SPACEAGORA_HARMONICS_BATCH_ALLOW_WITH_OUTER` (default `0`). The batched
@@ -89,35 +89,17 @@ once a route is chosen:
   parallelism (`:threads` or `:process`) is active, instead of starting a nested
   batch that would compete with the outer split. Turn it on only after you have
   measured that splitting the thread budget helps your workload.
-- `SPACEAGORA_DENSITY_CALLBACK_PARALLEL` (`off`, `auto` or `on`; default `auto`).
-  Native GRAM is serialized behind a process-wide lock whatever the thread
-  count, while the GRAM surrogate needs no lock, so under `auto` the native
-  model needs a larger thread budget than the surrogate before the density
-  callback uses threads.
-  [Parallel Execution](user/parallel_execution.md) gives the full set of
-  controls.
 
-## Reproducible hint state
+[Parallel Execution](user/parallel_execution.md) gives the full set of
+controls.
 
-The parallel policy can keep persistent hints between runs. These variables
-control it:
+## Reproducible routing
 
-- `SPACEAGORA_PARALLEL_POLICY_PERSISTENT_HINTS`
-- `SPACEAGORA_PARALLEL_POLICY_STATE_PERSIST`
-- `SPACEAGORA_PARALLEL_POLICY_STATE_RESET`
-- `SPACEAGORA_PARALLEL_POLICY_STATE_PATH`
-- `SPACEAGORA_PARALLEL_POLICY_HINT_EXPLORATION`
-- `SPACEAGORA_PARALLEL_POLICY_HINT_MIN_SAMPLES`
-
-To keep route and hint decisions the same across repeated benchmark runs:
-
-1. Fix the route and policy controls for the run, such as
-   `SPACEAGORA_PERF_PARALLEL_BACKEND`, `SPACEAGORA_PERF_OUTER_ROUTE_ADAPTIVE`
-   and `SPACEAGORA_PARALLEL_POLICY_ADAPTIVE`.
-2. Set a fixed `SPACEAGORA_PERF_MACHINE_LABEL`.
-3. Set `SPACEAGORA_PARALLEL_POLICY_STATE_PATH`, so that repeated jobs reuse the
-   same hint file on purpose rather than through the default path.
-4. Use `SPACEAGORA_PARALLEL_POLICY_STATE_RESET=1` only for cold-start studies.
+To keep route decisions the same across repeated benchmark runs, fix the
+machine the planner sees (`SPACEAGORA_CORE_BUDGET`,
+`SPACEAGORA_MEMORY_BUDGET_GB`, `SPACEAGORA_PERF_PROCS`) and set a fixed
+`SPACEAGORA_PERF_MACHINE_LABEL`. The harness pins a route through an internal
+forced plan, not an environment variable.
 
 ## Shared depot
 
@@ -137,7 +119,7 @@ The repository has two launcher scripts:
   machine with process workers;
 - `scripts/hpc/slurm_process_runtime_analysis.sh`, a starting point for a
   site-specific Slurm job script. It sets the worker project, a machine label,
-  an explicit hint-file path and a writable depot path for the job.
+  and a writable depot path for the job.
 
 Both are Unix shell scripts. On Windows, set the same environment variables in
 PowerShell or `cmd.exe` and run the Julia CLI entry point directly.
@@ -152,7 +134,6 @@ dependencies available.
 Supported distributed use is:
 
 - process-worker benchmark and study runs;
-- reproducible persistent-hint state for tuning the parallel policy;
 - the self-starting process backend (`SpaceAGORA.ParallelProcess`) for
   `run_constellation_ensemble` campaigns, and for `run_monte_carlo` campaigns
   given `route_features` and prepared workers.

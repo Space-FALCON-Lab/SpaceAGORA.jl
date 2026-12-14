@@ -189,7 +189,7 @@ end
 
     @testset "Monte Carlo campaign writes samples, manifest and page" begin
         campaign = mktempdir()
-        result, page = run_monte_carlo_visualization(_sample_args, [1, 2], campaign; threads=1, max_frames=200)
+        result, page = run_monte_carlo_visualization(_sample_args, [1, 2], campaign; max_frames=200)
         @test length(result.successful) == 2
         @test isfile(page) && page == joinpath(campaign, "ensemble_viewer.html")
         @test isfile(joinpath(campaign, "sample_0001", "simulation_results_scene.json"))

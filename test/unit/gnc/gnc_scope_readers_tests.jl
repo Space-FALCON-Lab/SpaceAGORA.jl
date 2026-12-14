@@ -7,6 +7,7 @@
 # also give the same bits.
 module GNCScopeReadersTests
 using Test, StaticArrays, LinearAlgebra, SpaceAGORA
+include(joinpath(@__DIR__, "..", "..", "helpers", "withenv_plan.jl"))
 using DiffEqCallbacks: PresetTimeCallback
 import DiffEqBase
 const SM = SpaceAGORA.SimulationModel
@@ -16,7 +17,7 @@ const Z3 = SVector(0.0, 0.0, 0.0)
 const PLANET = SM.make_no_gram_planet(:earth)
 
 # The right-hand side on one thread, so the hook counters need no locks.
-serial(f) = withenv(f, "SPACEAGORA_RHS_EXECUTION_MODE" => "serial")
+serial(f) = withenv_plan(f, "SPACEAGORA_RHS_EXECUTION_MODE" => "serial")
 
 # A run with the member lists switched off: every model's hooks are called for
 # every spacecraft, as before 0.7.0.

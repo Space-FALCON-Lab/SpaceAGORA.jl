@@ -467,7 +467,7 @@ end
     # says the per-satellite body is light, and `:on` overrides it either way.
     # See density_model_work_is_heavy for what "light" costs here.
     policy = ParallelPolicy.thread_policy_decision(
-        num_sats;
+        num_sats, penv;
         mode=mode,
         threshold=env.density_thread_threshold,
         outer_active=outer_active,
@@ -475,7 +475,6 @@ end
         heavy_only=true,
         heavy_work=heavy_work,
         source=source,
-        env=penv
     )
     return (use_threads=policy.use_threads, allotment=policy.allotment, mode=mode, policy_applied=true)
 end
@@ -505,13 +504,12 @@ end
         return (use_threads=false, allotment=1, mode=mode, policy_applied=false)
     end
     policy = ParallelPolicy.thread_policy_decision(
-        num_sats;
+        num_sats, penv;
         mode=mode,
         threshold=env.control_thread_threshold,
         outer_active=outer_active,
         allow_with_outer=allow_with_outer,
         source=:control_callback,
-        env=penv
     )
     return (use_threads=policy.use_threads, allotment=policy.allotment, mode=mode, policy_applied=true)
 end
@@ -548,7 +546,7 @@ end
     outer_active = penv === nothing ? _callback_outer_parallel_hint() : penv.outer_parallel_active
     allow_with_outer = env.thermal_allow_with_outer
     policy = ParallelPolicy.thread_policy_decision(
-        num_sats;
+        num_sats, penv;
         mode=mode,
         threshold=env.thermal_thread_threshold,
         outer_active=outer_active,
@@ -556,7 +554,6 @@ end
         heavy_only=true,
         heavy_work=heavy_work,
         source=:thermal_callback,
-        env=penv
     )
     return (use_threads=policy.use_threads, allotment=policy.allotment, mode=mode, policy_applied=true)
 end

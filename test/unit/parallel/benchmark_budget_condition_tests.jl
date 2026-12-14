@@ -206,23 +206,23 @@ end
     a, b = env("predictive"), env("predictive_nocalib")
     @test b["SPACEAGORA_RHS_CALIBRATE"] == "off"
     @test a["SPACEAGORA_RHS_CALIBRATE"] == "auto"
-    legacy = ("SPACEAGORA_RHS_REGION_WIDTH", "SPACEAGORA_RHS_CALIBRATE_CONFIRM", "SPACEAGORA_RHS_CALIBRATE_SWEEP_NS_FLOOR")
+    legacy = ("SPACEAGORA_RHS_REGION_WIDTH", "SPACEAGORA_RHS_CALIBRATE_SWEEP_NS_FLOOR")
     @test !any(haskey(a, k) for k in legacy)   # `predictive` runs on the library defaults
     @test b["SPACEAGORA_RHS_REGION_WIDTH"] == "auto"   # nocalib keeps its earlier meaning
     @test foldl(delete!, ("SPACEAGORA_RHS_CALIBRATE", legacy...); init=copy(b)) ==
           delete!(copy(a), "SPACEAGORA_RHS_CALIBRATE")
 end
 
-@testset "predictive_notuner pins the former confirm/floor defaults and turns the tuner off" begin
+@testset "predictive_notuner pins the former floor default and turns the tuner off" begin
     specs = ppc_mode_specs()
     cfg = PPCConfig(process_workers=4)
     env(m) = Dict(ppc_mode_env_pairs(specs[m], cfg))
     a, b = env("predictive"), env("predictive_notuner")
     @test b["SPACEAGORA_RHS_REGION_WIDTH"] == "off"
-    @test b["SPACEAGORA_RHS_CALIBRATE_CONFIRM"] == "0"
+    @test !haskey(b, "SPACEAGORA_RHS_CALIBRATE_CONFIRM")   # confirmation has no setting
     @test b["SPACEAGORA_RHS_CALIBRATE_SWEEP_NS_FLOOR"] == "0"
     @test b["SPACEAGORA_RHS_CALIBRATE"] == "auto"
-    @test foldl(delete!, ("SPACEAGORA_RHS_REGION_WIDTH", "SPACEAGORA_RHS_CALIBRATE_CONFIRM",
+    @test foldl(delete!, ("SPACEAGORA_RHS_REGION_WIDTH",
                           "SPACEAGORA_RHS_CALIBRATE_SWEEP_NS_FLOOR"); init=copy(b)) == a
 end
 
@@ -242,17 +242,15 @@ end
     cfg = PPCConfig(process_workers=4)
     env(m) = Dict(ppc_mode_env_pairs(specs[m], cfg))
     a, c, l = env("predictive_notuner"), env("predictive_notuner_confirm"), env("predictive_legacy")
-    @test c["SPACEAGORA_RHS_CALIBRATE_CONFIRM"] == "1"
     @test c["SPACEAGORA_RHS_CALIBRATE_SWEEP_NS_FLOOR"] == "1"
     @test c["SPACEAGORA_RHS_REGION_WIDTH"] == "off"
     @test l["SPACEAGORA_RHS_REGION_WIDTH"] == "auto"
-    @test l["SPACEAGORA_RHS_CALIBRATE_CONFIRM"] == "0"
     @test l["SPACEAGORA_RHS_CALIBRATE_SWEEP_NS_FLOOR"] == "0"
-    # legacy is the former notuner-less, confirm-less arm: same env as predictive_notuner but for the tuner
+    # legacy is the former notuner-less arm: same env as predictive_notuner but for the tuner
     @test merge(l, Dict("SPACEAGORA_RHS_REGION_WIDTH" => "off")) == a
     # `predictive` (library defaults) equals notuner_confirm once those values are made explicit
     p = env("predictive")
-    @test merge(p, Dict("SPACEAGORA_RHS_REGION_WIDTH" => "off", "SPACEAGORA_RHS_CALIBRATE_CONFIRM" => "1",
+    @test merge(p, Dict("SPACEAGORA_RHS_REGION_WIDTH" => "off",
                         "SPACEAGORA_RHS_CALIBRATE_SWEEP_NS_FLOOR" => "1")) == c
 end
 

@@ -186,8 +186,8 @@ function ppc_mode_specs()::Dict{String, PPCModeSpec}
             allow_inner_with_outer=true,
             extra_env=["SPACEAGORA_RHS_REGION_WIDTH" => "off"]
         ),
-        # `predictive_notuner` plus the A/B confirmation of freshly pinned plans and the
-        # sweep_ns floor (the control arm is predictive_notuner + SWEEP_NS_FLOOR=1).
+        # `predictive_notuner` plus the sweep_ns floor. Confirmation of freshly
+        # pinned plans is part of every adaptive mode and has no setting.
         "predictive_notuner_confirm" => PPCModeSpec(
             name="predictive_notuner_confirm",
             profile="R7",
@@ -203,12 +203,11 @@ function ppc_mode_specs()::Dict{String, PPCModeSpec}
             scheduler="static",
             allow_inner_with_outer=true,
             extra_env=["SPACEAGORA_RHS_REGION_WIDTH" => "off",
-                       "SPACEAGORA_RHS_CALIBRATE_CONFIRM" => "1",
                        "SPACEAGORA_RHS_CALIBRATE_SWEEP_NS_FLOOR" => "1"]
         ),
-        # The former `predictive` default: region width tuner auto, no sweep_ns
-        # floor, no plan confirmation. Identical to `predictive` under the
-        # earlier library defaults, kept so that default can still be measured.
+        # The former `predictive` default: region width tuner auto and no
+        # sweep_ns floor. Plan confirmation can no longer be switched off, so
+        # this is no longer the earlier default.
         "predictive_legacy" => PPCModeSpec(
             name="predictive_legacy",
             profile="R7",
@@ -224,7 +223,6 @@ function ppc_mode_specs()::Dict{String, PPCModeSpec}
             scheduler="static",
             allow_inner_with_outer=true,
             extra_env=["SPACEAGORA_RHS_REGION_WIDTH" => "auto",
-                       "SPACEAGORA_RHS_CALIBRATE_CONFIRM" => "0",
                        "SPACEAGORA_RHS_CALIBRATE_SWEEP_NS_FLOOR" => "0"]
         ),
         (("force_" * key) => PPCModeSpec(
@@ -324,13 +322,12 @@ function ppc_mode_env_pairs(
         put!("SPACEAGORA_INNER_THREAD_BUDGET", string(max(1, fld(Threads.nthreads(), outer_tasks))))
     end
     # The library defaults under the adaptive policy are now region-width tuner
-    # off, sweep_ns floor on, plan confirmation on (what `predictive` measures).
+    # off and sweep_ns floor on (what `predictive` measures).
     # Every other adaptive mode keeps its earlier meaning by pinning the former
     # defaults here; its own extra_env below still wins.
     if mode.policy_adaptive && mode.name != "predictive"
         put!("SPACEAGORA_RHS_REGION_WIDTH", "auto")
         put!("SPACEAGORA_RHS_CALIBRATE_SWEEP_NS_FLOOR", "0")
-        put!("SPACEAGORA_RHS_CALIBRATE_CONFIRM", "0")
     end
     for (k, v) in mode.extra_env
         put!(k, v)

@@ -26,26 +26,6 @@
 #                                     5% re-verification window is not shrunk by
 #                                     a cheap warm re-sweep (the first sweep in a
 #                                     process includes compilation)
-#   SPACEAGORA_RHS_CALIBRATE_CONFIRM  unset = on under the adaptive policy
-#                                     (SPACEAGORA_PARALLEL_POLICY_ADAPTIVE=1), off
-#                                     otherwise; 1/0 overrides either way -- when on, a pinned
-#                                     non-heuristic plan is A/B confirmed on real
-#                                     solves before it is kept: the next K solves
-#                                     of the signature run the pin, the following K
-#                                     the heuristic (K = CONFIRM_SOLVES, default 2),
-#                                     each timed as a whole solve. The pin is kept
-#                                     only if median(pin) < median(heuristic) *
-#                                     (1 - CONFIRM_MARGIN), else the row is demoted
-#                                     to the heuristic verdict. A re-sweep that
-#                                     pins a plan different from the kept one (or
-#                                     after a demotion) restarts confirmation;
-#                                     re-sweeps are suppressed while confirming.
-#                                     State is in memory only, so a new process
-#                                     re-confirms a loaded pin (the safe default).
-#   SPACEAGORA_RHS_CALIBRATE_CONFIRM_SOLVES  K per arm, integer >= 1 (default 2, an
-#                                     assumed value, not tuned)
-#   SPACEAGORA_RHS_CALIBRATE_CONFIRM_MARGIN  fraction in [0, 1) (default 0 =
-#                                     strictly faster; assumed, not tuned)
 #
 # The sweep covers (scheduler x allotment) for the flat route, not allotment
 # alone. The scheduler used to come from SPACEAGORA_PARALLEL_POLICY_INNER_SCHEDULER
@@ -429,6 +409,10 @@ function _rhs_calib_load!()::Nothing
             if ratios isa AbstractVector && !isempty(ratios) && all(x -> x isa Real && isfinite(x), ratios)
                 entry["pair_log_ratios"] = Float64.(ratios)
             end
+            confirm = get(row, "confirm_log_ratios", nothing)
+            if confirm isa AbstractVector && !isempty(confirm) && all(x -> x isa Real && isfinite(x), confirm)
+                entry["confirm_log_ratios"] = Float64.(confirm)
+            end
             _rhs_calib_cache[sig] = entry
         end
         return nothing
@@ -478,6 +462,10 @@ function _rhs_calib_save!()::Nothing
             # call-level noise data that nothing else records.
             ratios = get(e, "pair_log_ratios", nothing)
             (ratios isa AbstractVector && !isempty(ratios)) && (row["pair_log_ratios"] = ratios)
+            # The (pin, heuristic) whole-solve log ratios a confirmation has
+            # collected so far; it resumes from them in the next process.
+            confirm = get(e, "confirm_log_ratios", nothing)
+            (confirm isa AbstractVector && !isempty(confirm)) && (row["confirm_log_ratios"] = confirm)
             push!(rows, row)
         end
         payload = Dict{String, Any}(
@@ -541,48 +529,44 @@ function _rhs_stored_sweep_ns(prev, new::Float64, floor::Bool)::Float64
 end
 
 
-# ── A/B confirmation of a freshly pinned plan (opt-in) ───────────────────────
+# ── A/B confirmation of a freshly pinned plan ────────────────────────────────
 #
 # The sweep ranks arms from a handful of calls each and can pin a plan that is
 # slower than the heuristic over a whole solve (measured: +40% on 4096 sats at
 # 16 threads), and nothing else compares the pin against the heuristic.
-# Confirmation measures the pin against the
-# heuristic on real solves. State lives in memory only: samples are per-process
-# whole-solve wall times, a loaded pin without state simply re-enters
-# confirmation, and persisting a half-finished verdict would replay samples
-# taken under another process's conditions.
+# Confirmation does, on real solves, under the adaptive policy: the solves of a
+# pinned signature alternate pin, heuristic, heuristic, pin, ..., each (pin,
+# heuristic) pair giving r = log(pin / heuristic). At 8, 16, 32, 64 and 128
+# pairs ParallelCost.ci_verdict reads the sign-test interval of the r: wholly
+# below zero keeps the pin, wholly above log(0.95) or still undecided after the
+# last look demotes it to the heuristic.
+#
+# The ratios are stored in the row ("confirm_log_ratios"). A ratio is formed
+# inside one process, so a process-level effect (compilation, a bad allocation)
+# hits both of its solves and cancels; raw solve times from different processes
+# would not cancel. That is what lets a confirmation span processes, which it
+# must: a harness runs fewer solves per process than the 16 of the first look.
+# A pair whose second solve falls in another process is dropped.
 
-# Unset = on under the adaptive policy, off elsewhere; an explicit value wins.
-@inline _rhs_calibrate_confirm()::Bool =
-    SimulationModel.ParallelPolicy.parse_bool_env("SPACEAGORA_RHS_CALIBRATE_CONFIRM",
-        SimulationModel.ParallelPolicy.adaptive_policy_enabled())
-
-@inline function _rhs_calibrate_confirm_solves()::Int
-    raw = strip(_engine_env_get("SPACEAGORA_RHS_CALIBRATE_CONFIRM_SOLVES", ""))
-    isempty(raw) && return 2
-    v = tryparse(Int, raw)
-    (v === nothing || v < 1) && throw(ArgumentError(
-        "SPACEAGORA_RHS_CALIBRATE_CONFIRM_SOLVES must be an integer >= 1, got '$raw'"))
-    return v
+# Phase of a pin's confirmation, a function of its stored ratios alone. The
+# interval is valid only at the looks, so between them the phase is :confirming.
+function _rhs_confirm_phase(ratios::AbstractVector{<:Real})::Symbol
+    PC = SimulationModel.ParallelCost
+    n = length(ratios)
+    n in PC.CI_LOOKS || return :confirming
+    verdict = PC.ci_verdict(Float64.(ratios))
+    verdict === :challenger && return :kept
+    verdict === :incumbent && return :demoted
+    return n == last(PC.CI_LOOKS) ? :demoted : :confirming
 end
 
-@inline function _rhs_calibrate_confirm_margin()::Float64
-    raw = strip(_engine_env_get("SPACEAGORA_RHS_CALIBRATE_CONFIRM_MARGIN", ""))
-    isempty(raw) && return 0.0
-    v = tryparse(Float64, raw)
-    (v === nothing || !isfinite(v) || v < 0.0 || v >= 1.0) && throw(ArgumentError(
-        "SPACEAGORA_RHS_CALIBRATE_CONFIRM_MARGIN must be a float in [0, 1), got '$raw'"))
-    return v
-end
-
+# The solve in flight and the first solve of the pair under way: state that
+# cannot outlive the process, because half a pair is not a ratio.
 mutable struct _RhsConfirm
     key::Tuple{String, Int, String}   # (mode, allotment, scheduler) of the pin under test
-    phase::Symbol                      # :confirming | :kept | :demoted
-    pin::Vector{Float64}
-    heur::Vector{Float64}
     running::Symbol                    # arm of the solve in flight: :pin | :heur | :none
-    pin_median_ns::Float64
-    heur_median_ns::Float64
+    first_arm::Symbol                  # arm of this pair's finished first solve, or :none
+    first_ns::Float64
 end
 
 const _rhs_confirm_state = Dict{String, _RhsConfirm}()
@@ -590,16 +574,10 @@ const _rhs_confirm_state = Dict{String, _RhsConfirm}()
 _rhs_confirm_key(e)::Tuple{String, Int, String} =
     (String(get(e, "mode", "")), Int(get(e, "allotment", 1)), String(get(e, "scheduler", "auto")))
 
-function _rhs_median(v::Vector{Float64})::Float64
-    isempty(v) && return 0.0
-    s = sort(v); n = length(s)
-    return isodd(n) ? s[(n + 1) ÷ 2] : (s[n ÷ 2] + s[n ÷ 2 + 1]) / 2
-end
+_rhs_confirm_ratios(entry)::Vector{Float64} = get(entry, "confirm_log_ratios", Float64[])
 
-function _rhs_confirm_publish!(st::_RhsConfirm)::Nothing
-    SimulationModel.ParallelPolicy.record_rhs_confirm_state!(
-        st.phase, _rhs_calibrate_confirm_solves(), length(st.pin), length(st.heur),
-        st.pin_median_ns, st.heur_median_ns)
+function _rhs_confirm_publish!(phase::Symbol, ratios)::Nothing
+    SimulationModel.ParallelPolicy.record_rhs_confirm_state!(phase, length(ratios))
     return nothing
 end
 
@@ -613,53 +591,61 @@ function _rhs_confirm_begin!(sig::String)::Union{Nothing, Symbol}
             delete!(_rhs_confirm_state, sig)
             return nothing
         end
+        ratios = _rhs_confirm_ratios(entry)
+        phase = _rhs_confirm_phase(ratios)
+        _rhs_confirm_publish!(phase, ratios)
+        phase === :confirming || return nothing
         key = _rhs_confirm_key(entry)
         st = get(_rhs_confirm_state, sig, nothing)
-        if st === nothing || st.key != key || st.phase == :demoted
-            st = _RhsConfirm(key, :confirming, Float64[], Float64[], :none, 0.0, 0.0)
+        if st === nothing || st.key != key
+            st = _RhsConfirm(key, :none, :none, 0.0)
             _rhs_confirm_state[sig] = st
         end
-        st.phase == :kept && (_rhs_confirm_publish!(st); return nothing)
-        arm = length(st.pin) < _rhs_calibrate_confirm_solves() ? :pin : :heur
-        st.running = arm
-        _rhs_confirm_publish!(st)
-        return arm === :pin ? :pin : :heuristic
+        # Pair j starts with the pin when j is odd, so the order is ABBA.
+        st.running = st.first_arm === :none ?
+            (isodd(length(ratios) + 1) ? :pin : :heur) :
+            (st.first_arm === :pin ? :heur : :pin)
+        return st.running === :pin ? :pin : :heuristic
     end
 end
 
-# Record the finished solve's wall time on the arm that ran; after K + K
-# samples decide. Must run after the solve_ns update (it may replace the row).
+# Record the finished solve's wall time on the arm that ran. The second solve of
+# a pair adds its ratio to the row and may settle the confirmation. Must run
+# after the solve_ns update (it may replace the row).
 function _rhs_confirm_sample!(sig::String, sample::Float64)::Nothing
     st = get(_rhs_confirm_state, sig, nothing)
     (st === nothing || st.running === :none) && return nothing
-    push!(st.running === :pin ? st.pin : st.heur, sample)
+    arm = st.running
     st.running = :none
-    k = _rhs_calibrate_confirm_solves()
-    st.pin_median_ns = _rhs_median(st.pin)
-    st.heur_median_ns = _rhs_median(st.heur)
-    if length(st.heur) >= k
-        if st.pin_median_ns < st.heur_median_ns * (1.0 - _rhs_calibrate_confirm_margin())
-            st.phase = :kept
-        else
-            st.phase = :demoted
-            prev = _rhs_calib_cache[sig]
-            entry = Dict{String, Any}(
-                "mode"            => _CALIB_HEURISTIC_MODE,
-                "allotment"       => 1,
-                "scheduler"       => "auto",
-                "elapsed_mean_ns" => Float64(get(prev, "elapsed_mean_ns", 0.0)),
-                "heuristic_votes" => Int(get(prev, "heuristic_votes", 0)) + 1,
-                "sweep_ns"        => Float64(get(prev, "sweep_ns", 0.0)),
-                "honoured_ns"     => 0.0,
-                "plan_votes"      => 0,
-            )
-            haskey(prev, "solve_ns") && (entry["solve_ns"] = prev["solve_ns"])
-            haskey(prev, "candidates") && (entry["candidates"] = prev["candidates"])
-            haskey(prev, "pair_log_ratios") && (entry["pair_log_ratios"] = prev["pair_log_ratios"])
-            _rhs_calib_cache[sig] = entry
-        end
+    if st.first_arm === :none
+        st.first_arm, st.first_ns = arm, sample
+        return nothing
     end
-    _rhs_confirm_publish!(st)
+    pin_ns, heur_ns = arm === :pin ? (sample, st.first_ns) : (st.first_ns, sample)
+    st.first_arm = :none
+    entry = _rhs_calib_cache[sig]
+    ratios = push!(copy(_rhs_confirm_ratios(entry)), log(pin_ns / heur_ns))
+    entry["confirm_log_ratios"] = ratios
+    phase = _rhs_confirm_phase(ratios)
+    if phase === :demoted
+        demoted = Dict{String, Any}(
+            "mode"            => _CALIB_HEURISTIC_MODE,
+            "allotment"       => 1,
+            "scheduler"       => "auto",
+            "elapsed_mean_ns" => Float64(get(entry, "elapsed_mean_ns", 0.0)),
+            "heuristic_votes" => Int(get(entry, "heuristic_votes", 0)) + 1,
+            "sweep_ns"        => Float64(get(entry, "sweep_ns", 0.0)),
+            "honoured_ns"     => 0.0,
+            "plan_votes"      => 0,
+            # Kept as the record of why the pin lost; nothing reads it.
+            "confirm_log_ratios" => ratios,
+        )
+        for k in ("solve_ns", "candidates", "pair_log_ratios")
+            haskey(entry, k) && (demoted[k] = entry[k])
+        end
+        _rhs_calib_cache[sig] = demoted
+    end
+    _rhs_confirm_publish!(phase, ratios)
     return nothing
 end
 
@@ -742,9 +728,9 @@ function _rhs_calib_store!(sig::String, plan, elapsed_mean_ns::Float64; sweep_ns
         end
         # A new pin restarts confirmation; only a re-sweep that re-pins the plan
         # already kept leaves its verdict standing.
-        let st = get(_rhs_confirm_state, sig, nothing)
-            (st !== nothing && !(same_plan && st.phase == :kept)) && delete!(_rhs_confirm_state, sig)
-        end
+        delete!(_rhs_confirm_state, sig)
+        kept_ratios = same_plan && _rhs_confirm_phase(_rhs_confirm_ratios(prev)) === :kept ?
+            _rhs_confirm_ratios(prev) : Float64[]
         entry = Dict{String, Any}(
             "mode"            => String(plan.mode),
             "allotment"       => Int(plan.allotment),
@@ -759,6 +745,7 @@ function _rhs_calib_store!(sig::String, plan, elapsed_mean_ns::Float64; sweep_ns
         # The solve length is a property of the shape, not of the verdict;
         # dropping it here put every freshly pinned plan back into "never
         # measured", i.e. the sweep regime, until the next solve re-measured it.
+        isempty(kept_ratios) || (entry["confirm_log_ratios"] = kept_ratios)
         prev !== nothing && haskey(prev, "solve_ns") && (entry["solve_ns"] = prev["solve_ns"])
         _rhs_calib_carry_timings!(entry, prev, timings, pair_log_ratios)
         _rhs_calib_cache[sig] = entry
@@ -1610,9 +1597,9 @@ function _calibrate_rhs_plan_if_needed!(p, u0, args)
         _rhs_calib_solve_start[sig] = time_ns()
     end
 
-    # Opt-in A/B confirmation of a pinned plan: while it runs, no sweep and no
+    # A/B confirmation of a pinned plan: while it runs, no sweep and no
     # cached-verdict logic; the solve runs the pin or the heuristic (see above).
-    if _rhs_calibration_mode() != :force && _rhs_calibrate_confirm()
+    if _rhs_calibration_mode() != :force && SimulationModel.ParallelPolicy.adaptive_policy_enabled()
         arm = _rhs_confirm_begin!(sig)
         if arm === :pin
             plan = _rhs_calib_lookup(sig)

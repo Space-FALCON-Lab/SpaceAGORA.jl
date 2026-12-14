@@ -102,6 +102,24 @@ density callback width uses the same comparison. The comparison spends at most
 heuristic. Stores written before this change are not replayed: the cache key
 carries a new code token, so every shape is swept again once.
 
+### Plan confirmation is a confidence interval over whole solves
+
+Under the adaptive policy a freshly pinned plan is still checked on real
+solves before it is kept, but the check no longer has settings.
+`SPACEAGORA_RHS_CALIBRATE_CONFIRM`, `..._CONFIRM_SOLVES` and
+`..._CONFIRM_MARGIN` are removed (each warns once and is ignored), and
+confirmation can no longer be switched off; a script that needs a fixed plan
+without confirmation forces the plan. The solves of a pinned shape alternate
+pin, heuristic, heuristic, pin, and so on. The plan is kept when the
+confidence interval for the pin's cost ratio lies wholly below one after 8, 16,
+32, 64 or 128 solve pairs (5% error over the whole check), and is demoted to
+the heuristic when the interval lies wholly above 0.95 or no look decides. So
+a confirmation takes at least 16 solves, where it took 4. The ratios are kept
+in the calibration store (`confirm_log_ratios`), so a confirmation carries on
+across processes instead of starting over. The `rhs_confirm_*` fields of
+`policy_telemetry_snapshot` are now `rhs_confirm_state` and
+`rhs_confirm_pairs`.
+
 ### Maneuver corrections
 
 These corrections are new in 0.7.1.

@@ -47,11 +47,16 @@ end
 @testset "a removed RHS calibration knob warns, naming it" begin
     RS_PR._reset_removed_warnings!()
     rs_set("SPACEAGORA_RHS_CALIBRATE_SEED_TOPK", "SPACEAGORA_RHS_LOCK_WIDTH_CAP",
-           "SPACEAGORA_RHS_CALIBRATE_OVERRIDE_MARGIN") do
+           "SPACEAGORA_RHS_CALIBRATE_OVERRIDE_MARGIN", "SPACEAGORA_RHS_CALIBRATE_CONFIRM",
+           "SPACEAGORA_RHS_CALIBRATE_CONFIRM_SOLVES", "SPACEAGORA_RHS_CALIBRATE_CONFIRM_MARGIN") do
         warned = only(rs_warnings(RS_PR.warn_removed_env_once))
         @test occursin("SPACEAGORA_RHS_CALIBRATE_SEED_TOPK", warned)
         @test occursin("SPACEAGORA_RHS_LOCK_WIDTH_CAP", warned)
         @test occursin("SPACEAGORA_RHS_CALIBRATE_OVERRIDE_MARGIN", warned)
+        for name in ("SPACEAGORA_RHS_CALIBRATE_CONFIRM", "SPACEAGORA_RHS_CALIBRATE_CONFIRM_SOLVES",
+                     "SPACEAGORA_RHS_CALIBRATE_CONFIRM_MARGIN")
+            @test occursin(name, warned)
+        end
     end
 end
 

@@ -1,4 +1,5 @@
 using Test
+using Random
 using SpaceAGORA
 include(joinpath(@__DIR__, "..", "..", "helpers", "withenv_plan.jl"))
 const SEng = SpaceAGORA.SimulationEngine
@@ -105,93 +106,116 @@ end
     end
 end
 
-@testset "A/B confirmation: env parsing, off unchanged, kept, demoted, heuristic skip, restart" begin
-    withenv_plan("SPACEAGORA_RHS_CALIBRATE_CONFIRM" => nothing, "SPACEAGORA_RHS_CALIBRATE_CONFIRM_SOLVES" => nothing, "SPACEAGORA_RHS_CALIBRATE_CONFIRM_MARGIN" => nothing) do
-        @test SEng._rhs_calibrate_confirm()   # unset + adaptive policy: on
-        withenv("SPACEAGORA_RHS_CALIBRATE_CONFIRM" => "0") do
-            @test !SEng._rhs_calibrate_confirm()
-        end
-        withenv_plan(; adaptive = false) do
-            @test !SEng._rhs_calibrate_confirm()   # unset, not adaptive: off
-        end
-        @test SEng._rhs_calibrate_confirm_solves() == 2
-        @test SEng._rhs_calibrate_confirm_margin() == 0.0
-    end
-    withenv("SPACEAGORA_RHS_CALIBRATE_CONFIRM" => "1", "SPACEAGORA_RHS_CALIBRATE_CONFIRM_SOLVES" => "3",
-            "SPACEAGORA_RHS_CALIBRATE_CONFIRM_MARGIN" => "0.1") do
-        @test SEng._rhs_calibrate_confirm()
-        @test SEng._rhs_calibrate_confirm_solves() == 3
-        @test SEng._rhs_calibrate_confirm_margin() == 0.1
-    end
-    for bad in ("0", "x"); withenv("SPACEAGORA_RHS_CALIBRATE_CONFIRM_SOLVES" => bad) do
-        @test_throws ArgumentError SEng._rhs_calibrate_confirm_solves()
-    end; end
-    @test_throws ArgumentError withenv(() -> SEng._rhs_calibrate_confirm_margin(), "SPACEAGORA_RHS_CALIBRATE_CONFIRM_MARGIN" => "1")
-
+@testset "A/B confirmation: sequential whole-solve pairs decided by the confidence interval" begin
     sig = "confirm_test"
     plan = (mode = :flat_constellation_effector_queue, allotment = 4, scheduler = :static)
     other = (mode = :flat_constellation_effector_queue, allotment = 8, scheduler = :static)
-    mktempdir() do dir
-      withenv("SPACEAGORA_RHS_CALIBRATION_PATH" => joinpath(dir, "s.toml"),
-              "SPACEAGORA_RHS_CALIBRATE_CONFIRM_SOLVES" => "2", "SPACEAGORA_RHS_CALIBRATE_CONFIRM_MARGIN" => nothing) do
-        SEng._rhs_calib_load!()
-        # drive the verdict directly with chosen walls instead of real timing
-        function run_arms!(pin_ns, heur_ns)
-            arms = Symbol[]
-            for w in (pin_ns..., heur_ns...)
-                arm = SEng._rhs_confirm_begin!(sig)
-                push!(arms, arm)
-                lock(SEng._rhs_calib_lock) do
-                    SEng._rhs_confirm_sample!(sig, Float64(w))
-                end
-            end
-            return arms
-        end
-        function fresh!(p)
+    rng = Random.Xoshiro(1)
+    reset_cache() = lock(SEng._rhs_calib_lock) do
+        SEng._rhs_calib_loaded[] = false; SEng._rhs_calib_loaded_path[] = ""
+        empty!(SEng._rhs_calib_cache); empty!(SEng._rhs_confirm_state)
+    end
+    # A solve under confirmation: ask which arm runs, then report a wall time
+    # that makes the pair's log(pin / heuristic) equal `r`.
+    function run_solves!(rs, n_solves = 2 * length(rs))
+        arms = Symbol[]
+        pair = 0
+        for i in 1:n_solves
+            arm = SEng._rhs_confirm_begin!(sig)
+            arm === nothing && break
+            push!(arms, arm)
+            isodd(i) && (pair += 1)
+            ns = arm === :pin ? 1.0e6 * exp(rs[pair]) : 1.0e6
             lock(SEng._rhs_calib_lock) do
-                delete!(SEng._rhs_calib_cache, sig); delete!(SEng._rhs_confirm_state, sig)
+                SEng._rhs_confirm_sample!(sig, ns)
             end
-            SEng._rhs_calib_store!(sig, p, 1.0; sweep_ns = 1.0e9)
         end
-        # pin faster -> kept; arms run pin, pin, heuristic, heuristic
-        fresh!(plan)
-        @test run_arms!((5.0, 6.0), (9.0, 10.0)) == [:pin, :pin, :heuristic, :heuristic]
-        @test SEng._rhs_confirm_state[sig].phase == :kept
-        @test SEng._rhs_calib_cache[sig]["mode"] == "flat_constellation_effector_queue"
-        @test SEng._rhs_confirm_begin!(sig) === nothing          # kept: normal path
-        # a re-sweep re-pinning the kept plan leaves the verdict; a different pin flips to heuristic
-        SEng._rhs_calib_store!(sig, plan, 1.0)
-        @test SEng._rhs_confirm_state[sig].phase == :kept
-        # pin slower (and a tie) -> demoted to heuristic
-        for (pin, heur) in (((9.0, 10.0), (5.0, 6.0)), ((5.0, 5.0), (5.0, 5.0)))
-            fresh!(plan)
-            run_arms!(pin, heur)
-            @test SEng._rhs_confirm_state[sig].phase == :demoted
+        return arms
+    end
+    phase() = SEng._rhs_confirm_phase(get(SEng._rhs_calib_cache[sig], "confirm_log_ratios", Float64[]))
+    mktempdir() do dir
+      withenv_plan("SPACEAGORA_RHS_CALIBRATION_PATH" => joinpath(dir, "s.toml")) do
+        reset_cache()
+        try
+            # ABBA: pin, heuristic, heuristic, pin, ...
+            SEng._rhs_calib_store!(sig, plan, 1.0; sweep_ns = 1.0e9)
+            @test run_solves!(fill(0.0, 4)) ==
+                  [:pin, :heuristic, :heuristic, :pin, :pin, :heuristic, :heuristic, :pin]
+            reset_cache()
+
+            # Eight pairs with the pin 10% faster and 1% noise: kept at the first look.
+            SEng._rhs_calib_store!(sig, plan, 1.0; sweep_ns = 1.0e9)
+            run_solves!(log(0.9) .+ 0.01 .* randn(rng, 8))
+            @test length(SEng._rhs_calib_cache[sig]["confirm_log_ratios"]) == 8
+            @test phase() === :kept
+            @test SEng._rhs_calib_cache[sig]["mode"] == "flat_constellation_effector_queue"
+            @test SEng._rhs_confirm_begin!(sig) === nothing          # kept: normal path
+            # A re-sweep re-pinning the kept plan leaves the verdict; another pin starts over.
+            SEng._rhs_calib_store!(sig, plan, 1.0)
+            @test phase() === :kept
+            SEng._rhs_calib_store!(sig, other, 1.0)   # two different pins: the heuristic
+            @test SEng._rhs_calib_cache[sig]["mode"] == SEng._CALIB_HEURISTIC_MODE
+            @test !haskey(SEng._rhs_calib_cache[sig], "confirm_log_ratios")
+            reset_cache()
+
+            # Eight pairs with the heuristic faster: demoted to the heuristic row.
+            SEng._rhs_calib_store!(sig, plan, 1.0; sweep_ns = 1.0e9)
+            run_solves!(log(1.1) .+ 0.01 .* randn(rng, 8))
             @test SEng._rhs_calib_cache[sig]["mode"] == SEng._CALIB_HEURISTIC_MODE
             @test SEng._rhs_calib_cache[sig]["sweep_ns"] == 1.0e9
-            @test SEng._rhs_confirm_begin!(sig) === nothing      # heuristic row skips the mechanism
-            # a later re-sweep that pins again restarts confirmation from scratch
-            SEng._rhs_calib_store!(sig, other, 1.0)
-            @test !haskey(SEng._rhs_confirm_state, sig)
+            @test length(SEng._rhs_calib_cache[sig]["confirm_log_ratios"]) == 8
+            @test SEng._rhs_confirm_begin!(sig) === nothing          # heuristic row skips the mechanism
+            # The next process loads the heuristic row and does not confirm it again.
+            SEng._rhs_calib_save!(); reset_cache(); SEng._rhs_calib_load!()
+            @test SEng._rhs_confirm_begin!(sig) === nothing
+            reset_cache()
+
+            # Mixed signs: four pairs each way is undecided at the first look, so it goes on.
+            SEng._rhs_calib_store!(sig, plan, 1.0; sweep_ns = 1.0e9)
+            run_solves!(repeat([-0.1, 0.1], 4))
+            @test phase() === :confirming
+            @test SEng._rhs_confirm_begin!(sig) !== nothing
+            reset_cache()
+
+            # The ratios outlive the process; half a pair does not. After 3 pairs and one
+            # solve of the 4th, a new process resumes at pair 4, which starts with the heuristic.
+            SEng._rhs_calib_store!(sig, plan, 1.0; sweep_ns = 1.0e9)
+            run_solves!([-0.1, -0.2, -0.1, 0.0], 7)
+            ratios = copy(SEng._rhs_calib_cache[sig]["confirm_log_ratios"])
+            @test length(ratios) == 3
+            SEng._rhs_calib_save!(); reset_cache(); SEng._rhs_calib_load!()
+            @test SEng._rhs_calib_cache[sig]["confirm_log_ratios"] == ratios
+            @test SEng._rhs_confirm_begin!(sig) === :heuristic
+            # Five more pairs reach the first look and settle it.
+            reset_cache(); SEng._rhs_calib_load!()
+            run_solves!(fill(-0.1, 5))
+            @test length(SEng._rhs_calib_cache[sig]["confirm_log_ratios"]) == 8
+            @test phase() === :kept
+            reset_cache()
+
+            # The real solve-end hook feeds the running arm.
+            SEng._rhs_calib_store!(sig, plan, 1.0; sweep_ns = 1.0e9)
             @test SEng._rhs_confirm_begin!(sig) === :pin
-            @test SEng._rhs_confirm_state[sig].phase == :confirming && isempty(SEng._rhs_confirm_state[sig].pin)
+            lock(SEng._rhs_calib_lock) do
+                SEng._rhs_calib_solve_start[sig] = time_ns() - UInt64(1_000_000)
+            end
+            SEng._rhs_calib_record_solve_time!()
+            @test SEng._rhs_confirm_state[sig].first_arm === :pin && SEng._rhs_confirm_state[sig].running === :none
+        finally
+            reset_cache()
         end
-        # heuristic-plan row: no state at all
-        lock(SEng._rhs_calib_lock) do; delete!(SEng._rhs_calib_cache, sig); delete!(SEng._rhs_confirm_state, sig); end
-        SEng._rhs_calib_store_heuristic!(sig, 1.0)
-        @test SEng._rhs_confirm_begin!(sig) === nothing && !haskey(SEng._rhs_confirm_state, sig)
-        # the real solve-end hook feeds the running arm
-        fresh!(plan)
-        @test SEng._rhs_confirm_begin!(sig) === :pin
-        lock(SEng._rhs_calib_lock) do
-            SEng._rhs_calib_solve_start[sig] = time_ns() - UInt64(1_000_000)
-        end
-        SEng._rhs_calib_record_solve_time!()
-        @test length(SEng._rhs_confirm_state[sig].pin) == 1 && SEng._rhs_confirm_state[sig].running === :none
-        # a different pin while confirming restarts it
-        SEng._rhs_calib_store!(sig, other, 1.0)   # flips to heuristic (two different pins) and drops state
-        @test !haskey(SEng._rhs_confirm_state, sig)
-        lock(SEng._rhs_calib_lock) do; delete!(SEng._rhs_calib_cache, sig); delete!(SEng._rhs_confirm_state, sig); end
       end
     end
+end
+
+@testset "the confirmation phase is read from the ratios at the looks only" begin
+    f = SEng._rhs_confirm_phase
+    @test f(Float64[]) === :confirming
+    @test f(fill(-0.1, 7)) === :confirming          # not a look
+    @test f(fill(-0.1, 8)) === :kept
+    @test f(fill(0.1, 8)) === :demoted
+    @test f(fill(-0.03, 8)) === :kept               # a 3% gain below 0 still pins
+    @test f(fill(0.0, 8)) === :demoted              # wholly above log(0.95): a certified tie
+    @test f([fill(-0.1, 4); fill(0.1, 4)]) === :confirming
+    @test f(repeat([-0.1, 0.1], 64)) === :demoted   # undecided after the last look
 end

@@ -12,7 +12,7 @@ end
            tol.reltol_heat_load != 0.0 || tol.abstol_heat_load != 0.0
 end
 
-function _build_solver_tolerances(u_state::ComponentVector, args)
+function _build_solver_tolerances(u_state::AbstractVector, args)
     tol = args.integration_tolerances
     if !_requires_componentwise_tolerances(args)
         return tol.reltol_orbit, tol.abstol_orbit

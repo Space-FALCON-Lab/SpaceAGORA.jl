@@ -20,6 +20,27 @@ const ParallelProcess = let root = parentmodule(parentmodule(@__MODULE__))
     isdefined(root, :ParallelProcess) ? getfield(root, :ParallelProcess) : nothing
 end
 
+# A worker furnishes only Earth's kernels when it starts, but the ephemeris GRAM
+# is given comes from SPICE for the run's planet, so a Mars or Venus worker could
+# not build its instance. Constructing the planet furnishes its kernels, from the
+# default SPICE directory: a run on a custom kernel set still fails on the
+# workers and falls back to the in-process path.
+const _Planets = parentmodule(@__MODULE__).Planets
+
+function _furnish_planet_kernels!(planet_name)::Nothing
+    name = lowercase(String(planet_name))
+    if name == "earth"
+        _Planets.Earth("")
+    elseif name == "mars"
+        _Planets.Mars("")
+    elseif name == "venus"
+        _Planets.Venus("")
+    elseif name == "titan"
+        _Planets.Titan("")
+    end
+    return nothing
+end
+
 """
     _install_density_service_hooks!()
 
@@ -32,8 +53,10 @@ GRAMSuite extension.
 """
 function _install_density_service_hooks!()
     ParallelProcess === nothing && return nothing
-    ParallelProcess._DENSITY_SERVICE_BUILD_MODEL_FN[] =
-        (recipe) -> EnvironmentModels.GRAMAtmosphereModel(; recipe...)
+    ParallelProcess._DENSITY_SERVICE_BUILD_MODEL_FN[] = (recipe) -> begin
+        _furnish_planet_kernels!(get(recipe, :planet_name, "earth"))
+        EnvironmentModels.GRAMAtmosphereModel(; recipe...)
+    end
     ParallelProcess._DENSITY_SERVICE_EVAL_FN[] =
         (model, h, lat, lon, el, wind, vacT) -> EnvironmentModels._gram_core_density_state(
             model.core, Float64(h), Float64(lat), Float64(lon), Float64(el),
@@ -54,9 +77,9 @@ end
   instance, and GRAM's perturbed winds are a random walk over each instance's
   own calls, so workers cannot reproduce the single locked instance's winds.
   A batch that requests winds while
-  `EnvironmentModels._gram_core_wind_is_history_dependent(core)` holds (the
-  pinned wrapper's default `SPACEAGORA_GRAM_WIND_MODE=auto` selects perturbed
-  winds) keeps the in-process path. Density-only batches, including every
+  `EnvironmentModels._gram_core_wind_is_history_dependent(core)` holds
+  (`SPACEAGORA_GRAM_WIND_MODE=perturbed`; the default `auto` selects nominal
+  winds, which do not depend on history) keeps the in-process path. Density-only batches, including every
   batch of a run with `EnvironmentModel.wind = false`, and nominal-wind batches
   stay eligible. Same rule as the isolated pool
   (`_gram_pool_declines_history_dependent_winds`).
@@ -86,6 +109,13 @@ end
     isempty(raw) && return 64
     parsed = tryparse(Int, raw)
     return parsed === nothing ? 64 : max(1, parsed)
+end
+
+# Each worker process keeps its own native history, so the process pool takes
+# the isolated pool's rules for history-dependent winds and mean density.
+@inline function _gram_process_pool_declines(mode::Symbol, wind::Bool, model)::Bool
+    return _gram_pool_declines_history_dependent_mean(mode, model; pool_env="SPACEAGORA_GRAM_PROCESS_POOL") ||
+           _gram_pool_declines_history_dependent_winds(mode, wind, model)
 end
 
 @inline function _gram_process_pool_enabled(num_items::Int)::Bool
@@ -143,9 +173,7 @@ function _gram_process_pool_batch_eval!(
     density_model.constructor_kwargs === nothing && return false
     n = length(hs)
     _gram_process_pool_enabled(n) || return false
-    _gram_pool_declines_history_dependent_winds(
-        _gram_process_pool_mode(), wind, density_model
-    ) && return false
+    _gram_process_pool_declines(_gram_process_pool_mode(), wind, density_model) && return false
 
     recipe = deepcopy(density_model.constructor_kwargs)
     ParallelProcess.density_service_failed(recipe) && return false
@@ -230,11 +258,15 @@ native-GRAM configuration is eligible.
     model.constructor_kwargs === nothing && return false
     # Same wind-history rule the batch evaluator applies, checked here so a
     # run whose winds exclude the service does not stage a batch every RHS.
-    _gram_pool_declines_history_dependent_winds(
+    _gram_process_pool_declines(
         _gram_process_pool_mode(), EnvironmentModels._environment_wind_enabled(p), model
     ) && return false
     ParallelProcess.density_service_failed(model.constructor_kwargs) && return false
     cb_env = _callback_env_config(p)
+    # Under the per-step freeze the RHS reads the sample the density callback
+    # took at the accepted step (and that callback already batches through the
+    # service); refreshing the buffers at every stage would replace it.
+    cb_env.density_freeze_per_step && return false
     _gram_track_cache_enabled(cb_env.gram_track_cache, model) && return false
     # The vacuum-predicted cache keeps a per-satellite spline that a batched
     # query cannot advance, same reason the track cache disqualifies a run.

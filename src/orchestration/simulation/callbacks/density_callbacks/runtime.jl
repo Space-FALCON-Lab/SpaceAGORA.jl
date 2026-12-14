@@ -512,6 +512,18 @@ function get_density_callback(num_sats::Int, effectors::Tuple, args::SimulationC
                 p;
                 allotment_hint=pool_allotment
             )
+            pooled = pooled || _gram_process_pool_batch_eval!(
+                p.shared_buffers.densities,
+                p.shared_buffers.temperatures,
+                p.shared_buffers.winds,
+                batch_model,
+                alts,
+                lats,
+                lons,
+                Float64(integrator.t),
+                wind_requested,
+                p,
+            )
             if !pooled
                 getDensityBatch!(
                     p.shared_buffers.densities,

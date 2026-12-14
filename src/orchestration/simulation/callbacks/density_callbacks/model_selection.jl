@@ -280,9 +280,9 @@ call history, so pooled winds cannot reproduce the single locked instance's.
 end
 
 """
-    _gram_pool_declines_history_dependent_mean(mode, density_model) -> Bool
+    _gram_pool_declines_history_dependent_mean(mode, density_model; pool_env) -> Bool
 
-The in-process isolated pool cannot serve a model whose mean density depends on
+Neither the in-process isolated pool nor the process pool can serve a model whose mean density depends on
 query history (`EnvironmentModels.density_model_mean_history_dependent`, native
 Venus-GRAM): each worker instance keeps its own previous position, so what a
 satellite is sampled with would depend on which worker it landed on, and the
@@ -294,13 +294,14 @@ error, so a campaign does not silently get different physics than it asked for.
 """
 @inline function _gram_pool_declines_history_dependent_mean(
     mode::Symbol,
-    density_model::EnvironmentModels.GRAMAtmosphereModel,
+    density_model::EnvironmentModels.GRAMAtmosphereModel;
+    pool_env::String="SPACEAGORA_GRAM_ISOLATED_POOL",
 )::Bool
     EnvironmentModels.density_model_mean_history_dependent(density_model) || return false
     mode === :on && throw(ArgumentError(
-        "SPACEAGORA_GRAM_ISOLATED_POOL=on is not supported for Venus-GRAM: its mean density " *
+        "$(pool_env)=on is not supported for Venus-GRAM: its mean density " *
         "depends on the previous query position, which separate pool instances do not share. " *
-        "Use SPACEAGORA_GRAM_ISOLATED_POOL=auto or off (serial, threaded or process pool)."))
+        "Use $(pool_env)=auto or off (serial or threaded)."))
     return true
 end
 

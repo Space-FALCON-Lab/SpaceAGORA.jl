@@ -40,7 +40,7 @@ include(joinpath("SpaceAGORAGRAMSuiteExt", "gram_near_surface_atmosphere.jl"))
 # per-instance duty cycle, which needs its own counters if that mode is ever
 # measured rather than merely offered.
 @inline function _gram_call_lock(model::EM.GRAMAtmosphereModel)
-    return EM._gram_lock_scope() === :model ? model.instance_lock : _tl(:gram_density)
+    return (EM._gram_lock_scope() === :model && EM._gram_concurrent_instances_safe(model)) ? model.instance_lock : _tl(:gram_density)
 end
 
 function __init__()
@@ -547,6 +547,42 @@ function Base.deepcopy_internal(model::EM.GRAMAtmosphereModel, stackdict::IdDict
     return copied
 end
 
+# Cloning the native atmosphere (`copyAtmosphere_*`) of a never-updated model
+# gives the same state as constructing it again, because construction only
+# creates the atmosphere and applies the recipe's settings. Mars has its own
+# native type and copy entry point.
+function _clone_gram_core(core)
+    gram = core.gram
+    atmosphere = core.gram_atmosphere
+    copier = Base.invokelatest(getproperty, gram,
+        Int(atmosphere.body) == Int(Base.invokelatest(getproperty, gram, :BODY_MARS)) ?
+        :copy_mars_atmosphere : :copy_atmosphere)
+    return GRAMSuite.GRAMAtmosphereModel(
+        gram, Base.invokelatest(copier, atmosphere), core.gram_root, core.gram_data_root,
+        core.spice_root, core.planet_name, deepcopy(core.initial_time),
+        core.offline_surrogate_supported, core.offline_surrogate_unsupported_reason,
+        GRAMSuite._GRAMStaticGridCacheOwner(), core.is_planetocentric,
+        deepcopy(core._constructor_kwargs))
+end
+
+function EM._gram_pool_worker_models(template::EM.GRAMAtmosphereModel, n::Int)
+    recipe = template.constructor_kwargs
+    (recipe === nothing || n < 1) && return [deepcopy(template) for _ in 1:n]
+    return lock(_tl(:gram_setup)) do
+        # The template may have been advanced; a fresh construction is the reference state.
+        first_model = EM.GRAMAtmosphereModel(; recipe...)
+        models = Vector{EM.GRAMAtmosphereModel}(undef, n)
+        models[1] = first_model
+        for i in 2:n
+            core = _clone_gram_core(first_model.core)
+            _track_native_atmosphere!(core)
+            _ensure_native_static_tables!(core)
+            models[i] = EM.GRAMAtmosphereModel(core, ReentrantLock(), deepcopy(recipe))
+        end
+        models
+    end
+end
+
 function Base.deepcopy_internal(model::EM.GRAMAtmosphereModelSurrogate, stackdict::IdDict)
     haskey(stackdict, model) && return stackdict[model]
     copied = lock(_tl(:gram_setup)) do
@@ -701,6 +737,20 @@ function EM._gram_walk_sample(
         GRAMSuite._gram_density_state_native(model.core, max(h, -30.0), lat, lon, el_time, false)
         _gram_density_state_tuple(model.core)
     end
+end
+
+function EM._gram_walk_wind_delta(model::EM.GRAMAtmosphereModel)::SVector{3, Float64}
+    core = model.core
+    Base.invokelatest(isdefined, core.gram, :get_winds_state) || return SVector{3, Float64}(0.0, 0.0, 0.0)
+    ws = GRAMSuite._with_gram_lock(_gram_call_lock(model)) do
+        Base.invokelatest(Base.invokelatest(getproperty, core.gram, :get_winds_state), core.gram_atmosphere)
+    end
+    fin(x) = isfinite(x) ? Float64(x) : 0.0
+    return SVector{3, Float64}(
+        fin(ws.perturbedEWWind - ws.ewWind),
+        fin(ws.perturbedNSWind - ws.nsWind),
+        fin(ws.perturbedVerticalWind - ws.verticalWind),
+    )
 end
 
 function EM._gram_walk_reseed!(model::EM.GRAMAtmosphereModel, seed::Int)::Nothing

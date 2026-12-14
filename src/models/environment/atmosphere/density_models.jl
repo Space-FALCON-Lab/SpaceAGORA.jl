@@ -433,7 +433,9 @@ the single `RuntimeServices.GRAM_LOCK` process-wide, `:model`
 `instance_lock`, so distinct [`GRAMAtmosphereModel`](@ref) instances evaluate
 concurrently. `:model` relies on the same safety premise as the isolated-pool
 batch path (`SPACEAGORA_GRAM_ISOLATED_POOL`): independent GRAM model instances
-may be called concurrently as long as each single instance is serialized.
+may be called concurrently as long as each single instance is serialized. That holds because
+injection keeps native GRAM out of CSPICE; see [`_gram_concurrent_instances_safe`](@ref),
+which keeps stock Mars-GRAM on the process-wide lock.
 Threaded Monte Carlo campaigns whose samples build their own GRAM models need
 `:model` to scale; with `:global` all samples serialize on one lock.
 """
@@ -448,6 +450,46 @@ Threaded Monte Carlo campaigns whose samples build their own GRAM models need
         "Unsupported SPACEAGORA_GRAM_LOCK_SCOPE='$raw'. Use one of: global, model."
     ))
 end
+
+"""
+    _gram_concurrent_instances_safe(model) -> Bool
+
+Whether separate native GRAM instances of `model` may be called from different
+threads at once (`SPACEAGORA_GRAM_LOCK_SCOPE=model`, the isolated pool).
+
+The premise is that no per-update call reaches CSPICE, which is not
+thread-safe. The injected ephemeris state removes GRAM's own ephemeris calls on
+every planet, and the first update of each instance is taken serially
+(`_warm_gram_pool_model!`). Stock Mars-GRAM still calls `timout_c` on every
+update from `MarsAtmosphere::updateWavePertubation()` and discards the result; a
+second thread aborts the process (`SPICE(BADSUBSCRIPT)` in `trcpkg`, measured on
+16 satellites, 2026-12-09). The one-line change that removes that call is
+byte-identical to the stock library over 400 states on Mars, Venus and Earth, but
+it lives in the GRAM C++ source, not in this repository. Mars therefore needs
+`SPACEAGORA_GRAM_MARS_THREAD_SAFE_LIB=1` to assert that `libGRAM` carries it; every
+other planet needs nothing. Without it a Mars run keeps the process-wide lock.
+"""
+@inline _gram_concurrent_instances_safe(::Any)::Bool = true
+
+@inline function _gram_concurrent_instances_safe(model::GRAMAtmosphereModel)::Bool
+    core = model.core
+    hasproperty(core, :planet_name) || return true
+    lowercase(String(getproperty(core, :planet_name))) == "mars" || return true
+    return lowercase(strip(get(ENV, "SPACEAGORA_GRAM_MARS_THREAD_SAFE_LIB", "0"))) in ("1", "true", "yes", "on")
+end
+@inline _gram_concurrent_instances_safe(model::GRAMAtmosphereModelSurrogate)::Bool =
+    _gram_concurrent_instances_safe(model.base_model)
+
+"""
+    _gram_pool_worker_models(template, n) -> Vector
+
+`n` independent models in the state a fresh construction from `template`'s
+recipe would have, for the isolated worker pool. The GRAMSuite extension builds
+one fresh model and clones its native atmosphere `n - 1` times, which skips
+re-reading the planet's data files for every worker; any other model is
+deep-copied.
+"""
+_gram_pool_worker_models(template, n::Int) = [deepcopy(template) for _ in 1:n]
 
 # These Refs are set by SpaceAGORAGRAMSuiteExt when GRAMSuite is loaded.
 const _GRAM_USE_GLOBAL_LOCK_FN = Ref{Function}(() -> false)
@@ -631,6 +673,11 @@ function _gram_walk_sample(model, h::Float64, lat::Float64, lon::Float64, el_tim
 end
 function _gram_last_density_state(model)
     _gram_not_loaded_error("GRAM density state read")
+end
+#   _gram_walk_wind_delta(model) -> (perturbed - mean) wind of the instance's most
+#       recent update as an SVector (East, North, Up) in m/s; non-finite parts are 0.
+function _gram_walk_wind_delta(model)
+    _gram_not_loaded_error("GRAM perturbation walk wind")
 end
 #   _gram_walk_reseed!(model, seed) -> reseed the instance's random generator.
 #   _gram_recipe_seed(model) -> the seed the instance was constructed with.

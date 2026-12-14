@@ -4,6 +4,7 @@
 # native CSPICE safety or the callback's first_update flag lifecycle.
 module GramPerturbationExtensionLockTests
 using Test
+using StaticArrays
 
 const SOURCE_PATH = normpath(joinpath(@__DIR__, "..", "..", "..", "ext", "SpaceAGORAGRAMSuiteExt.jl"))
 const EVENTS = Any[]
@@ -27,8 +28,12 @@ struct GRAMAtmosphereModel
     core::Any
     instance_lock::ReentrantLock
 end
+# `_gram_call_lock` keeps an unsafe model on the process-wide lock whatever the scope.
+const CONCURRENT_SAFE = Ref(true)
+_gram_concurrent_instances_safe(::Any) = CONCURRENT_SAFE[]
 function _gram_walk_sample end
 function _gram_walk_reseed! end
+function _gram_walk_wind_delta end
 end
 
 lock_label(x) = x isa TrackedLock ? x.site : :model
@@ -45,6 +50,14 @@ function stub_density_state(a::StubAtmosphere)
     @assert current_lock() !== :unlocked
     push!(EVENTS, (kind=:read, lock=current_lock()))
     return a.state
+end
+
+# East, north and vertical winds with distinct signs, and a non-finite vertical component.
+function stub_winds_state(a::StubAtmosphere)
+    @assert current_lock() !== :unlocked
+    push!(EVENTS, (kind=:winds, lock=current_lock()))
+    return (ewWind=10.0, perturbedEWWind=12.5, nsWind=-3.0, perturbedNSWind=-4.0,
+            verticalWind=0.5, perturbedVerticalWind=NaN)
 end
 
 function stub_reseed!(a::StubAtmosphere, seed::Int)
@@ -104,7 +117,8 @@ end
 
 function new_model(seed=11)
     atmos = StubAtmosphere(seed, 0, 0, nothing)
-    gram = NamedTuple{(:get_density_state, Symbol("set_seed!"))}((stub_density_state, stub_reseed!))
+    gram = NamedTuple{(:get_density_state, Symbol("set_seed!"), :get_winds_state)}(
+        (stub_density_state, stub_reseed!, stub_winds_state))
     return EM.GRAMAtmosphereModel((gram=gram, gram_atmosphere=atmos), ReentrantLock())
 end
 
@@ -162,5 +176,24 @@ end
                 " reseeded=", reseed_lock, " default=", default_lock,
                 " sequence_queries=3 sequence_reseeds=1 draw_parity=true")
     end
+end
+
+@testset "Extracted production GRAM walk methods: wind displacement and unsafe-model lock" begin
+    EM.LOCK_SCOPE[] = :model
+    EM.CONCURRENT_SAFE[] = true
+    empty!(EVENTS)
+    m = new_model()
+    # perturbed minus mean, per component and with its sign; a non-finite part is zero
+    @test EM._gram_walk_wind_delta(m) == SVector(2.5, -1.0, 0.0)
+    @test getproperty.(EVENTS, :kind) == [:enter, :winds, :exit]
+    @test EVENTS[1].lock === :model
+    @test isempty(LOCK_STACK)
+
+    # an instance that is not safe to call concurrently takes the process-wide lock
+    EM.CONCURRENT_SAFE[] = false
+    empty!(EVENTS)
+    EM._gram_walk_wind_delta(m)
+    @test EVENTS[1].lock === :gram_density
+    EM.CONCURRENT_SAFE[] = true
 end
 end

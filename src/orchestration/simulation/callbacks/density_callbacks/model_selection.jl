@@ -154,8 +154,7 @@ function _ensure_gram_isolated_pool!(
         empty!(locks)
         sizehint!(models, workers)
         sizehint!(locks, workers)
-        @inbounds for _ in 1:workers
-            model = deepcopy(template_model)
+        for model in EnvironmentModels._gram_pool_worker_models(template_model, workers)
             _warm_gram_pool_model!(model, template_model)
             push!(models, model)
             push!(locks, ReentrantLock())
@@ -312,6 +311,7 @@ function _gram_isolated_pool_batch_eval!(
     n = length(hs)
     env = _callback_env_config(p)
     _gram_isolated_pool_enabled(env, n) || return false
+    EnvironmentModels._gram_concurrent_instances_safe(density_model) || return false
     # Separate instances advance separate wind histories. Under automatic
     # routing, decline before constructing/warming clones or writing outputs.
     # Both the accepted-step and look-ahead callers then use the locked batch.

@@ -24,6 +24,7 @@ module GramWindDeterminismTests
 # SPACEAGORA_REQUIRE_NATIVE_GRAM_PROBES=1, which turns a skip into a failure.
 using Test
 using SpaceAGORA
+include(joinpath(@__DIR__, "..", "..", "helpers", "withenv_plan.jl"))
 using StaticArrays
 using Serialization
 
@@ -58,6 +59,12 @@ struct WindHistoryCore
 end
 EM._gram_core_wind_is_history_dependent(core::WindHistoryCore) = core.history
 
+# A core with nominal winds whose mean density depends on the previous query
+# position, as native Venus-GRAM's does.
+struct MeanHistoryCore end
+EM._gram_core_wind_is_history_dependent(::MeanHistoryCore) = false
+EM._gram_core_mean_is_history_dependent(::MeanHistoryCore) = true
+
 @testset "history dependence and freeze-per-step resolution" begin
     planet = SM.make_no_gram_planet(:earth)
     @test !EM.density_model_history_dependent(SM.NoAtmosphereModel())
@@ -67,23 +74,70 @@ EM._gram_core_wind_is_history_dependent(core::WindHistoryCore) = core.history
     # Nothing to reset without the extension's native implementation.
     @test !EM.reset_density_model_history!(SM.ExponentialAtmosphereModel(planet))
 
-    for (raw, mode) in ((nothing, :off), ("auto", :auto), ("", :off), ("  ", :off), ("1", :on),
-                        ("on", :on), ("0", :off), ("off", :off))
-        withenv("SPACEAGORA_DENSITY_FREEZE_PER_STEP" => raw) do
+    for (raw, mode) in ((nothing, :model_default), ("auto", :auto), ("", :model_default),
+                        ("  ", :model_default), ("1", :on), ("on", :on), ("0", :off), ("off", :off))
+        withenv_plan("SPACEAGORA_DENSITY_FREEZE_PER_STEP" => raw) do
             @test CB._density_freeze_per_step_mode() === mode
             # Without a run, auto keeps the historical default: no freeze.
             @test CB._density_freeze_per_step_enabled(false) == (mode === :on)
-            @test CB._density_freeze_per_step_enabled(true) == (mode !== :off)
+            @test CB._density_freeze_per_step_enabled(true) == (mode in (:auto, :on))
+            # A history-dependent mean is frozen unless the user said `off`.
+            @test CB._density_freeze_per_step_enabled(false, true) == (mode in (:on, :model_default))
             cfg = CB._snapshot_callback_env_config(; history_dependent=true)
             @test cfg.density_history_dependent
+            @test cfg.density_freeze_per_step == (mode in (:auto, :on))
+            cfg = CB._snapshot_callback_env_config(; history_dependent=true, mean_history_dependent=true)
             @test cfg.density_freeze_per_step == (mode !== :off)
             cfg = CB._snapshot_callback_env_config()
             @test !cfg.density_history_dependent
             @test cfg.density_freeze_per_step == (mode === :on)
+            # Native point GRAM is frozen by default; other models are not.
+            @test CB._density_freeze_per_step_enabled(false, false, true) == (mode in (:on, :model_default))
+            cfg = CB._snapshot_callback_env_config(; native_gram=true)
+            @test cfg.density_freeze_per_step == (mode in (:on, :model_default))
         end
     end
-    withenv("SPACEAGORA_DENSITY_FREEZE_PER_STEP" => "maybe") do
+    withenv_plan("SPACEAGORA_DENSITY_FREEZE_PER_STEP" => "maybe") do
         @test_throws ArgumentError CB._density_freeze_per_step_mode()
+    end
+end
+
+@testset "a history-dependent mean is frozen by default and the user can opt out" begin
+    planet = SM.make_no_gram_planet(:earth)
+    venus_like = EM.GRAMAtmosphereModel(MeanHistoryCore())
+    @test EM.density_model_mean_history_dependent(venus_like)
+    @test EM.density_model_history_dependent(venus_like)
+    @test !EM.density_model_mean_history_dependent(EM.GRAMAtmosphereModel(WindHistoryCore(true)))
+    @test !EM.density_model_mean_history_dependent(SM.ExponentialAtmosphereModel(planet))
+    # Through a surrogate only when it can reach native GRAM, like the wind case.
+    @test !EM.density_model_mean_history_dependent(EM.GRAMAtmosphereModelSurrogate(venus_like, "", nothing))
+    @test EM.density_model_mean_history_dependent(EM.GRAMAtmosphereModelSurrogate(venus_like, "", 60.0e3))
+
+    env(model; wind) = SM.EnvironmentModel(planet=planet, EI=300.0, density_model=model,
+        thermal_model=SM.MaxwellianHeat(thermal_accomodation_factor=1.0, planet=planet),
+        topography=false, wind=wind, ephemerides_model=SM.SimpleEphemeridesModel())
+    for wind in (true, false)   # the mean depends on history whether or not winds are requested
+        args = (environment_model=env(venus_like; wind),)
+        @test CB._run_density_history_dependent(args)
+        for (raw, frozen) in ((nothing, true), ("", true), ("auto", true), ("on", true), ("off", false), ("0", false))
+            withenv_plan("SPACEAGORA_DENSITY_FREEZE_PER_STEP" => raw) do
+                @test CB._snapshot_callback_env_config(args).density_freeze_per_step == frozen
+            end
+        end
+    end
+    # Native point GRAM is frozen by default even with nominal winds; analytic
+    # models and grid surrogates keep per-stage sampling.
+    nominal = (environment_model=env(EM.GRAMAtmosphereModel(WindHistoryCore(false)); wind=true),)
+    analytic = (environment_model=env(SM.ExponentialAtmosphereModel(planet); wind=true),)
+    grid = (environment_model=env(EM.GRAMAtmosphereModelSurrogate(
+        EM.GRAMAtmosphereModel(WindHistoryCore(false)), "", nothing); wind=true),)
+    withenv_plan("SPACEAGORA_DENSITY_FREEZE_PER_STEP" => nothing) do
+        @test CB._snapshot_callback_env_config(nominal).density_freeze_per_step
+        @test !CB._snapshot_callback_env_config(analytic).density_freeze_per_step
+        @test !CB._snapshot_callback_env_config(grid).density_freeze_per_step
+    end
+    withenv_plan("SPACEAGORA_DENSITY_FREEZE_PER_STEP" => "off") do
+        @test !CB._snapshot_callback_env_config(nominal).density_freeze_per_step
     end
 end
 
@@ -103,7 +157,7 @@ end
     env(model) = SM.EnvironmentModel(planet=planet, EI=300.0, density_model=model,
         thermal_model=SM.MaxwellianHeat(thermal_accomodation_factor=1.0, planet=planet),
         topography=false, wind=true, ephemerides_model=SM.SimpleEphemeridesModel())
-    withenv("SPACEAGORA_DENSITY_FREEZE_PER_STEP" => "auto") do
+    withenv_plan("SPACEAGORA_DENSITY_FREEZE_PER_STEP" => "auto") do
         grid_args = (environment_model=env(grid_only),)
         @test !CB._run_density_history_dependent(grid_args)
         cfg = CB._snapshot_callback_env_config(grid_args)
@@ -194,7 +248,7 @@ end
         control_model=SM.ControlModel(control_effectors=(), control_rates=Float64[]),
         initial_time=SM.InitialTime(year=2020, month=1, day=1, hour=0, minute=0, second=0.0))
     cfg_args = config_for(model)
-    withenv("SPACEAGORA_DENSITY_CALLBACK_PARALLEL" => "on") do
+    SpaceAGORA.ParallelProfiles.with_forced_plan(; density=:on) do
         for history in (true, false)
             sb = (callback_env_config=Ref(CB._snapshot_callback_env_config(; history_dependent=history)),
                   density_callback_width=Ref(4))
@@ -216,8 +270,7 @@ end
     # opt-in existed.
     grid_only = EM.GRAMAtmosphereModelSurrogate(model, "", nothing)
     grid_cfg = config_for(grid_only)
-    withenv("SPACEAGORA_DENSITY_CALLBACK_PARALLEL" => "on",
-            "SPACEAGORA_DENSITY_FREEZE_PER_STEP" => nothing) do
+    withenv_plan("SPACEAGORA_DENSITY_FREEZE_PER_STEP" => nothing; density=:on) do
         snapshot = CB._snapshot_callback_env_config(grid_cfg)
         @test !snapshot.density_history_dependent
         @test !snapshot.density_freeze_per_step
@@ -261,12 +314,8 @@ const WD_PROBE_FILE = joinpath(WD_REPO, "test", "helpers", "order_probe_density_
 # automatic policy keeps the density callback, the RHS atmosphere prefill and
 # the per-spacecraft RHS loop serial, so a thread-count comparison under it
 # would prove nothing about thread order.
-const WD_FORCED_THREADING = [
-    "SPACEAGORA_DENSITY_CALLBACK_PARALLEL" => "on",
-    "SPACEAGORA_RHS_BATCH_PARALLEL" => "on",
-    "SPACEAGORA_RHS_BATCH_THREAD_THRESHOLD" => "2",
-    "SPACEAGORA_EFFECTOR_PARALLEL" => "on",
-]
+# The children force them with a plan; only the threshold is a variable.
+const WD_FORCED_THREADING = ["SPACEAGORA_RHS_BATCH_THREAD_THRESHOLD" => "2"]
 
 @testset "opted-in history-dependent results do not depend on the thread count (order probe)" begin
     # A pure-Julia history-dependent model (every query shifts later values),
@@ -281,9 +330,10 @@ const WD_FORCED_THREADING = [
     const CB = SM.SimulationCallbacks
     include($(repr(WD_PROBE_FILE)))
     args = order_probe_args()
-    runs = [order_probe_final(args) for _ in 1:2]
-    free = withenv(() -> order_probe_final(args), "SPACEAGORA_DENSITY_FREEZE_PER_STEP" => "0")
-    default = withenv(() -> order_probe_final(args), "SPACEAGORA_DENSITY_FREEZE_PER_STEP" => nothing)
+    forced(f) = SpaceAGORA.ParallelProfiles.with_forced_plan(f; density=:on, rhs_batch=:on, effector=:on)
+    runs = [forced(() -> order_probe_final(args)) for _ in 1:2]
+    free = withenv(() -> forced(() -> order_probe_final(args)), "SPACEAGORA_DENSITY_FREEZE_PER_STEP" => "0")
+    default = withenv(() -> forced(() -> order_probe_final(args)), "SPACEAGORA_DENSITY_FREEZE_PER_STEP" => nothing)
     serialize(ARGS[1], (runs=runs, free=free, default=default, threads=Threads.nthreads()))
     """
     results = run_children(script, (1, 4); env_overrides=[WD_FORCED_THREADING...,
@@ -331,7 +381,7 @@ function native_testsets()
         @test !EM.reset_density_model_history!(EM.GRAMAtmosphereModel(WindHistoryCore(true)))
     end
 
-    withenv("SPACEAGORA_GRAM_WIND_MODE" => "perturbed") do
+    withenv_plan("SPACEAGORA_GRAM_WIND_MODE" => "perturbed") do
         @testset "the pre-solve reset leaves every native model initialized" begin
             # Reseeding marks native GRAM uninitialized; the next update would
             # re-run the one-time initialization that reaches CSPICE, which is
@@ -359,7 +409,7 @@ function native_testsets()
         end
     end
 
-    withenv("SPACEAGORA_GRAM_WIND_MODE" => "perturbed",
+    withenv_plan("SPACEAGORA_GRAM_WIND_MODE" => "perturbed",
             "SPACEAGORA_DENSITY_FREEZE_PER_STEP" => "auto") do
         @testset "opted-in identical runs are identical from the first" begin
             args = wind_case_args(wind_case_model())
@@ -375,42 +425,43 @@ function native_testsets()
         end
     end
 
-    @testset "native perturbed winds keep per-stage sampling unless opted in" begin
-        withenv("SPACEAGORA_GRAM_WIND_MODE" => "perturbed",
+    # Native GRAM is frozen by default (record of 2026-12-10); `0` returns to
+    # per-stage sampling, which with perturbed winds collapses the step size.
+    @testset "native perturbed winds are frozen unless opted out" begin
+        withenv_plan("SPACEAGORA_GRAM_WIND_MODE" => "perturbed",
                 "SPACEAGORA_DENSITY_FREEZE_PER_STEP" => nothing) do
             args = wind_case_args(wind_case_model(); n=1, mission_time=20.0)
             cfg = CB._snapshot_callback_env_config(args)
             @test cfg.density_history_dependent
-            @test !cfg.density_freeze_per_step
+            @test cfg.density_freeze_per_step
             default = wind_case_final(args)
-            for raw in ("", "0")
-                other = withenv(() -> wind_case_final(args),
+            for raw in ("", "auto", "1")
+                other = withenv_plan(() -> wind_case_final(args),
                     "SPACEAGORA_DENSITY_FREEZE_PER_STEP" => raw)
                 @test default.u == other.u
                 @test default.t == other.t
             end
-            automatic = withenv(() -> wind_case_final(args),
-                "SPACEAGORA_DENSITY_FREEZE_PER_STEP" => "auto")
-            forced = withenv(() -> wind_case_final(args),
-                "SPACEAGORA_DENSITY_FREEZE_PER_STEP" => "1")
-            @test automatic.u == forced.u
-            @test automatic.t == forced.t
-            @test default.u != automatic.u
+            per_stage = withenv_plan(() -> wind_case_final(args),
+                "SPACEAGORA_DENSITY_FREEZE_PER_STEP" => "0")
+            @test default.u != per_stage.u
         end
     end
 
-    withenv("SPACEAGORA_GRAM_WIND_MODE" => "nominal",
+    withenv_plan("SPACEAGORA_GRAM_WIND_MODE" => "nominal",
             "SPACEAGORA_DENSITY_FREEZE_PER_STEP" => nothing) do
-        @testset "nominal winds keep per-stage sampling" begin
+        @testset "nominal winds are frozen unless opted out" begin
             args = wind_case_args(wind_case_model(); mission_time=20.0)
             cfg = CB._snapshot_callback_env_config(args)
             @test !cfg.density_history_dependent
-            @test !cfg.density_freeze_per_step
+            @test cfg.density_freeze_per_step
             default = wind_case_final(args)
-            explicit_off = withenv(() -> wind_case_final(args),
+            explicit_on = withenv_plan(() -> wind_case_final(args),
+                "SPACEAGORA_DENSITY_FREEZE_PER_STEP" => "1")
+            explicit_off = withenv_plan(() -> wind_case_final(args),
                 "SPACEAGORA_DENSITY_FREEZE_PER_STEP" => "0")
-            @test default.u == explicit_off.u
-            @test default.t == explicit_off.t
+            @test default.u == explicit_on.u
+            @test default.t == explicit_on.t
+            @test default.u != explicit_off.u
         end
     end
 
@@ -431,7 +482,7 @@ function native_testsets()
         # Children at 1 and 4 threads. Each also checks the first atmosphere in
         # its own fresh process, where the static-table defect showed.
         #
-        # The threaded paths are forced on (WD_FORCED_THREADING). The negative
+        # The threaded paths are forced on (forced plan in the child, WD_FORCED_THREADING). The negative
         # control lives in the order-probe testset above: per-stage perturbed
         # GRAM with several spacecraft does not finish in test time.
         script = child_prelude * """
@@ -439,7 +490,8 @@ function native_testsets()
         second_winds = wind_case_first_native_winds(wind_case_model())
         kernel_refresh = wind_case_kernel_refresh()
         args = wind_case_args(wind_case_model(); n=8, mission_time=40.0)
-        runs = [wind_case_final(args) for _ in 1:2]
+        forced(f) = SpaceAGORA.ParallelProfiles.with_forced_plan(f; density=:on, rhs_batch=:on, effector=:on)
+        runs = [forced(() -> wind_case_final(args)) for _ in 1:2]
         serialize(ARGS[1], (first_winds=first_winds, second_winds=second_winds, runs=runs,
                             kernel_refresh=kernel_refresh, threads=Threads.nthreads()))
         """

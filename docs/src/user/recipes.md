@@ -59,7 +59,7 @@ configuration:
 ```julia
 using SpaceAGORA
 
-result = run_monte_carlo(1:100; threads=8) do seed
+result = run_monte_carlo(1:100) do seed
     args = make_config_for_seed(seed)
     run_simulation(args)
 end
@@ -192,7 +192,6 @@ julia --project=. src/interfaces/cli/main.jl telemetry quick --output-dir=output
 
 ```text
 julia --project=. src/interfaces/cli/main.jl benchmark runtime-analysis smoke --output-dir=output/perf_smoke
-julia --project=. src/interfaces/cli/main.jl benchmark smart-parallel-ladder smoke --output-dir=output/smart_ladder_smoke
 ```
 
 ## Inspect a benchmark command before running it

@@ -32,6 +32,7 @@ module ThirdBodyRouteParityTests
 using Test
 using StaticArrays
 using SpaceAGORA
+include(joinpath(@__DIR__, "..", "..", "helpers", "withenv_plan.jl"))
 using SpaceAGORA.SimulationModel
 
 const SM_TBR = SpaceAGORA.SimulationModel
@@ -108,7 +109,7 @@ function tbr_plan(effectors::Tuple, n_sats::Int)
     planet = Earth()
     args = tbr_configuration(planet, effectors, n_sats)
     p = SM_TBR.ODEParams(n_sats=n_sats, args=args)
-    return withenv(TBR_BUDGET1_ENV...) do
+    return withenv_plan(TBR_BUDGET1_ENV...) do
         SE_TBR._rhs_execution_plan(args, p, effectors, n_sats)
     end
 end

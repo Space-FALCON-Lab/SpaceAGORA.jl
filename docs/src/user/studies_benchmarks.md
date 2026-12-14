@@ -28,9 +28,9 @@ julia --project=. src/interfaces/cli/main.jl benchmark runtime-analysis smoke --
 ```
 
 Benchmark `smoke` profiles execute workloads, including simulations. Executing
-the `runtime-analysis` or `smart-parallel-ladder` launcher needs the
+the `runtime-analysis` launcher needs the
 `data/GRAMSuite.jl` submodule ([GRAMSuite Setup](gramsuite_setup.md)) because
-both import GRAMSuite before parsing study options. A prepared caller package
+it imports GRAMSuite before parsing study options. A prepared caller package
 takes precedence; the vendored project is an append-only discovery fallback.
 The maintained runtime analysis uses package-loaded SpaceAGORA models and the
 canonical GRAM extension. Its native-backed results use a different numerical
@@ -47,12 +47,6 @@ If you need telemetry verification outputs, run:
 
 ```text
 julia --project=. src/interfaces/cli/main.jl telemetry quick --output-dir=output/telemetry_cli --enforce=1
-```
-
-If you need parallel-policy comparison outputs, run:
-
-```text
-julia --project=. src/interfaces/cli/main.jl benchmark smart-parallel-ladder smoke --output-dir=output/smart_ladder_smoke
 ```
 
 Use `--print-only` on any CLI-backed study to inspect the resolved Julia command
@@ -88,15 +82,6 @@ julia --project=. src/interfaces/cli/main.jl benchmark runtime-analysis quick --
 
 Use `smoke` first on a new machine. Use `full` only when you need full study
 artifacts.
-
-### Smart parallel ladder
-
-Use this when the goal is comparing serial, threaded, process, and adaptive
-parallel-policy rungs.
-
-```text
-julia --project=. src/interfaces/cli/main.jl benchmark smart-parallel-ladder smoke --output-dir=output/smart_ladder_cli
-```
 
 ## Profiles
 
@@ -138,7 +123,7 @@ parallel execution remains available in core.
 The CLI entry points above remain here, together with small teaching examples,
 numerical regression fixtures and reusable verification and benchmark harnesses.
 Their implementations include `performance_runtime_analysis/`,
-`parallelization_performance/` and the smart parallel ladder under
+and `parallelization_performance/` under
 `benchmarks/studies/`. A folder named `studies` does not make every file a paper
 campaign: these retained tools support core development and its CLI.
 

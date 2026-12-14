@@ -13,6 +13,8 @@ include(joinpath(@__DIR__, "..", "helpers", "native_probe_reporting.jl"))
 const REPO_ROOT = normpath(joinpath(@__DIR__, "..", ".."))
 
 using SpaceAGORA
+
+include(joinpath(@__DIR__, "..", "helpers", "withenv_plan.jl"))
 const SimulationModel = SpaceAGORA.SimulationModel
 using .SimulationModel
 
@@ -59,7 +61,16 @@ end
 
 NativeProbeReporting.run_native_probes(; available=HAS_GRAMSUITE) do
     include(joinpath(@__DIR__, "gram_construction_probes.jl"))
+    # The density service probe furnishes GRAM's Mars kernels first, which moves
+    # this process's Earth ephemeris; the route probe after it fails unless the
+    # workers load the coordinator's kernel list (8 failures without it).
     include(joinpath(@__DIR__, "gram_density_service_probes.jl"))
+    include(joinpath(@__DIR__, "gram_process_route_probes.jl"))
+    include(joinpath(@__DIR__, "gram_pool_worker_copy_probes.jl"))
+    include(joinpath(@__DIR__, "gram_mars_concurrency_guard_probes.jl"))
+    include(joinpath(@__DIR__, "gram_retrograde_solar_time_probes.jl"))
+    include(joinpath(@__DIR__, "gram_venus_mean_history_probes.jl"))
+    include(joinpath(@__DIR__, "gram_ephemeris_hook_probes.jl"))
 end
 
 struct ProbeDensityModel <: SimulationModel.AbstractDensityModel
@@ -310,19 +321,13 @@ end
         dynamic_effectors=(InverseSquaredGravityModel(),)
     )
 
-    withenv("SPACEAGORA_DENSITY_CALLBACK_PARALLEL" => "off") do
+    SpaceAGORA.ParallelProfiles.with_forced_plan(; density=:off) do
         @test callbacks._density_callback_thread_decision(thread_safe_args, 4).use_threads == false
     end
-    withenv(
-        "SPACEAGORA_DENSITY_CALLBACK_PARALLEL" => "on",
-        "SPACEAGORA_DENSITY_CALLBACK_ASSUME_THREADSAFE" => "0"
-    ) do
+    withenv_plan("SPACEAGORA_DENSITY_CALLBACK_ASSUME_THREADSAFE" => "0"; density=:on) do
         @test callbacks._density_callback_thread_decision(non_threadsafe_args, 2).use_threads == false
     end
-    withenv(
-        "SPACEAGORA_DENSITY_CALLBACK_PARALLEL" => "on",
-        "SPACEAGORA_DENSITY_CALLBACK_THREAD_THRESHOLD" => "8"
-    ) do
+    withenv_plan("SPACEAGORA_DENSITY_CALLBACK_THREAD_THRESHOLD" => "8"; density=:on) do
         @test callbacks._density_callback_thread_decision(thread_safe_args, 4).use_threads == true
     end
     # Pin the auto-mode budget floor (default 16 exceeds CI thread counts).
@@ -330,70 +335,31 @@ end
     # lock-free density-callback source (see the source= selection in
     # _density_callback_thread_decision), not the GRAM-locked one -- so the
     # lock-free-specific knob is what actually gates this decision.
-    withenv(
-        "SPACEAGORA_DENSITY_CALLBACK_PARALLEL" => "auto",
-        "SPACEAGORA_DENSITY_CALLBACK_THREAD_THRESHOLD" => "3",
-        "SPACEAGORA_DENSITY_CALLBACK_LOCKFREE_AUTO_THREAD_MIN_BUDGET" => "2"
-    ) do
+    withenv_plan("SPACEAGORA_DENSITY_CALLBACK_THREAD_THRESHOLD" => "3", "SPACEAGORA_DENSITY_CALLBACK_LOCKFREE_AUTO_THREAD_MIN_BUDGET" => "2"; density=:auto) do
         @test callbacks._density_callback_thread_decision(thread_safe_args, 4).use_threads == true
     end
-    withenv(
-        "SPACEAGORA_DENSITY_CALLBACK_PARALLEL" => "auto",
-        "SPACEAGORA_DENSITY_CALLBACK_THREAD_THRESHOLD" => "1",
-        "SPACEAGORA_OUTER_PARALLEL_ACTIVE" => "1",
-        "SPACEAGORA_DENSITY_CALLBACK_PARALLEL_ALLOW_WITH_OUTER" => "0"
-    ) do
+    withenv_plan("SPACEAGORA_DENSITY_CALLBACK_THREAD_THRESHOLD" => "1", "SPACEAGORA_DENSITY_CALLBACK_PARALLEL_ALLOW_WITH_OUTER" => "0"; density=:auto, outer_active=true) do
         @test callbacks._density_callback_thread_decision(thread_safe_args, 4).use_threads == false
     end
-    withenv(
-        "SPACEAGORA_DENSITY_CALLBACK_PARALLEL" => "auto",
-        "SPACEAGORA_DENSITY_CALLBACK_THREAD_THRESHOLD" => "1",
-        "SPACEAGORA_DENSITY_CALLBACK_LOCKFREE_AUTO_THREAD_MIN_BUDGET" => "2",
-        "SPACEAGORA_OUTER_PARALLEL_ACTIVE" => "1",
-        "SPACEAGORA_DENSITY_CALLBACK_PARALLEL_ALLOW_WITH_OUTER" => "1"
-    ) do
+    withenv_plan("SPACEAGORA_DENSITY_CALLBACK_THREAD_THRESHOLD" => "1", "SPACEAGORA_DENSITY_CALLBACK_LOCKFREE_AUTO_THREAD_MIN_BUDGET" => "2", "SPACEAGORA_DENSITY_CALLBACK_PARALLEL_ALLOW_WITH_OUTER" => "1"; density=:auto, outer_active=true) do
         @test callbacks._density_callback_thread_decision(thread_safe_args, 4).use_threads == true
     end
 
     probe_control = ProbeControlModel(zeros(Int, 4))
-    withenv(
-        "SPACEAGORA_CONTROL_CALLBACK_PARALLEL" => "on",
-        "SPACEAGORA_CONTROL_CALLBACK_ASSUME_THREADSAFE" => "0"
-    ) do
+    withenv_plan("SPACEAGORA_CONTROL_CALLBACK_ASSUME_THREADSAFE" => "0"; control=:on) do
         @test callbacks._control_callback_thread_decision(nothing, probe_control, 4).use_threads == false
     end
-    withenv(
-        "SPACEAGORA_CONTROL_CALLBACK_PARALLEL" => "on",
-        "SPACEAGORA_CONTROL_CALLBACK_ASSUME_THREADSAFE" => "1"
-    ) do
+    withenv_plan("SPACEAGORA_CONTROL_CALLBACK_ASSUME_THREADSAFE" => "1"; control=:on) do
         @test callbacks._control_callback_thread_decision(nothing, probe_control, 4).use_threads == true
     end
     # Pin the default auto-mode budget floor (4) at the 2-thread CI probe budget.
-    withenv(
-        "SPACEAGORA_CONTROL_CALLBACK_PARALLEL" => "auto",
-        "SPACEAGORA_CONTROL_CALLBACK_THREAD_THRESHOLD" => "3",
-        "SPACEAGORA_CONTROL_CALLBACK_ASSUME_THREADSAFE" => "1",
-        "SPACEAGORA_AUTO_THREAD_MIN_BUDGET" => "2"
-    ) do
+    withenv_plan("SPACEAGORA_CONTROL_CALLBACK_THREAD_THRESHOLD" => "3", "SPACEAGORA_CONTROL_CALLBACK_ASSUME_THREADSAFE" => "1", "SPACEAGORA_AUTO_THREAD_MIN_BUDGET" => "2"; control=:auto) do
         @test callbacks._control_callback_thread_decision(nothing, probe_control, 4).use_threads == true
     end
-    withenv(
-        "SPACEAGORA_CONTROL_CALLBACK_PARALLEL" => "auto",
-        "SPACEAGORA_CONTROL_CALLBACK_THREAD_THRESHOLD" => "1",
-        "SPACEAGORA_CONTROL_CALLBACK_ASSUME_THREADSAFE" => "1",
-        "SPACEAGORA_OUTER_PARALLEL_ACTIVE" => "1",
-        "SPACEAGORA_CONTROL_CALLBACK_PARALLEL_ALLOW_WITH_OUTER" => "0"
-    ) do
+    withenv_plan("SPACEAGORA_CONTROL_CALLBACK_THREAD_THRESHOLD" => "1", "SPACEAGORA_CONTROL_CALLBACK_ASSUME_THREADSAFE" => "1", "SPACEAGORA_CONTROL_CALLBACK_PARALLEL_ALLOW_WITH_OUTER" => "0"; control=:auto, outer_active=true) do
         @test callbacks._control_callback_thread_decision(nothing, probe_control, 4).use_threads == false
     end
-    withenv(
-        "SPACEAGORA_CONTROL_CALLBACK_PARALLEL" => "auto",
-        "SPACEAGORA_CONTROL_CALLBACK_THREAD_THRESHOLD" => "1",
-        "SPACEAGORA_CONTROL_CALLBACK_ASSUME_THREADSAFE" => "1",
-        "SPACEAGORA_AUTO_THREAD_MIN_BUDGET" => "2",
-        "SPACEAGORA_OUTER_PARALLEL_ACTIVE" => "1",
-        "SPACEAGORA_CONTROL_CALLBACK_PARALLEL_ALLOW_WITH_OUTER" => "1"
-    ) do
+    withenv_plan("SPACEAGORA_CONTROL_CALLBACK_THREAD_THRESHOLD" => "1", "SPACEAGORA_CONTROL_CALLBACK_ASSUME_THREADSAFE" => "1", "SPACEAGORA_AUTO_THREAD_MIN_BUDGET" => "2", "SPACEAGORA_CONTROL_CALLBACK_PARALLEL_ALLOW_WITH_OUTER" => "1"; control=:auto, outer_active=true) do
         @test callbacks._control_callback_thread_decision(nothing, probe_control, 4).use_threads == true
     end
 
@@ -408,10 +374,7 @@ end
         1,
         Inf
     )
-    withenv(
-        "SPACEAGORA_DENSITY_CALLBACK_PARALLEL" => "on",
-        "SPACEAGORA_DENSITY_CALLBACK_THREAD_THRESHOLD" => "1"
-    ) do
+    withenv_plan("SPACEAGORA_DENSITY_CALLBACK_THREAD_THRESHOLD" => "1"; density=:on) do
         density_cb = callbacks.get_density_callback(4, thread_safe_args)
         density_cb.affect!(integrator_density)
     end
@@ -429,11 +392,7 @@ end
             1,
             Inf
         )
-        withenv(
-            "SPACEAGORA_DENSITY_BATCH_PARALLEL" => "off",
-            "SPACEAGORA_DENSITY_CALLBACK_PARALLEL" => "on",
-            "SPACEAGORA_DENSITY_CALLBACK_THREAD_THRESHOLD" => "1"
-        ) do
+        withenv_plan("SPACEAGORA_DENSITY_BATCH_PARALLEL" => "off", "SPACEAGORA_DENSITY_CALLBACK_THREAD_THRESHOLD" => "1"; density=:on) do
             density_cb = callbacks.get_density_callback(4, thread_safe_args)
             density_cb.affect!(integrator_density_models)
         end
@@ -487,10 +446,7 @@ end
         1,
         Inf
     )
-    withenv(
-        "SPACEAGORA_CONTROL_CALLBACK_PARALLEL" => "on",
-        "SPACEAGORA_CONTROL_CALLBACK_ASSUME_THREADSAFE" => "1"
-    ) do
+    withenv_plan("SPACEAGORA_CONTROL_CALLBACK_ASSUME_THREADSAFE" => "1"; control=:on) do
         control_cbs = callbacks.get_control_callbacks(4, args_control)
         control_cbs[1].affect!.affect!(integrator_control)
     end
@@ -499,31 +455,15 @@ end
     # Aerodynamic helper branches and threaded accumulation branch. The mode
     # is cached per solve, so each `withenv` refreshes it explicitly.
     refresh_mode! = dyn.AerodynamicEffectors.refresh_multibody_parallel_mode!
-    withenv(
-        "SPACEAGORA_MULTIBODY_PARALLEL" => "auto",
-        "SPACEAGORA_MULTIBODY_THREAD_THRESHOLD" => "2",
-        "SPACEAGORA_OUTER_PARALLEL_ACTIVE" => "1",
-        "SPACEAGORA_MULTIBODY_PARALLEL_ALLOW_WITH_OUTER" => "0"
-    ) do
+    withenv_plan("SPACEAGORA_MULTIBODY_THREAD_THRESHOLD" => "2", "SPACEAGORA_MULTIBODY_PARALLEL_ALLOW_WITH_OUTER" => "0"; multibody=:auto, outer_active=true) do
         refresh_mode!()
         @test dyn._multibody_use_threads(8) == false
     end
-    withenv(
-        "SPACEAGORA_MULTIBODY_PARALLEL" => "auto",
-        "SPACEAGORA_MULTIBODY_THREAD_THRESHOLD" => "2",
-        "SPACEAGORA_OUTER_PARALLEL_ACTIVE" => "0",
-        "SPACEAGORA_MULTIBODY_PARALLEL_HEAVY_ONLY" => "1"
-    ) do
+    withenv_plan("SPACEAGORA_MULTIBODY_THREAD_THRESHOLD" => "2", "SPACEAGORA_MULTIBODY_PARALLEL_HEAVY_ONLY" => "1"; multibody=:auto, outer_active=false) do
         refresh_mode!()
         @test dyn._multibody_use_threads(8; heavy_work=false) == false
     end
-    withenv(
-        "SPACEAGORA_MULTIBODY_PARALLEL" => "auto",
-        "SPACEAGORA_MULTIBODY_THREAD_THRESHOLD" => "2",
-        "SPACEAGORA_AUTO_THREAD_MIN_BUDGET" => "2",
-        "SPACEAGORA_OUTER_PARALLEL_ACTIVE" => "0",
-        "SPACEAGORA_MULTIBODY_PARALLEL_HEAVY_ONLY" => "0"
-    ) do
+    withenv_plan("SPACEAGORA_MULTIBODY_THREAD_THRESHOLD" => "2", "SPACEAGORA_AUTO_THREAD_MIN_BUDGET" => "2", "SPACEAGORA_MULTIBODY_PARALLEL_HEAVY_ONLY" => "0"; multibody=:auto, outer_active=false) do
         refresh_mode!()
         @test dyn._multibody_use_threads(8; heavy_work=true) == true
     end
@@ -549,7 +489,7 @@ end
     p_aero.shared_buffers.temperatures[1] = 220.0
     p_aero.shared_buffers.winds[1] = SVector{3, Float64}(0.0, 0.0, 0.0)
 
-    withenv("SPACEAGORA_MULTIBODY_PARALLEL" => "on") do
+    SpaceAGORA.ParallelProfiles.with_forced_plan(; multibody=:on) do
         force_aero, torque_aero = dynamics_force_torque(AerodynamicCoefficientfM(), x_aero, p_aero, 1)
         @test length(force_aero) == 3
         @test length(torque_aero) == 3
@@ -572,7 +512,7 @@ end
     )
     p_nbody = ODEParams(n_sats=1, args=args_nbody)
     x_nbody = build_initial_conditions(args_nbody).sc[1]
-    withenv("SPACEAGORA_MULTIBODY_PARALLEL" => "on") do
+    SpaceAGORA.ParallelProfiles.with_forced_plan(; multibody=:on) do
         force_nbody, torque_nbody = dynamics_force_torque(nbody, x_nbody, p_nbody, 1)
         @test all(isfinite, force_nbody)
         @test torque_nbody == SVector{3, Float64}(0.0, 0.0, 0.0)
@@ -628,9 +568,7 @@ end
     policy._destroy_persistent_foreach_scope!(scope_id)
     @test !haskey(policy._persistent_foreach_pools, (scope_id, :probe_scope))
 
-    withenv("SPACEAGORA_PARALLEL_POLICY_INNER_SCHEDULER" => "guided") do
-        @test_throws ArgumentError policy.inner_scheduler_mode()
-    end
+    @test_throws ArgumentError SpaceAGORA.ParallelProfiles.ForcedPlan(scheduler=:guided)
 
     withenv("SPACEAGORA_INNER_THREAD_BUDGET" => string(max(2, Threads.nthreads()))) do
         acc_foreach = Base.Threads.Atomic{Int}(0)
@@ -671,11 +609,7 @@ end
         policy._shutdown_persistent_foreach_pool!(pool_err)
     end
 
-    withenv(
-        "SPACEAGORA_INNER_THREAD_BUDGET" => string(max(2, Threads.nthreads())),
-        "SPACEAGORA_PARALLEL_POLICY_INNER_SCHEDULER" => "dynamic",
-        "SPACEAGORA_PARALLEL_POLICY_INNER_DYNAMIC_CHUNK" => "2"
-    ) do
+    withenv_plan("SPACEAGORA_INNER_THREAD_BUDGET" => string(max(2, Threads.nthreads())), "SPACEAGORA_PARALLEL_POLICY_INNER_DYNAMIC_CHUNK" => "2"; scheduler=:dynamic) do
         acc_dynamic = Base.Threads.Atomic{Int}(0)
         policy.threaded_foreach(9, 9) do idx
             Base.Threads.atomic_add!(acc_dynamic, idx)
@@ -728,381 +662,18 @@ end
     @test τ_partition == MVector{3, Float64}(0.0, 3.0, 0.0)
 
     policy.reset_policy_telemetry!()
-    withenv(
-        "SPACEAGORA_PARALLEL_POLICY_ADAPTIVE" => "1",
-        "SPACEAGORA_INNER_THREAD_BUDGET" => "2"
-    ) do
-        _ = policy.thread_policy_decision(4; mode=:auto, threshold=1, source=:probe_obs)
+    withenv_plan("SPACEAGORA_INNER_THREAD_BUDGET" => "2") do
+        decision = policy.thread_policy_decision(4; mode=:auto, threshold=1, source=:probe_obs)
         policy.record_policy_observation!(
             :probe_obs;
             mode=:auto,
-            num_items=1,
-            use_threads=false,
-            elapsed_ns=1
-        )
-        snap = policy.policy_telemetry_snapshot()
-        @test snap.adaptation_updates_total == 0
-    end
-
-    withenv(
-        "SPACEAGORA_PARALLEL_POLICY_HINT_EXPLORATION" => "1.5",
-        "SPACEAGORA_PARALLEL_POLICY_HINT_MIN_SAMPLES" => "2"
-    ) do
-        lock(policy._persistent_hint_lock) do
-            state = policy._persistent_hint_state[]
-            state.loaded = true
-            state.dirty = false
-            state.path = "inner_hint_probe_state.toml"
-            empty!(state.history)
-            state.history["profile=r5|machine=probe_machine|src=density_callback|items=3_4|thr=1|budget=2|outer=0|heavy_only=0|heavy=1"] = Dict(
-                Int64(1) => policy.AdaptiveChoiceStats(samples=2, successes=2, failures=0, elapsed_sum_ns=200.0, elapsed_sq_sum_ns=20_000.0),
-                Int64(2) => policy.AdaptiveChoiceStats(samples=2, successes=2, failures=0, elapsed_sum_ns=120.0, elapsed_sq_sum_ns=7_200.0)
-            )
-            state.history["profile=r5|machine=probe_machine|src=control_callback|items=3_4|thr=1|budget=2|outer=0|heavy_only=0|heavy=1"] = Dict(
-                Int64(1) => policy.AdaptiveChoiceStats(samples=1, successes=1, failures=0, elapsed_sum_ns=50.0, elapsed_sq_sum_ns=2_500.0)
-            )
-        end
-
-        layer_rows = policy.hint_layer_stats_snapshot(profile="R5", machine="probe_machine")
-        @test length(layer_rows) == 2
-        @test all(row -> row.profile == "r5", layer_rows)
-        @test all(row -> row.machine == "probe_machine", layer_rows)
-        density_row = only([row for row in layer_rows if row.layer == "density_callback"])
-        @test density_row.samples_total == 4
-        @test density_row.regret_mean_ns >= 0.0
-        @test density_row.confidence_mean >= 0.0
-        @test density_row.state_path == "inner_hint_probe_state.toml"
-        @test isempty(policy.hint_layer_stats_snapshot(profile="R4", machine="probe_machine"))
-    end
-    lock(policy._persistent_hint_lock) do
-        state = policy._persistent_hint_state[]
-        state.loaded = false
-        state.dirty = false
-        state.path = ""
-        empty!(state.history)
-    end
-
-    withenv("SPACEAGORA_PARALLEL_POLICY_STATE_PATH" => joinpath("relative_hint_state", "policy.toml")) do
-        rel_hint_path = policy._persistent_hint_path()
-        @test isabspath(rel_hint_path)
-        @test endswith(rel_hint_path, normpath(joinpath("relative_hint_state", "policy.toml")))
-    end
-
-    mktempdir() do tmp
-        missing_path = joinpath(tmp, "missing_inner_policy.toml")
-        withenv(
-            "SPACEAGORA_PARALLEL_POLICY_PERSISTENT_HINTS" => "1",
-            "SPACEAGORA_PARALLEL_POLICY_STATE_PATH" => missing_path
-        ) do
-            lock(policy._persistent_hint_lock) do
-                state = policy._persistent_hint_state[]
-                state.loaded = false
-                state.dirty = false
-                state.path = ""
-                empty!(state.history)
-                policy._load_persistent_hint_state_locked!()
-                @test state.loaded
-                @test state.path == normpath(missing_path)
-                @test isempty(state.history)
-            end
-        end
-
-        broken_path = joinpath(tmp, "broken_inner_policy.toml")
-        write(broken_path, "history = [")
-        withenv(
-            "SPACEAGORA_PARALLEL_POLICY_PERSISTENT_HINTS" => "1",
-            "SPACEAGORA_PARALLEL_POLICY_STATE_PATH" => broken_path
-        ) do
-            lock(policy._persistent_hint_lock) do
-                state = policy._persistent_hint_state[]
-                state.loaded = false
-                state.dirty = false
-                state.path = ""
-                empty!(state.history)
-                policy._load_persistent_hint_state_locked!()
-                @test state.loaded
-                @test isempty(state.history)
-            end
-        end
-
-        good_path = joinpath(tmp, "good_inner_policy.toml")
-        loaded_signature = "profile=r5|machine=probe_machine|src=density_callback|items=3_4|thr=1|budget=2|outer=0|heavy_only=0|heavy=1"
-        payload = Dict(
-            "schema_version" => 1,
-            "history" => Any[
-                Dict(
-                    "signature" => loaded_signature,
-                    "allotment" => 2,
-                    "stats" => Dict(
-                        "samples" => 3,
-                        "successes" => 2,
-                        "failures" => 1,
-                        "elapsed_sum_ns" => 90.0,
-                        "elapsed_sq_sum_ns" => 2_700.0
-                    )
-                ),
-                Dict(
-                    "signature" => "",
-                    "allotment" => 1,
-                    "stats" => Dict(
-                        "samples" => 2,
-                        "successes" => 1,
-                        "failures" => 1,
-                        "elapsed_sum_ns" => 10.0,
-                        "elapsed_sq_sum_ns" => 100.0
-                    )
-                ),
-                Dict(
-                    "signature" => loaded_signature,
-                    "allotment" => "bad",
-                    "stats" => Dict(
-                        "samples" => 1,
-                        "successes" => 1,
-                        "failures" => 0,
-                        "elapsed_sum_ns" => 1.0,
-                        "elapsed_sq_sum_ns" => 1.0
-                    )
-                ),
-                Dict(
-                    "signature" => "profile=r5|machine=probe_machine|src=control_callback|items=3_4|thr=1|budget=2|outer=0|heavy_only=0|heavy=1",
-                    "allotment" => 1,
-                    "stats" => "bad"
-                )
-            ]
-        )
-        open(good_path, "w") do io
-            TOML.print(io, payload)
-        end
-        withenv(
-            "SPACEAGORA_PARALLEL_POLICY_PERSISTENT_HINTS" => "1",
-            "SPACEAGORA_PARALLEL_POLICY_STATE_PATH" => good_path
-        ) do
-            lock(policy._persistent_hint_lock) do
-                state = policy._persistent_hint_state[]
-                state.loaded = false
-                state.dirty = false
-                state.path = ""
-                empty!(state.history)
-                policy._load_persistent_hint_state_locked!()
-                @test haskey(state.history, loaded_signature)
-                @test state.history[loaded_signature][Int64(2)].samples == 3
-                @test policy._hint_entry_count(state) == 1
-            end
-        end
-
-        withenv(
-            "SPACEAGORA_PARALLEL_POLICY_PERSISTENT_HINTS" => "1",
-            "SPACEAGORA_PARALLEL_POLICY_STATE_PATH" => good_path,
-            "SPACEAGORA_PARALLEL_POLICY_STATE_RESET" => "1"
-        ) do
-            lock(policy._persistent_hint_lock) do
-                state = policy._persistent_hint_state[]
-                state.loaded = false
-                state.dirty = false
-                state.path = ""
-                empty!(state.history)
-                policy._load_persistent_hint_state_locked!()
-                @test state.loaded
-                @test state.path == normpath(good_path)
-                @test isempty(state.history)
-            end
-            @test policy.persistent_hints_state_reset_requested()
-        end
-
-        withenv(
-            "SPACEAGORA_PARALLEL_POLICY_PERSISTENT_HINTS" => "1",
-            "SPACEAGORA_PARALLEL_POLICY_STATE_PATH" => missing_path
-        ) do
-            previous_registered = policy._persistent_hint_atexit_registered[]
-            policy._persistent_hint_atexit_registered[] = false
-            lock(policy._persistent_hint_lock) do
-                state = policy._persistent_hint_state[]
-                state.loaded = false
-                state.dirty = false
-                state.path = ""
-                empty!(state.history)
-            end
-            policy._ensure_persistent_hint_state_loaded!()
-            @test policy._persistent_hint_atexit_registered[]
-            policy._persistent_hint_atexit_registered[] = previous_registered || policy._persistent_hint_atexit_registered[]
-        end
-    end
-
-    lock(policy._persistent_hint_lock) do
-        state = policy._persistent_hint_state[]
-        state.loaded = true
-        state.dirty = false
-        state.path = "inner_hint_manual_reset.toml"
-        state.history["manual_reset_sig"] = Dict(Int64(1) => policy.AdaptiveChoiceStats(samples=1, successes=1, failures=0, elapsed_sum_ns=1.0, elapsed_sq_sum_ns=1.0))
-    end
-    policy.reset_persistent_hint_state!()
-    lock(policy._persistent_hint_lock) do
-        state = policy._persistent_hint_state[]
-        @test !state.loaded
-        @test isempty(state.path)
-        @test isempty(state.history)
-    end
-
-    @test policy._hint_bucket(12) == "9_16"
-    @test policy._hint_bucket(24) == "17p"
-    hint_candidates = policy._hint_candidate_allotments(12, 12)
-    @test 4 in hint_candidates
-    @test 8 in hint_candidates
-
-    withenv(
-        "SPACEAGORA_PARALLEL_POLICY_PERSISTENT_HINTS" => "1",
-        "SPACEAGORA_PARALLEL_POLICY_STATE_PATH" => "inner_hint_choose_probe.toml"
-    ) do
-        lock(policy._persistent_hint_lock) do
-            state = policy._persistent_hint_state[]
-            state.loaded = true
-            state.dirty = false
-            state.path = "inner_hint_choose_probe.toml"
-            empty!(state.history)
-            state.history["sig_zero"] = Dict(Int64(1) => policy.AdaptiveChoiceStats())
-            state.history["sig_choose"] = Dict(
-                Int64(1) => policy.AdaptiveChoiceStats(samples=4, successes=4, failures=0, elapsed_sum_ns=360.0, elapsed_sq_sum_ns=32_400.0),
-                Int64(2) => policy.AdaptiveChoiceStats(samples=4, successes=3, failures=1, elapsed_sum_ns=120.0, elapsed_sq_sum_ns=3_600.0)
-            )
-        end
-        # A signature with no history starts at the WIDEST candidate, not the
-        # narrowest: the adaptive profile begins where the fixed policy begins
-        # (see the cold-signature comment in _hint_choose_allotment).
-        miss_choice = policy._hint_choose_allotment("sig_missing", Int64[1, 2])
-        @test miss_choice.allotment == 2
-        zero_choice = policy._hint_choose_allotment("sig_zero", Int64[1])
-        @test zero_choice.allotment == 1
-        chosen = policy._hint_choose_allotment("sig_choose", Int64[1, 2])
-        @test chosen.allotment == 2
-        @test chosen.confidence >= 0.0
-        @test chosen.regret_ns >= 0.0
-
-        policy._hint_record_observation!("sig_obs", Int64(0), Int64(10); success=true)
-        lock(policy._persistent_hint_lock) do
-            state = policy._persistent_hint_state[]
-            @test !haskey(state.history, "sig_obs")
-        end
-        policy._hint_record_observation!("sig_obs", Int64(2), Int64(10); success=false)
-        policy._hint_record_observation!("sig_obs", Int64(2), Int64(20); success=true)
-        lock(policy._persistent_hint_lock) do
-            state = policy._persistent_hint_state[]
-            obs = state.history["sig_obs"][Int64(2)]
-            @test obs.samples == 2
-            @test obs.successes == 1
-            @test obs.failures == 1
-        end
-    end
-
-    withenv("SPACEAGORA_PARALLEL_POLICY_PERSISTENT_HINTS" => "0") do
-        lock(policy._persistent_hint_lock) do
-            state = policy._persistent_hint_state[]
-            state.loaded = true
-            state.dirty = false
-            state.path = "inner_hint_disabled_probe.toml"
-            empty!(state.history)
-        end
-        policy._hint_record_observation!("sig_disabled", Int64(2), Int64(15); success=true)
-        lock(policy._persistent_hint_lock) do
-            state = policy._persistent_hint_state[]
-            @test isempty(state.history)
-        end
-    end
-
-    @test policy._hint_signature_value("profile=|machine=probe", "profile") == ""
-    @test isnothing(policy._hint_signature_value("profile=r5|machine=probe", "missing"))
-
-    lock(policy._persistent_hint_lock) do
-        state = policy._persistent_hint_state[]
-        state.loaded = true
-        state.dirty = false
-        state.path = "inner_hint_snapshot_probe.toml"
-        empty!(state.history)
-    end
-    @test isempty(policy.hint_layer_stats_snapshot())
-    lock(policy._persistent_hint_lock) do
-        state = policy._persistent_hint_state[]
-        state.history["profile=r5|machine=machine_a|src=density_callback|items=1|thr=1|budget=1|outer=0|heavy_only=0|heavy=0"] = Dict(
-            Int64(1) => policy.AdaptiveChoiceStats(samples=1, successes=1, failures=0, elapsed_sum_ns=10.0, elapsed_sq_sum_ns=100.0)
-        )
-    end
-    filtered_rows = policy.hint_layer_stats_snapshot(profile="r5", machine="machine_b")
-    @test filtered_rows isa Vector
-    @test isempty(filtered_rows)
-
-    withenv(
-        "SPACEAGORA_PARALLEL_POLICY_ADAPTIVE" => "1",
-        "SPACEAGORA_PARALLEL_POLICY_PERSISTENT_HINTS" => "1",
-        "SPACEAGORA_PARALLEL_POLICY_STATE_PERSIST" => "0",
-        # The hint layer only updates when it pays for itself against the
-        # measured per-call work (_hint_layer_pays); this probe's 10 ns fake
-        # observations never would, so the gate is switched off for it.
-        "SPACEAGORA_PARALLEL_POLICY_HINT_WORK_RATIO" => "0",
-        # The probe driver runs this file at --threads=2, which clamps the
-        # budget to 2 -- below the default auto minimum budget of 4, at which
-        # the decision is forced and the hint store is never consulted. Lower
-        # the minimum to the budget this process actually has.
-        "SPACEAGORA_AUTO_THREAD_MIN_BUDGET" => "2",
-        "SPACEAGORA_INNER_THREAD_BUDGET" => "4"
-    ) do
-        # The telemetry lock now lives on the context it guards, not process-wide.
-        ctx_reset = policy._active_policy_context()
-        lock(ctx_reset.lock) do
-            ctx = ctx_reset
-            ctx.telemetry = policy.PolicyTelemetry()
-            empty!(ctx.adaptive_state)
-            empty!(ctx.decision_signature)
-            empty!(ctx.decision_allotment)
-        end
-        signature_control = policy._hint_workload_signature(:control_callback, 4, 1, 4, false, false, true)
-        lock(policy._persistent_hint_lock) do
-            state = policy._persistent_hint_state[]
-            state.loaded = true
-            state.dirty = false
-            state.path = "adaptive_hint_probe.toml"
-            empty!(state.history)
-            state.history[signature_control] = Dict(
-                Int64(1) => policy.AdaptiveChoiceStats(samples=3, successes=3, failures=0, elapsed_sum_ns=300.0, elapsed_sq_sum_ns=30_000.0),
-                Int64(2) => policy.AdaptiveChoiceStats(samples=3, successes=2, failures=1, elapsed_sum_ns=90.0, elapsed_sq_sum_ns=4_500.0)
-            )
-        end
-
-        decision = policy.thread_policy_decision(
-            4;
-            mode=:auto,
-            threshold=1,
-            source=:control_callback,
-            outer_active=false,
-            allow_with_outer=true,
-            heavy_only=false,
-            heavy_work=true
-        )
-        @test decision.use_threads isa Bool
-        @test decision.allotment >= 1
-        if decision.use_threads
-            @test decision.allotment >= 2
-        else
-            @test decision.allotment == 1
-        end
-
-        policy.record_policy_observation!(
-            :control_callback;
-            mode=:auto,
-            num_items=4,
-            use_threads=decision.use_threads,
-            elapsed_ns=10
-        )
-        policy.record_policy_observation!(
-            :control_callback;
-            mode=:auto,
             num_items=4,
             use_threads=decision.use_threads,
             elapsed_ns=10
         )
         snap = policy.policy_telemetry_snapshot()
-        @test snap.persistent_hints_updates >= 1
-        @test snap.persistent_hints_entries >= 1
-        @test snap.persistent_hints_loaded == true
-        @test snap.persistent_hints_path == "adaptive_hint_probe.toml"
+        @test snap.observations_total == 1
+        @test snap.last_elapsed_ns == 10
     end
 
     # Density_models helper probes.
@@ -1302,17 +873,11 @@ end
     withenv("SPACEAGORA_GRAM_ISOLATED_POOL" => "invalid_mode") do
         @test_throws ArgumentError callbacks._gram_isolated_pool_mode()
     end
-    withenv(
-        "SPACEAGORA_GRAM_ISOLATED_POOL" => "auto",
-        "SPACEAGORA_GRAM_ISOLATED_POOL_THRESHOLD" => "2"
-    ) do
+    withenv("SPACEAGORA_GRAM_ISOLATED_POOL" => "auto") do
         @test callbacks._gram_isolated_pool_enabled(2) == (Threads.nthreads() > 1)
     end
     if HAS_GRAMSUITE
-        withenv(
-            "SPACEAGORA_GRAM_ISOLATED_POOL" => "off",
-            "SPACEAGORA_GRAM_ISOLATED_POOL_MAX_WORKERS" => "2"
-        ) do
+        withenv("SPACEAGORA_GRAM_ISOLATED_POOL" => "off") do
             rho_pool = zeros(Float64, length(hs_batch))
             T_pool = zeros(Float64, length(hs_batch))
             wind_pool = [SVector{3, Float64}(0.0, 0.0, 0.0) for _ in eachindex(hs_batch)]
@@ -1329,10 +894,7 @@ end
                 p_density_helpers
             )
         end
-        withenv(
-            "SPACEAGORA_GRAM_ISOLATED_POOL" => "on",
-            "SPACEAGORA_GRAM_ISOLATED_POOL_MAX_WORKERS" => "2"
-        ) do
+        withenv("SPACEAGORA_GRAM_ISOLATED_POOL" => "on") do
             rho_pool = zeros(Float64, length(hs_batch))
             T_pool = zeros(Float64, length(hs_batch))
             wind_pool = [SVector{3, Float64}(0.0, 0.0, 0.0) for _ in eachindex(hs_batch)]
@@ -1701,28 +1263,14 @@ end
     u_thermal_threaded = build_initial_conditions(args_thermal_threaded)
     p_thermal_threaded.shared_buffers.densities .= 1e-6
     p_thermal_threaded.shared_buffers.temperatures .= 250.0
-    withenv(
-        "SPACEAGORA_THERMAL_CALLBACK_PARALLEL" => "auto",
-        "SPACEAGORA_THERMAL_CALLBACK_THREAD_THRESHOLD" => "1",
-        "SPACEAGORA_OUTER_PARALLEL_ACTIVE" => "1",
-        "SPACEAGORA_THERMAL_CALLBACK_PARALLEL_ALLOW_WITH_OUTER" => "0"
-    ) do
+    withenv_plan("SPACEAGORA_THERMAL_CALLBACK_THREAD_THRESHOLD" => "1", "SPACEAGORA_THERMAL_CALLBACK_PARALLEL_ALLOW_WITH_OUTER" => "0"; thermal=:auto, outer_active=true) do
         @test callbacks._thermal_callback_thread_decision(nothing, 2).use_threads == false
     end
     # Pin the auto-mode budget floor (default 16 exceeds CI thread counts).
-    withenv(
-        "SPACEAGORA_THERMAL_CALLBACK_PARALLEL" => "auto",
-        "SPACEAGORA_THERMAL_CALLBACK_THREAD_THRESHOLD" => "1",
-        "SPACEAGORA_THERMAL_CALLBACK_AUTO_THREAD_MIN_BUDGET" => "2",
-        "SPACEAGORA_OUTER_PARALLEL_ACTIVE" => "1",
-        "SPACEAGORA_THERMAL_CALLBACK_PARALLEL_ALLOW_WITH_OUTER" => "1"
-    ) do
+    withenv_plan("SPACEAGORA_THERMAL_CALLBACK_THREAD_THRESHOLD" => "1", "SPACEAGORA_THERMAL_CALLBACK_AUTO_THREAD_MIN_BUDGET" => "2", "SPACEAGORA_THERMAL_CALLBACK_PARALLEL_ALLOW_WITH_OUTER" => "1"; thermal=:auto, outer_active=true) do
         @test callbacks._thermal_callback_thread_decision(nothing, 2).use_threads == true
     end
-    withenv(
-        "SPACEAGORA_THERMAL_CALLBACK_PARALLEL" => "on",
-        "SPACEAGORA_THERMAL_CALLBACK_THREAD_THRESHOLD" => "1"
-    ) do
+    withenv_plan("SPACEAGORA_THERMAL_CALLBACK_THREAD_THRESHOLD" => "1"; thermal=:on) do
         thermal_cb_threaded = callbacks.get_thermal_callback(2, args_thermal_threaded)
         thermal_cb_threaded.affect!((p=p_thermal_threaded, u=u_thermal_threaded, t=0.0))
     end

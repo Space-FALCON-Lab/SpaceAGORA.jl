@@ -8,12 +8,10 @@ const PU = SpaceAGORA.SimulationModel.ParallelCost
         # beta = 0 is Amdahl: saturating, never turning over.
         @test PU.usl_speedup(0.0, 0.0, 8) ≈ 8.0
         @test PU.usl_speedup(0.1, 0.0, 12) < 12.0
-        @test PU.usl_peak_workers(0.1, 0.0) == Inf
-        # beta > 0 turns the curve back down, which is the behaviour a
-        # saturating model cannot express and the measured RHS curves require.
-        peak = PU.usl_peak_workers(0.05, 0.01)
-        @test 9.0 < peak < 10.0
-        @test PU.usl_speedup(0.05, 0.01, 30) < PU.usl_speedup(0.05, 0.01, Int(round(peak)))
+        # beta > 0 turns the curve back down (its peak is sqrt((1-a)/b), about
+        # 9.7 here), which a saturating model cannot express and the measured
+        # RHS curves require.
+        @test PU.usl_speedup(0.05, 0.01, 30) < PU.usl_speedup(0.05, 0.01, 10)
         # Never below one: declining to split is always available.
         @test PU.usl_speedup(0.9, 0.9, 64) >= 1.0
         @test PU.usl_speedup(0.5, 0.5, 1) == 1.0

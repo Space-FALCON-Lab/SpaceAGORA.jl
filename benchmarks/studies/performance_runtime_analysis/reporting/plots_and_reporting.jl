@@ -126,103 +126,6 @@ end
     return _parse_bool_env("SPACEAGORA_PERF_PAPER_FIGURE_PACK", true)
 end
 
-@inline function _paper_ladder_outdir()::String
-    raw = strip(get(ENV, "SPACEAGORA_PERF_PAPER_LADDER_OUTDIR", joinpath(DEFAULT_OUTPUT_DIR, "smart_parallel_ladder")))
-    return normpath(isabspath(raw) ? raw : joinpath(REPO_ROOT, raw))
-end
-
-@inline function _paper_cross_machine_outdir()::String
-    raw = strip(get(ENV, "SPACEAGORA_PERF_PAPER_CROSS_MACHINE_OUTDIR", joinpath(DEFAULT_OUTPUT_DIR, "smart_parallel_ladder_cross_machine")))
-    return normpath(isabspath(raw) ? raw : joinpath(REPO_ROOT, raw))
-end
-
-function _latest_profile_artifact_optional(
-    outdir::String,
-    prefix::String,
-    profile::String;
-    suffix::String=".csv"
-)::Union{Nothing, String}
-    isdir(outdir) || return nothing
-    pattern = "$(prefix)_$(profile)_"
-    candidates = String[]
-    for entry in readdir(outdir)
-        if startswith(entry, pattern) && endswith(entry, suffix)
-            push!(candidates, joinpath(outdir, entry))
-        end
-    end
-    isempty(candidates) && return nothing
-    sort!(candidates; by=path -> stat(path).mtime)
-    return last(candidates)
-end
-
-function _read_optional_dataframe(path::Union{Nothing, String}, label::String)::Union{Nothing, DataFrame}
-    path === nothing && return nothing
-    try
-        return CSV.read(path, DataFrame)
-    catch err
-        @warn "[perf] Failed to read optional paper-figure artifact; skipping." label=label path=path exception=(err, catch_backtrace())
-        return nothing
-    end
-end
-
-function _paper_figure_external_data(spec::ProfileSpec)
-    ladder_outdir = _paper_ladder_outdir()
-    cross_outdir = _paper_cross_machine_outdir()
-
-    layer_attr_speedup_path = _latest_profile_artifact_optional(
-        ladder_outdir,
-        "smart_parallel_ladder_layer_attribution_speedup",
-        spec.name
-    )
-    deep_accuracy_path = _latest_profile_artifact_optional(
-        ladder_outdir,
-        "smart_parallel_ladder_deep_accuracy_parity",
-        spec.name
-    )
-    montecarlo_parity_path = _latest_profile_artifact_optional(
-        ladder_outdir,
-        "smart_parallel_ladder_montecarlo_distribution_parity",
-        spec.name
-    )
-    route_mix_path = _latest_profile_artifact_optional(
-        ladder_outdir,
-        "smart_parallel_ladder_route_mix",
-        spec.name
-    )
-    cross_speedup_summary_path = _latest_profile_artifact_optional(
-        cross_outdir,
-        "smart_parallel_ladder_cross_machine_speedup_summary",
-        spec.name
-    )
-    cross_adaptive_regret_summary_path = _latest_profile_artifact_optional(
-        cross_outdir,
-        "smart_parallel_ladder_cross_machine_adaptive_regret_summary",
-        spec.name
-    )
-    cross_route_mix_summary_path = _latest_profile_artifact_optional(
-        cross_outdir,
-        "smart_parallel_ladder_cross_machine_route_mix_summary",
-        spec.name
-    )
-
-    return (
-        layer_attribution_speedup_df=_read_optional_dataframe(layer_attr_speedup_path, "layer_attribution_speedup"),
-        deep_accuracy_df=_read_optional_dataframe(deep_accuracy_path, "deep_accuracy_parity"),
-        montecarlo_parity_df=_read_optional_dataframe(montecarlo_parity_path, "montecarlo_distribution_parity"),
-        route_mix_df=_read_optional_dataframe(route_mix_path, "route_mix"),
-        cross_speedup_summary_df=_read_optional_dataframe(cross_speedup_summary_path, "cross_machine_speedup_summary"),
-        cross_adaptive_regret_summary_df=_read_optional_dataframe(cross_adaptive_regret_summary_path, "cross_machine_adaptive_regret_summary"),
-        cross_route_mix_summary_df=_read_optional_dataframe(cross_route_mix_summary_path, "cross_machine_route_mix_summary"),
-        layer_attribution_speedup_path=layer_attr_speedup_path,
-        deep_accuracy_path=deep_accuracy_path,
-        montecarlo_parity_path=montecarlo_parity_path,
-        route_mix_path=route_mix_path,
-        cross_speedup_summary_path=cross_speedup_summary_path,
-        cross_adaptive_regret_summary_path=cross_adaptive_regret_summary_path,
-        cross_route_mix_summary_path=cross_route_mix_summary_path
-    )
-end
-
 function _sorted_orbit_groups(df::DataFrame, metric::Symbol)
     multiplier_col = :mission_time_multiplier in propertynames(df) ? :mission_time_multiplier : :orbit_count
     groups = collect(groupby(df, :scenario))
@@ -245,7 +148,6 @@ function generate_runtime_plots(
     entry_duration_summary_df::DataFrame=DataFrame();
     split_gate_df::Union{Nothing, DataFrame}=nothing,
     multirate_gate_df::Union{Nothing, DataFrame}=nothing,
-    inner_hint_layer_df::Union{Nothing, DataFrame}=nothing,
     density_backend_breakdown_df::Union{Nothing, DataFrame}=nothing
 )::Vector{String}
     !_plot_ready() && return String[]
@@ -253,7 +155,6 @@ function generate_runtime_plots(
 
     plot_artifacts = String[]
     success_summary = summary_df[summary_df.samples_success .> 0, :]
-    paper_external = _paper_figure_pack_enabled() ? _paper_figure_external_data(spec) : nothing
 
     # 1) Mean and p90 runtime per scenario.
     totals_df = success_summary[.!ismissing.(success_summary.total_time_mean_s), :]
@@ -892,48 +793,11 @@ function generate_runtime_plots(
         end
     end
 
-    # 17) Paper pack: adaptivity behavior (route mix + confidence/regret + best-fixed regret).
+    # 17) Paper pack: observed outer-route distribution.
     if _paper_figure_pack_enabled()
         panels = Any[]
 
-        route_mix_df = (paper_external === nothing) ? nothing : paper_external.route_mix_df
-        if !(route_mix_df === nothing) &&
-           nrow(route_mix_df) > 0 &&
-           (:none_pct in propertynames(route_mix_df)) &&
-           (:threads_pct in propertynames(route_mix_df)) &&
-           (:process_pct in propertynames(route_mix_df))
-            local_df = copy(route_mix_df)
-            if :mode in propertynames(local_df)
-                mask = [_is_adaptive_mode_token(v) for v in local_df.mode]
-                if any(mask)
-                    local_df = local_df[mask, :]
-                end
-            end
-            if nrow(local_df) > 0
-                labels = if :rung in propertynames(local_df)
-                    _plot_axis_label.(String.(local_df.rung))
-                elseif :mode in propertynames(local_df)
-                    _plot_axis_label.(String.(local_df.mode))
-                else
-                    _plot_axis_label.(string.("adaptive_", collect(1:nrow(local_df))))
-                end
-                none_pct = [v isa Missing ? 0.0 : Float64(v) for v in local_df.none_pct]
-                threads_pct = [v isa Missing ? 0.0 : Float64(v) for v in local_df.threads_pct]
-                process_pct = [v isa Missing ? 0.0 : Float64(v) for v in local_df.process_pct]
-                p_route = Plots.bar(
-                    labels,
-                    hcat(none_pct, threads_pct, process_pct);
-                    label=["none" "threads" "process"],
-                    bar_position=:stack,
-                    color=["#9aa4b2" "#3f7fb3" "#2f8f5b"],
-                    title="Adaptive Route-Choice Distribution",
-                    xlabel="Adaptive Mode / Rung",
-                    ylabel="Route Share [%]",
-                    _plot_margins(size=(2400, 760), bottom_mm=72, right_mm=62, legend=:outertopright)...
-                )
-                push!(panels, p_route)
-            end
-        elseif nrow(raw_df) > 0 && (:outer_route in propertynames(raw_df))
+        if nrow(raw_df) > 0 && (:outer_route in propertynames(raw_df))
             route_rows = if :is_terminal_attempt in propertynames(raw_df)
                 raw_df[[value !== false for value in raw_df.is_terminal_attempt], :]
             else
@@ -965,74 +829,6 @@ function generate_runtime_plots(
             end
         end
 
-        if !(inner_hint_layer_df === nothing) &&
-           nrow(inner_hint_layer_df) > 0 &&
-           (:layer in propertynames(inner_hint_layer_df)) &&
-           (:confidence_mean in propertynames(inner_hint_layer_df)) &&
-           (:regret_mean_ns in propertynames(inner_hint_layer_df))
-            hint_df = inner_hint_layer_df[
-                .!ismissing.(inner_hint_layer_df.confidence_mean) .&
-                .!ismissing.(inner_hint_layer_df.regret_mean_ns), :
-            ]
-            if nrow(hint_df) > 0
-                labels = _plot_axis_label.(String.(hint_df.layer))
-                confidence = Float64.(hint_df.confidence_mean)
-                regret_ms = Float64.(hint_df.regret_mean_ns) ./ 1e6
-                p_hint = Plots.plot(
-                    labels,
-                    confidence;
-                    marker=:circle,
-                    color="#355070",
-                    label="Mean confidence width",
-                    title="Inner Adaptive Hint Confidence/Regret by Layer",
-                    xlabel="Inner Layer",
-                    ylabel="Confidence (lower is tighter)",
-                    _plot_margins(size=(2400, 760), bottom_mm=72, right_mm=62, legend=:outertopright)...
-                )
-                Plots.plot!(
-                    p_hint,
-                    labels,
-                    regret_ms;
-                    marker=:diamond,
-                    color="#bc4749",
-                    label="Mean regret [ms]"
-                )
-                push!(panels, p_hint)
-            end
-        end
-
-        regret_summary_df = (paper_external === nothing) ? nothing : paper_external.cross_adaptive_regret_summary_df
-        if !(regret_summary_df === nothing) &&
-           nrow(regret_summary_df) > 0 &&
-           (:adaptive_mode in propertynames(regret_summary_df)) &&
-           (:mean_time_regret_pct in propertynames(regret_summary_df)) &&
-           (:win_rate_pct in propertynames(regret_summary_df))
-            local_df = regret_summary_df
-            labels = _plot_axis_label.(String.(local_df.adaptive_mode))
-            mean_regret = [v isa Missing ? NaN : Float64(v) for v in local_df.mean_time_regret_pct]
-            win_rate = [v isa Missing ? NaN : Float64(v) for v in local_df.win_rate_pct]
-            p_regret = Plots.plot(
-                labels,
-                mean_regret;
-                marker=:circle,
-                color="#d17a4f",
-                label="Mean time regret vs best fixed [%]",
-                title="Adaptive Regret vs Best Fixed (Cross-Machine)",
-                xlabel="Adaptive Mode",
-                ylabel="Regret / Win Rate [%]",
-                _plot_margins(size=(2400, 760), bottom_mm=72, right_mm=62, legend=:outertopright)...
-            )
-            Plots.plot!(
-                p_regret,
-                labels,
-                win_rate;
-                marker=:utriangle,
-                color="#2a9d8f",
-                label="Win rate vs best fixed [%]"
-            )
-            push!(panels, p_regret)
-        end
-
         if !isempty(panels)
             plt = if length(panels) == 1
                 panels[1]
@@ -1046,53 +842,6 @@ function generate_runtime_plots(
                 )
             end
             _save_runtime_plot!(plot_artifacts, plt, outdir, "runtime_plot_paper_adaptivity_behavior", spec, stamp)
-        end
-    end
-
-    # 18) Paper pack: explicit layer-attribution speedup panel.
-    if _paper_figure_pack_enabled() && !(paper_external === nothing)
-        layer_df = paper_external.layer_attribution_speedup_df
-        if !(layer_df === nothing) &&
-           nrow(layer_df) > 0 &&
-           (:layer_set in propertynames(layer_df)) &&
-           (:total_speedup_vs_outer_only in propertynames(layer_df))
-            speed_by_layer = Dict{String, Float64}()
-            for row in eachrow(layer_df)
-                layer = lowercase(strip(String(row.layer_set)))
-                speed = row.total_speedup_vs_outer_only
-                if speed isa Missing
-                    continue
-                end
-                speed_f = Float64(speed)
-                if !isfinite(speed_f)
-                    continue
-                end
-                if !haskey(speed_by_layer, layer) || speed_f > speed_by_layer[layer]
-                    speed_by_layer[layer] = speed_f
-                end
-            end
-            ordered_layers = ["outer_only", "density", "thermal", "control", "multibody", "effector"]
-            labels = String[]
-            values = Float64[]
-            for layer in ordered_layers
-                if haskey(speed_by_layer, layer)
-                    push!(labels, _plot_axis_label(layer))
-                    push!(values, speed_by_layer[layer])
-                end
-            end
-            if !isempty(values)
-                plt = Plots.bar(
-                    labels,
-                    values;
-                    color="#4f9d69",
-                    title="Layer Attribution: Speedup vs Outer-Only Baseline",
-                    xlabel="Layer Stack",
-                    ylabel="Speedup vs outer-only [x]",
-                    _plot_margins(size=(2300, 980), bottom_mm=60, right_mm=42, legend=false)...
-                )
-                Plots.hline!(plt, [1.0]; color=:black, linestyle=:dash, label=false)
-                _save_runtime_plot!(plot_artifacts, plt, outdir, "runtime_plot_paper_layer_attribution", spec, stamp)
-            end
         end
     end
 
@@ -1164,263 +913,35 @@ function generate_runtime_plots(
         end
     end
 
-    # 20) Paper pack: accuracy-parity suite.
-    if _paper_figure_pack_enabled() && !(paper_external === nothing)
-        panels = Any[]
-        deep_df = paper_external.deep_accuracy_df
-        if !(deep_df === nothing) &&
-           nrow(deep_df) > 0 &&
-           (:rung in propertynames(deep_df)) &&
-           (:traj_pos_rel_rms_median_pct in propertynames(deep_df)) &&
-           (:traj_vel_rel_rms_median_pct in propertynames(deep_df))
-            local_df = copy(deep_df)
-            if :mode in propertynames(local_df)
-                sort!(local_df, :mode)
-            end
-            labels = _plot_axis_label.(String.(local_df.rung))
-            pos_rms = [v isa Missing ? NaN : Float64(v) for v in local_df.traj_pos_rel_rms_median_pct]
-            vel_rms = [v isa Missing ? NaN : Float64(v) for v in local_df.traj_vel_rel_rms_median_pct]
-            p_traj = Plots.bar(
+    # 20) Paper pack: accuracy-gate fallback from the split and multirate gates.
+    if _paper_figure_pack_enabled()
+        gate_parts = DataFrame[]
+        if !(split_gate_df === nothing) && nrow(split_gate_df) > 0
+            local_df = copy(split_gate_df)
+            local_df[!, :gate_label] = fill("split", nrow(local_df))
+            push!(gate_parts, local_df)
+        end
+        if !(multirate_gate_df === nothing) && nrow(multirate_gate_df) > 0
+            local_df = copy(multirate_gate_df)
+            local_df[!, :gate_label] = fill("multirate", nrow(local_df))
+            push!(gate_parts, local_df)
+        end
+        if !isempty(gate_parts)
+            gate_df = vcat(gate_parts...; cols=:union)
+            labels = _plot_axis_label.(String.(gate_df.scenario))
+            pos_max = [v isa Missing ? NaN : Float64(v) for v in gate_df.pos_rel_max]
+            vel_max = [v isa Missing ? NaN : Float64(v) for v in gate_df.vel_rel_max]
+            p_gate = Plots.bar(
                 labels,
-                hcat(pos_rms, vel_rms);
-                label=["Pos RMS rel err (median %)" "Vel RMS rel err (median %)"],
+                hcat(pos_max, vel_max);
+                label=["Pos rel max" "Vel rel max"],
                 color=["#2a9d8f" "#3f7fb3"],
-                title="Accuracy Parity: Trajectory RMS Relative Error",
-                xlabel="Rung",
-                ylabel="Relative Error [%]",
+                title="Accuracy Gate Fallback: Trajectory Relative Error Maxima",
+                xlabel="Scenario",
+                ylabel="Relative Error",
                 _plot_margins(size=(2400, 760), bottom_mm=72, right_mm=62, legend=:outertopright)...
             )
-            push!(panels, p_traj)
-
-            if (:periapsis_time_abs_err_p90_s in propertynames(local_df)) && (:interface_time_abs_err_p90_s in propertynames(local_df))
-                peri_p90 = [v isa Missing ? NaN : Float64(v) for v in local_df.periapsis_time_abs_err_p90_s]
-                interface_p90 = [v isa Missing ? NaN : Float64(v) for v in local_df.interface_time_abs_err_p90_s]
-                p_event = Plots.bar(
-                    labels,
-                    hcat(peri_p90, interface_p90);
-                    label=["Periapsis timing abs err (P90)" "Interface timing abs err (P90)"],
-                    color=["#d17a4f" "#e9c46a"],
-                    title="Accuracy Parity: Event-Time Error",
-                    xlabel="Rung",
-                    ylabel="Absolute Error [s]",
-                    _plot_margins(size=(2400, 760), bottom_mm=72, right_mm=62, legend=:outertopright)...
-                )
-                push!(panels, p_event)
-            end
-
-            if (:propellant_rel_err_p90_pct in propertynames(local_df)) && (:control_impulse_rel_err_p90_pct in propertynames(local_df))
-                prop_p90 = [v isa Missing ? NaN : Float64(v) for v in local_df.propellant_rel_err_p90_pct]
-                impulse_p90 = [v isa Missing ? NaN : Float64(v) for v in local_df.control_impulse_rel_err_p90_pct]
-                p_control = Plots.bar(
-                    labels,
-                    hcat(prop_p90, impulse_p90);
-                    label=["Propellant rel err (P90 %)" "Control impulse rel err (P90 %)"],
-                    color=["#8d99ae" "#6d597a"],
-                    title="Accuracy Parity: Control/Propellant",
-                    xlabel="Rung",
-                    ylabel="Relative Error [%]",
-                    _plot_margins(size=(2400, 760), bottom_mm=72, right_mm=62, legend=:outertopright)...
-                )
-                push!(panels, p_control)
-            end
-
-            if :callback_exact_match_pct in propertynames(local_df)
-                callback_match = [v isa Missing ? NaN : Float64(v) for v in local_df.callback_exact_match_pct]
-                p_callback = Plots.bar(
-                    labels,
-                    callback_match;
-                    color="#457b9d",
-                    title="Accuracy Parity: Callback-State Exact Match",
-                    xlabel="Rung",
-                    ylabel="Exact Match [%]",
-                    _plot_margins(size=(2400, 760), bottom_mm=72, right_mm=42, legend=false)...
-                )
-                push!(panels, p_callback)
-            end
-        end
-
-        mc_df = paper_external.montecarlo_parity_df
-        if !(mc_df === nothing) &&
-           nrow(mc_df) > 0 &&
-           (:mode in propertynames(mc_df)) &&
-           (:rung in propertynames(mc_df)) &&
-           (:event_time_ks_distance in propertynames(mc_df))
-            agg = combine(
-                groupby(mc_df, [:mode, :rung]),
-                :event_time_ks_distance => (v -> _safe_stat(v, median)) => :event_ks_median,
-                :pos_ks_distance => (v -> _safe_stat(v, median)) => :pos_ks_median,
-                :vel_ks_distance => (v -> _safe_stat(v, median)) => :vel_ks_median,
-                :mass_ks_distance => (v -> _safe_stat(v, median)) => :mass_ks_median
-            )
-            sort!(agg, :mode)
-            labels = _plot_axis_label.(String.(agg.rung))
-            event_ks = [v isa Missing ? NaN : Float64(v) for v in agg.event_ks_median]
-            pos_ks = [v isa Missing ? NaN : Float64(v) for v in agg.pos_ks_median]
-            vel_ks = [v isa Missing ? NaN : Float64(v) for v in agg.vel_ks_median]
-            mass_ks = [v isa Missing ? NaN : Float64(v) for v in agg.mass_ks_median]
-            p_mc = Plots.bar(
-                labels,
-                hcat(event_ks, pos_ks, vel_ks, mass_ks);
-                label=["Event-time KS" "Position KS" "Velocity KS" "Mass KS"],
-                color=["#bc4749" "#2a9d8f" "#3f7fb3" "#6d597a"],
-                title="Accuracy Parity: Monte Carlo Distribution KS Distance",
-                xlabel="Rung",
-                ylabel="KS Distance",
-                _plot_margins(size=(2400, 760), bottom_mm=72, right_mm=62, legend=:outertopright)...
-            )
-            push!(panels, p_mc)
-        end
-
-        if isempty(panels)
-            gate_parts = DataFrame[]
-            if !(split_gate_df === nothing) && nrow(split_gate_df) > 0
-                local_df = copy(split_gate_df)
-                local_df[!, :gate_label] = fill("split", nrow(local_df))
-                push!(gate_parts, local_df)
-            end
-            if !(multirate_gate_df === nothing) && nrow(multirate_gate_df) > 0
-                local_df = copy(multirate_gate_df)
-                local_df[!, :gate_label] = fill("multirate", nrow(local_df))
-                push!(gate_parts, local_df)
-            end
-            if !isempty(gate_parts)
-                gate_df = vcat(gate_parts...; cols=:union)
-                labels = _plot_axis_label.(String.(gate_df.scenario))
-                pos_max = [v isa Missing ? NaN : Float64(v) for v in gate_df.pos_rel_max]
-                vel_max = [v isa Missing ? NaN : Float64(v) for v in gate_df.vel_rel_max]
-                p_gate = Plots.bar(
-                    labels,
-                    hcat(pos_max, vel_max);
-                    label=["Pos rel max" "Vel rel max"],
-                    color=["#2a9d8f" "#3f7fb3"],
-                    title="Accuracy Gate Fallback: Trajectory Relative Error Maxima",
-                    xlabel="Scenario",
-                    ylabel="Relative Error",
-                    _plot_margins(size=(2400, 760), bottom_mm=72, right_mm=62, legend=:outertopright)...
-                )
-                push!(panels, p_gate)
-            end
-        end
-
-        if !isempty(panels)
-            plt = if length(panels) == 1
-                panels[1]
-            else
-                Plots.plot(
-                    panels...;
-                    layout=(length(panels), 1),
-                    size=(2500, 660 * length(panels)),
-                    left_margin=20 * Plots.mm,
-                    right_margin=20 * Plots.mm
-                )
-            end
-            _save_runtime_plot!(plot_artifacts, plt, outdir, "runtime_plot_paper_accuracy_suite", spec, stamp)
-        end
-    end
-
-    # 21) Paper pack: cross-machine comparison panel.
-    if _paper_figure_pack_enabled() && !(paper_external === nothing)
-        panels = Any[]
-        speedup_summary_df = paper_external.cross_speedup_summary_df
-        if !(speedup_summary_df === nothing) &&
-           nrow(speedup_summary_df) > 0 &&
-           (:rung in propertynames(speedup_summary_df)) &&
-           (:median_speedup_vs_r0 in propertynames(speedup_summary_df))
-            local_df = copy(speedup_summary_df)
-            sort!(local_df, :median_speedup_vs_r0, rev=true)
-            labels = _plot_axis_label.(String.(local_df.rung))
-            med_speedup = [v isa Missing ? NaN : Float64(v) for v in local_df.median_speedup_vs_r0]
-            p_speedup = Plots.bar(
-                labels,
-                med_speedup;
-                color="#4f9d69",
-                title="Cross-Machine Median Speedup vs R0",
-                xlabel="Rung",
-                ylabel="Median Speedup [x]",
-                _plot_margins(size=(2400, 760), bottom_mm=72, right_mm=42, legend=false)...
-            )
-            Plots.hline!(p_speedup, [1.0]; color=:black, linestyle=:dash, label=false)
-            push!(panels, p_speedup)
-        end
-
-        regret_summary_df = paper_external.cross_adaptive_regret_summary_df
-        if !(regret_summary_df === nothing) &&
-           nrow(regret_summary_df) > 0 &&
-           (:adaptive_mode in propertynames(regret_summary_df)) &&
-           (:mean_time_regret_pct in propertynames(regret_summary_df))
-            local_df = regret_summary_df
-            labels = _plot_axis_label.(String.(local_df.adaptive_mode))
-            regret_pct = [v isa Missing ? NaN : Float64(v) for v in local_df.mean_time_regret_pct]
-            win_rate = (:win_rate_pct in propertynames(local_df)) ?
-                [v isa Missing ? NaN : Float64(v) for v in local_df.win_rate_pct] :
-                fill(NaN, nrow(local_df))
-            p_regret = Plots.plot(
-                labels,
-                regret_pct;
-                marker=:circle,
-                color="#d17a4f",
-                label="Mean time regret [%]",
-                title="Cross-Machine Adaptive Regret vs Best Fixed",
-                xlabel="Adaptive Mode",
-                ylabel="Regret / Win Rate [%]",
-                _plot_margins(size=(2400, 760), bottom_mm=72, right_mm=62, legend=:outertopright)...
-            )
-            Plots.plot!(p_regret, labels, win_rate; marker=:diamond, color="#2a9d8f", label="Win rate [%]")
-            push!(panels, p_regret)
-        end
-
-        route_mix_summary_df = paper_external.cross_route_mix_summary_df
-        if !(route_mix_summary_df === nothing) &&
-           nrow(route_mix_summary_df) > 0 &&
-           (:none_pct_mean in propertynames(route_mix_summary_df)) &&
-           (:threads_pct_mean in propertynames(route_mix_summary_df)) &&
-           (:process_pct_mean in propertynames(route_mix_summary_df))
-            local_df = copy(route_mix_summary_df)
-            if :mode in propertynames(local_df)
-                mask = [_is_adaptive_mode_token(v) for v in local_df.mode]
-                if any(mask)
-                    local_df = local_df[mask, :]
-                end
-            end
-            if nrow(local_df) > 0
-                labels = if :rung in propertynames(local_df)
-                    _plot_axis_label.(String.(local_df.rung))
-                elseif :mode in propertynames(local_df)
-                    _plot_axis_label.(String.(local_df.mode))
-                else
-                    _plot_axis_label.(string.("adaptive_", collect(1:nrow(local_df))))
-                end
-                none_pct = [v isa Missing ? 0.0 : Float64(v) for v in local_df.none_pct_mean]
-                threads_pct = [v isa Missing ? 0.0 : Float64(v) for v in local_df.threads_pct_mean]
-                process_pct = [v isa Missing ? 0.0 : Float64(v) for v in local_df.process_pct_mean]
-                p_mix = Plots.bar(
-                    labels,
-                    hcat(none_pct, threads_pct, process_pct);
-                    label=["none" "threads" "process"],
-                    bar_position=:stack,
-                    color=["#9aa4b2" "#3f7fb3" "#2f8f5b"],
-                    title="Cross-Machine Adaptive Route Mix",
-                    xlabel="Adaptive Mode / Rung",
-                    ylabel="Mean Route Share [%]",
-                    _plot_margins(size=(2400, 760), bottom_mm=72, right_mm=62, legend=:outertopright)...
-                )
-                push!(panels, p_mix)
-            end
-        end
-
-        if !isempty(panels)
-            plt = if length(panels) == 1
-                panels[1]
-            else
-                Plots.plot(
-                    panels...;
-                    layout=(length(panels), 1),
-                    size=(2500, 660 * length(panels)),
-                    left_margin=20 * Plots.mm,
-                    right_margin=20 * Plots.mm
-                )
-            end
-            _save_runtime_plot!(plot_artifacts, plt, outdir, "runtime_plot_paper_cross_machine", spec, stamp)
+            _save_runtime_plot!(plot_artifacts, p_gate, outdir, "runtime_plot_paper_accuracy_suite", spec, stamp)
         end
     end
 

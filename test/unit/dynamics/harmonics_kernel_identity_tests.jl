@@ -209,4 +209,31 @@ end
     end
 end
 
+# Per-spacecraft heap allocation in the RHS shows up as GC time that grows with
+# the constellation: force/torque accumulators escaping to the heap, or a
+# closure making dynamic calls, cost bytes per spacecraft per call. A fixed
+# per-call cost is allowed here; bytes that grow with N are not.
+const _HKI_ALLOC_CHECKS = Base.JLOptions().code_coverage == 0
+
+function hki_rhs_bytes(n_sats::Int, mode::String)
+    args = hki_configuration(SM_HKI.Earth(), n_sats, 50, 50)
+    return SpaceAGORA.ParallelProfiles.with_forced_plan(; rhs_mode=plan_rhs_mode(mode)) do
+        sol = run_simulation(args; return_solution=true, visualization=false)
+        p, u, t = sol.prob.p, copy(sol.u[end]), sol.t[end]
+        du = zero(u)
+        SE_HKI.spacecraft_dynamics!(du, u, p, t)
+        SE_HKI.spacecraft_dynamics!(du, u, p, t)
+        minimum(@allocated(SE_HKI.spacecraft_dynamics!(du, u, p, t)) for _ in 1:5)
+    end
+end
+
+@testset "RHS allocation does not grow with the number of spacecraft" begin
+    for mode in ("flat", "satellite", "serial")
+        small = hki_rhs_bytes(33, mode)
+        large = hki_rhs_bytes(66, mode)
+        @info "RHS bytes per call" mode small large
+        @test large <= small skip=!_HKI_ALLOC_CHECKS
+    end
+end
+
 end # module HarmonicsKernelIdentityTests

@@ -1462,6 +1462,13 @@ function _spin_barrier_observe!(p, t::SimulationModel.SpinBarrierTuner, elapsed_
     return nothing
 end
 
+# Module aliases as constants. A module held in a local variable is a plain
+# value once a closure captures it, so `local_module.f(...)` inside the closure
+# becomes a runtime lookup and a dynamic call that boxes its arguments: the
+# harmonics pre-pass closure allocated on every RHS call this way.
+const _PERTURBATION_EFFECTORS = SimulationModel.DynamicEffectors.PerturbationEffectors
+const _GRAVITY_EFFECTORS = SimulationModel.DynamicEffectors.GravityEffectors
+const _AERODYNAMIC_EFFECTORS = SimulationModel.DynamicEffectors.AerodynamicEffectors
 const _batchable_effector = SimulationModel.EffectorRouting.batchable_effector
 
 @inline function _has_any_batchable_effector(effectors::Tuple)::Bool
@@ -1537,7 +1544,6 @@ function _accumulate_nbody_flat_batch!(
     memo          = p.shared_buffers.spice_rhs_memo
     nbody_cache   = p.shared_buffers.nbody_ephemeris_cache[]
     counter       = p.shared_buffers.spice_runtime_counters.nbody_spkpos_runtime_calls
-    pert          = SimulationModel.DynamicEffectors.PerturbationEffectors
 
     # Gather third-body positions once (O(n_bodies), not O(n_bodies × n_sats)).
     body_positions = ntuple(n_bodies) do k
@@ -1547,12 +1553,12 @@ function _accumulate_nbody_flat_batch!(
                 nbody_cache, et, bname, primary_body_name)
             pos !== nothing && return pos
         end
-        pert._nbody_body_position_from_spice_j2000_m(bname, et, primary_body_name, memo_enabled, memo, counter)
+        _PERTURBATION_EFFECTORS._nbody_body_position_from_spice_j2000_m(bname, et, primary_body_name, memo_enabled, memo, counter)
     end
 
     @inbounds for sat_idx in 1:num_sats
         active_flags[sat_idx] || continue
-        force = pert._nbody_force_ii(effector, pos_buffers[sat_idx], mass_buffers[sat_idx], body_positions)
+        force = _PERTURBATION_EFFECTORS._nbody_force_ii(effector, pos_buffers[sat_idx], mass_buffers[sat_idx], body_positions)
         slots[1, eff_idx, sat_idx] = force[1]
         slots[2, eff_idx, sat_idx] = force[2]
         slots[3, eff_idx, sat_idx] = force[3]
@@ -1580,15 +1586,14 @@ function _accumulate_srp_flat_batch!(
     memo_enabled = p.shared_buffers.spice_rhs_memo_enabled[]
     memo         = p.shared_buffers.spice_rhs_memo
     counter      = p.shared_buffers.spice_runtime_counters.srp_spkpos_runtime_calls
-    pert         = SimulationModel.DynamicEffectors.PerturbationEffectors
 
     sun_pos = if effector.direct || effector.albedo
         srp_cache = p.shared_buffers.srp_sun_ephemeris_cache[]
         if srp_cache isa SimulationModel.SRPSunEphemerisCache
             pos = SimulationModel.DynamicEffectors._srp_sun_position_from_cache_j2000_m(srp_cache, et)
-            pos !== nothing ? pos : pert._srp_sun_position_from_spice_j2000_m(et, primary_body_name, memo_enabled, memo, counter)
+            pos !== nothing ? pos : _PERTURBATION_EFFECTORS._srp_sun_position_from_spice_j2000_m(et, primary_body_name, memo_enabled, memo, counter)
         else
-            pert._srp_sun_position_from_spice_j2000_m(et, primary_body_name, memo_enabled, memo, counter)
+            _PERTURBATION_EFFECTORS._srp_sun_position_from_spice_j2000_m(et, primary_body_name, memo_enabled, memo, counter)
         end
     else
         SVector{3, Float64}(0.0, 0.0, 0.0)
@@ -1599,7 +1604,7 @@ function _accumulate_srp_flat_batch!(
         active_flags[sat_idx] || continue
         pos_ii = pos_buffers[sat_idx]
         mass   = mass_buffers[sat_idx]
-        force = pert._srp_force_ii(effector, planet, pos_ii, sun_pos, mass)
+        force = _PERTURBATION_EFFECTORS._srp_force_ii(effector, planet, pos_ii, sun_pos, mass)
         slots[1, eff_idx, sat_idx] = force[1]
         slots[2, eff_idx, sat_idx] = force[2]
         slots[3, eff_idx, sat_idx] = force[3]
@@ -1626,12 +1631,11 @@ function _accumulate_invsq_flat_batch!(
     num_sats::Int,
 )::Nothing
     planet = p.args.environment_model.planet
-    grav = SimulationModel.DynamicEffectors.GravityEffectors
     @inbounds for sat_idx in 1:num_sats
         active_flags[sat_idx] || continue
         pos_ii = pos_buffers[sat_idx]
         mass   = mass_buffers[sat_idx]
-        force = grav._inverse_squared_force_ii(pos_ii, mass, planet)
+        force = _GRAVITY_EFFECTORS._inverse_squared_force_ii(pos_ii, mass, planet)
         slots[1, eff_idx, sat_idx] = force[1]
         slots[2, eff_idx, sat_idx] = force[2]
         slots[3, eff_idx, sat_idx] = force[3]
@@ -1658,12 +1662,11 @@ function _accumulate_invsq_j2_flat_batch!(
 )::Nothing
     planet = p.args.environment_model.planet
     l_pi = _planet_lpi_at_engine(p, t)
-    grav = SimulationModel.DynamicEffectors.GravityEffectors
     @inbounds for sat_idx in 1:num_sats
         active_flags[sat_idx] || continue
         pos_ii = pos_buffers[sat_idx]
         mass   = mass_buffers[sat_idx]
-        force = grav._inverse_squared_j2_force_ii(pos_ii, mass, l_pi, planet)
+        force = _GRAVITY_EFFECTORS._inverse_squared_j2_force_ii(pos_ii, mass, l_pi, planet)
         slots[1, eff_idx, sat_idx] = force[1]
         slots[2, eff_idx, sat_idx] = force[2]
         slots[3, eff_idx, sat_idx] = force[3]
@@ -1758,7 +1761,6 @@ function _accumulate_harmonics_flat_batch!(
     needs_timing = plan.policy_applied
     started_ns = needs_timing ? time_ns() : UInt64(0)
 
-    pert = SimulationModel.DynamicEffectors.PerturbationEffectors
     _rhs_region(p, region, capped_allotment) do allotment
         workers = SimulationModel.ParallelPolicy.thread_worker_count(active_sats, allotment)
         n_workers = min(workers, n_items)
@@ -1771,11 +1773,11 @@ function _accumulate_harmonics_flat_batch!(
         # exactly as `_harmonics_scalar_force_ii` does. Workers take contiguous
         # slices of the active satellites and each writes only its own satellites'
         # per-effector slots, so the reduction afterwards is unaffected.
-        pool = pert._get_harmonics_batch_pool_cached!(
+        pool = _PERTURBATION_EFFECTORS._get_harmonics_batch_pool_cached!(
             p.shared_buffers.rhs_harmonics_batch_pool, model, n_workers, batch_size,
         )
         run_slice! = (item_start, item_end, w) -> begin
-            pert._harmonics_flat_batch_kernel!(
+            _PERTURBATION_EFFECTORS._harmonics_flat_batch_kernel!(
                 slots, eff_idx, model, sc_state, work_items, item_start, item_end, lpi, pool[w],
             )
             # The fused RHS finishes the slice's
@@ -1851,7 +1853,6 @@ end
     sat_idx::Int,
     t::Float64,
 )::Nothing
-    aero_effectors = SimulationModel.DynamicEffectors.AerodynamicEffectors
     @views sc_view = sc_state[sat_idx]
     state_sample = _rhs_flat_state_sample_from_buffers(shared_buffers, spacecraft, sat_idx, orientation_sim)
     planet_frame = _sample_reusable_planet_frame(req, sc_view, p, sat_idx, t)::PlanetFrameSample
@@ -1863,12 +1864,12 @@ end
     # written with `muladd`, and whether LLVM fuses a `muladd` into an FMA
     # depends on the code around it. As a call it is the same compiled method
     # instance `wrench_caching!` reaches, so it rounds exactly as before.
-    force, torque, drag_ii, lift_ii, cross_ii = aero_effectors._aero_pure_wrench(
+    force, torque, drag_ii, lift_ii, cross_ii = _AERODYNAMIC_EFFECTORS._aero_pure_wrench(
         :fm, state_sample, env, nothing, model.fixed_attitude_incidence,
     )
-    aero_effectors._store_vector_cache!(drag_cache, sat_idx, drag_ii)
-    aero_effectors._store_vector_cache!(lift_cache, sat_idx, lift_ii)
-    aero_effectors._store_vector_cache!(cross_cache, sat_idx, cross_ii)
+    _AERODYNAMIC_EFFECTORS._store_vector_cache!(drag_cache, sat_idx, drag_ii)
+    _AERODYNAMIC_EFFECTORS._store_vector_cache!(lift_cache, sat_idx, lift_ii)
+    _AERODYNAMIC_EFFECTORS._store_vector_cache!(cross_cache, sat_idx, cross_ii)
     @inbounds begin
         slots[1, eff_idx, sat_idx] = force[1]
         slots[2, eff_idx, sat_idx] = force[2]
@@ -2345,17 +2346,29 @@ function _accumulate_dynamic_effectors_flat_slots!(
     return nothing
 end
 
-@inline function _flat_totals_force_torque(totals, sat_idx::Int)
-    forces = MVector{3, Float64}(
-        totals[1, sat_idx],
-        totals[2, sat_idx],
-        totals[3, sat_idx],
-    )
-    torques = MVector{3, Float64}(
-        totals[4, sat_idx],
-        totals[5, sat_idx],
-        totals[6, sat_idx],
-    )
+# Spacecraft `sat_idx`'s force and torque accumulators, zeroed. See
+# `rhs_force_scratch`; past its end (a buffer sized before spacecraft were
+# added) a fresh pair is returned.
+@inline function _rhs_force_torque_scratch(p, sat_idx::Int)
+    scratch = p.shared_buffers.rhs_force_scratch
+    2 * sat_idx <= length(scratch) ||
+        return zero(MVector{3, Float64}), zero(MVector{3, Float64})
+    @inbounds forces, torques = scratch[2 * sat_idx - 1], scratch[2 * sat_idx]
+    fill!(forces, 0.0)
+    fill!(torques, 0.0)
+    return forces, torques
+end
+
+@inline function _flat_totals_force_torque(totals, sat_idx::Int, p)
+    forces, torques = _rhs_force_torque_scratch(p, sat_idx)
+    @inbounds begin
+        forces[1] = totals[1, sat_idx]
+        forces[2] = totals[2, sat_idx]
+        forces[3] = totals[3, sat_idx]
+        torques[1] = totals[4, sat_idx]
+        torques[2] = totals[5, sat_idx]
+        torques[3] = totals[6, sat_idx]
+    end
     return forces, torques
 end
 
@@ -2821,7 +2834,7 @@ end
     @inbounds @views begin
         sc_view = sc_state[i]
         du_view = sc_du[i]
-        forces, torques = _flat_totals_force_torque(totals, i)
+        forces, torques = _flat_totals_force_torque(totals, i, p)
         if rhs_kind == :implicit
             SimulationModel.DynamicsTranslational.assign_force_only_translational_rhs!(
                 du_view,
@@ -3827,8 +3840,7 @@ Base.@propagate_inbounds function _spacecraft_full_rhs!(sc_du, sc_state, p, i, t
                 return nothing
             end
         end
-        forces = MVector{3, Float64}(0.0, 0.0, 0.0)
-        torques = MVector{3, Float64}(0.0, 0.0, 0.0)
+        forces, torques = _rhs_force_torque_scratch(p, i)
         _accumulate_dynamic_effectors!(forces, torques, sc_view, p, i, t, dynamic_effectors, effector_decision)
         mass_rate, rw_torque_body = _control_effectors_with_wheels!(forces, torques, sc_view, p, i, t, debug_control)
         arm_loads=_apply_coupled_robot_arm_rhs!(du_view, sc_view, p, i, t, forces, torques)
@@ -3934,8 +3946,7 @@ Base.@propagate_inbounds function _spacecraft_slow_rhs!(sc_du, sc_state, p, i, t
     @views begin
         sc_view = sc_state[i]
         du_view = sc_du[i]
-        forces = MVector{3, Float64}(0.0, 0.0, 0.0)
-        torques = MVector{3, Float64}(0.0, 0.0, 0.0)
+        forces, torques = _rhs_force_torque_scratch(p, i)
         _accumulate_dynamic_effectors!(forces, torques, sc_view, p, i, t, dynamic_effectors, effector_decision)
         _apply_coupled_robot_arm_rhs!(du_view, sc_view, p, i, t, forces, torques)
         heat_rates = SimulationModel.SimulationCallbacks._compute_stage_heat_rates!(
@@ -4040,8 +4051,7 @@ Base.@propagate_inbounds function _spacecraft_implicit_rhs!(sc_du, sc_state, p, 
     @views begin
         sc_view = sc_state[i]
         du_view = sc_du[i]
-        forces = MVector{3, Float64}(0.0, 0.0, 0.0)
-        torques = MVector{3, Float64}(0.0, 0.0, 0.0)
+        forces, torques = _rhs_force_torque_scratch(p, i)
         _accumulate_dynamic_effectors_partitioned!(forces, torques, sc_view, p, i, t, dynamic_effectors, effector_decision, :implicit)
 
         SimulationModel.DynamicsTranslational.assign_force_only_translational_rhs!(
@@ -4127,8 +4137,7 @@ Base.@propagate_inbounds function _spacecraft_explicit_rhs!(sc_du, sc_state, p, 
     @views begin
         sc_view = sc_state[i]
         du_view = sc_du[i]
-        forces = MVector{3, Float64}(0.0, 0.0, 0.0)
-        torques = MVector{3, Float64}(0.0, 0.0, 0.0)
+        forces, torques = _rhs_force_torque_scratch(p, i)
         _accumulate_dynamic_effectors_partitioned!(forces, torques, sc_view, p, i, t, dynamic_effectors, effector_decision, :explicit)
         mass_rate, rw_torque_body = _control_effectors_with_wheels!(forces, torques, sc_view, p, i, t, debug_control)
         _apply_coupled_robot_arm_rhs!(du_view, sc_view, p, i, t, forces, torques)
@@ -4211,8 +4220,7 @@ Base.@propagate_inbounds function _spacecraft_fast_control_rhs!(sc_du, sc_state,
     @views begin
         sc_view = sc_state[i]
         du_view = sc_du[i]
-        forces = MVector{3, Float64}(0.0, 0.0, 0.0)
-        torques = MVector{3, Float64}(0.0, 0.0, 0.0)
+        forces, torques = _rhs_force_torque_scratch(p, i)
         mass_rate, rw_torque_body = _control_effectors_with_wheels!(forces, torques, sc_view, p, i, t, debug_control)
         _apply_coupled_robot_arm_rhs!(du_view, sc_view, p, i, t, forces, torques)
 

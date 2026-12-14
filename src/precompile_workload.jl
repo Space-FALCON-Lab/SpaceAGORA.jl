@@ -79,7 +79,7 @@ function _run_spaceagora_precompile_workload(; workspace::AbstractString=tempdir
     end
 end
 
-const _PRECOMPILE_SPICE_PATH = joinpath(pkgdir(@__MODULE__), "data", "GRAMSuite.jl", "GRAM Suite 2.0", "SPICE")
+const _PRECOMPILE_SPICE_PATH = joinpath(dirname(@__DIR__), "data", "GRAMSuite.jl", "GRAM Suite 2.0", "SPICE")
 
 # A one-link spacecraft, as most propagation studies fly: the state vector's type
 # carries each spacecraft's link count, so the three-link spacecraft above
@@ -127,7 +127,7 @@ function _run_spice_precompile_workload()
     earth = SM.Earth("", _PRECOMPILE_SPICE_PATH)
     mars = SM.Mars("", _PRECOMPILE_SPICE_PATH)
     harmonics = SM.GravitationalHarmonicsModel(
-        50, 50, joinpath(pkgdir(@__MODULE__), "data", "planets", "gravity", "EarthGGM05C.csv"), earth)
+        50, 50, joinpath(dirname(@__DIR__), "data", "planets", "gravity", "EarthGGM05C.csv"), earth)
     nbody = SM.NBodyGravityModel(body_names=("Sun", "Moon"), primary_body_name="Earth", planet=earth)
     leo = _one_link_spacecraft(earth, 550e3, 500e3)
     configs = (

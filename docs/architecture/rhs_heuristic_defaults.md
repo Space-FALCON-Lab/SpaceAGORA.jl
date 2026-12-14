@@ -43,7 +43,10 @@ the floor.
 
 At a budget of one, a supported pre-pass-only stack with at least
 `SPACEAGORA_EFFECTOR_FLAT_MIN_SATS` spacecraft (default 24) takes the flat route
-and runs the batched kernels inline, without spawning tasks. See
+and runs the batched kernels inline, without spawning tasks. A stack with
+harmonics needs only 8 there (or the setting, if lower): from 8 spacecraft the
+batched coefficient sweep beats the per-satellite kernel at one thread, about
+2x at 16 (`_rhs_flat_min_sats_at_budget`). See
 [third-body and SRP paths](third_body_cost.md) and
 [aerodynamic batching](../../benchmarks/studies/aero_batch/FINDINGS.md) for the
 related ownership constraints.

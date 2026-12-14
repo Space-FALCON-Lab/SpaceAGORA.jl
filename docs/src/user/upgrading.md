@@ -120,6 +120,24 @@ across processes instead of starting over. The `rhs_confirm_*` fields of
 `policy_telemetry_snapshot` are now `rhs_confirm_state` and
 `rhs_confirm_pairs`.
 
+### Cached RHS verdicts are re-verified on one rule
+
+A cached calibration verdict, a plan or the heuristic, is now honoured until
+the solve time run on it reaches 20 times the cost of the last sweep of that
+shape (the sweep may spend 5% of the time the verdict serves; the same 5% the
+decision tolerates). `SPACEAGORA_RHS_CALIBRATE_SWEEP_NS_FLOOR`,
+`..._REVERIFY_SHARE` and `..._MIN_SOLVE_S` are removed (each warns once and is
+ignored). Three things follow. A solve shorter than a second no longer honours
+a verdict forever: it re-verifies, rarely, on the same rule. A solve longer
+than a second no longer re-sweeps on every solve under a non-adaptive plan,
+and the stored sweep cost is the last sweep's, so after the first
+re-verification the period shrinks from the cold sweep's, which includes
+compilation, to the warm sweep's. A plan pinned by one sweep is honoured at
+once, and two sweeps that pin different plans no longer fall back to the
+heuristic: each pin already carries its own 5% error bound. Stores keep
+loading; the `plan_votes` and `heuristic_votes` fields are ignored and not
+written again.
+
 ### Maneuver corrections
 
 These corrections are new in 0.7.1.

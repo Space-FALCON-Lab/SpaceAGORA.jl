@@ -18,14 +18,6 @@
 #   SPACEAGORA_RHS_CALIBRATE_N_TIMED  number of timed calls per candidate (default 10)
 #   SPACEAGORA_RHS_CALIBRATE_SCHEDULERS  static,dynamic (default) -- which inner
 #                                     schedulers the flat ladder is swept over
-#   SPACEAGORA_RHS_CALIBRATE_SWEEP_NS_FLOOR  unset = on under the adaptive policy
-#                                     (SPACEAGORA_PARALLEL_POLICY_ADAPTIVE=1), off
-#                                     otherwise; 1/0 overrides either way -- when on, a newly
-#                                     stored sweep_ns is max(new, the previous
-#                                     stored sweep_ns for the same key), so the
-#                                     5% re-verification window is not shrunk by
-#                                     a cheap warm re-sweep (the first sweep in a
-#                                     process includes compilation)
 #
 # The sweep covers (scheduler x allotment) for the flat route, not allotment
 # alone. The scheduler used to come from SPACEAGORA_PARALLEL_POLICY_INNER_SCHEDULER
@@ -398,10 +390,8 @@ function _rhs_calib_load!()::Nothing
                 "scheduler"      => String(get(row, "scheduler", "auto")),
                 "elapsed_mean_ns"=> Float64(get(row, "elapsed_mean_ns", 0.0)),
                 "solve_ns"       => Float64(get(row, "solve_ns", 0.0)),
-                "heuristic_votes"=> Int(get(row, "heuristic_votes", 0)),
                 "sweep_ns"       => Float64(get(row, "sweep_ns", 0.0)),
                 "honoured_ns"    => Float64(get(row, "honoured_ns", 0.0)),
-                "plan_votes"     => Int(get(row, "plan_votes", 0)),
             )
             timings = _rhs_calib_candidates_from_toml(get(row, "candidates", nothing))
             isempty(timings) || (entry["candidates"] = timings)
@@ -437,22 +427,14 @@ function _rhs_calib_save!()::Nothing
                 "allotment"       => Int(get(e, "allotment", 1)),
                 "scheduler"       => get(e, "scheduler", "auto"),
                 "elapsed_mean_ns" => Float64(get(e, "elapsed_mean_ns", 0.0)),
-                # How long the SOLVE this verdict was formed for actually took.
-                # The gate below reads it; 0.0 means "never measured", which is
-                # treated as "sweep", not as "short".
+                # How long the shortest solve of this shape took. A record:
+                # no decision reads it any more.
                 "solve_ns"        => Float64(get(e, "solve_ns", 0.0)),
-                # How many consecutive sweeps ended with this verdict; see
-                # _rhs_calib_cached_verdict. Zero for a pinned plan.
-                "heuristic_votes" => Int(get(e, "heuristic_votes", 0)),
-                # What the sweep that formed this verdict cost, and how much
-                # solve time has been run on the verdict since. The two decide
-                # when a long solve re-verifies (_rhs_calib_reverify_due).
+                # What the last sweep of this shape cost, and how much solve
+                # time has been run on the verdict since. The two decide when
+                # the verdict is re-verified (_rhs_calib_reverify_due).
                 "sweep_ns"        => Float64(get(e, "sweep_ns", 0.0)),
                 "honoured_ns"     => Float64(get(e, "honoured_ns", 0.0)),
-                # Consecutive sweeps that pinned this same plan; the heuristic
-                # counterpart is heuristic_votes. A plan with one vote is
-                # re-verified sooner (_rhs_calib_reverify_due).
-                "plan_votes"      => Int(get(e, "plan_votes", 0)),
             )
             # Schema 2: what the sweep measured for every candidate, not only
             # the winner's time. Readers of schema 1 ignore the key.
@@ -515,18 +497,6 @@ end
     return nothing
 end
 
-# Unset = on under the adaptive policy, off elsewhere; an explicit value wins.
-@inline _rhs_calibrate_sweep_ns_floor()::Bool =
-    SimulationModel.ParallelPolicy.parse_bool_env("SPACEAGORA_RHS_CALIBRATE_SWEEP_NS_FLOOR",
-        SimulationModel.ParallelPolicy.adaptive_policy_enabled())
-
-# The sweep_ns to store: `new` unchanged when `floor` is off or there is no
-# previous row, else max(new, previous row's sweep_ns).
-function _rhs_stored_sweep_ns(prev, new::Float64, floor::Bool)::Float64
-    (floor && prev !== nothing) || return new
-    old = Float64(get(prev, "sweep_ns", 0.0))
-    return isfinite(old) ? max(new, old) : new
-end
 
 
 # ── A/B confirmation of a freshly pinned plan ────────────────────────────────
@@ -633,10 +603,8 @@ function _rhs_confirm_sample!(sig::String, sample::Float64)::Nothing
             "allotment"       => 1,
             "scheduler"       => "auto",
             "elapsed_mean_ns" => Float64(get(entry, "elapsed_mean_ns", 0.0)),
-            "heuristic_votes" => Int(get(entry, "heuristic_votes", 0)) + 1,
             "sweep_ns"        => Float64(get(entry, "sweep_ns", 0.0)),
             "honoured_ns"     => 0.0,
-            "plan_votes"      => 0,
             # Kept as the record of why the pin lost; nothing reads it.
             "confirm_log_ratios" => ratios,
         )
@@ -654,21 +622,13 @@ function _rhs_calib_store_heuristic!(sig::String, heuristic_ns::Float64 = 0.0; s
     _rhs_calib_load!()
     lock(_rhs_calib_lock) do
         prev = get(_rhs_calib_cache, sig, nothing)
-        # Heuristic votes are never reset by a pin: a sweep that ends on the
-        # heuristic after a pinned plan is one more sweep that could not
-        # separate the arms, and the bucket converges on "retain the
-        # heuristic" instead of alternating pin / re-verify / heuristic
-        # forever. Measured on the TRX50's sats=257p bucket (L9 and L14 share
-        # it): with the reset, four timed solves in a row re-swept.
-        votes = prev === nothing ? 1 : Int(get(prev, "heuristic_votes", 0)) + 1
         delete!(_rhs_confirm_state, sig)
         entry = Dict{String, Any}(
             "mode"            => _CALIB_HEURISTIC_MODE,
             "allotment"       => 1,
             "scheduler"       => "auto",
             "elapsed_mean_ns" => heuristic_ns,
-            "heuristic_votes" => votes,
-            "sweep_ns"        => _rhs_stored_sweep_ns(prev, sweep_ns, _rhs_calibrate_sweep_ns_floor()),
+            "sweep_ns"        => sweep_ns,
             "honoured_ns"     => 0.0,
         )
         prev !== nothing && haskey(prev, "solve_ns") && (entry["solve_ns"] = prev["solve_ns"])
@@ -676,17 +636,6 @@ function _rhs_calib_store_heuristic!(sig::String, heuristic_ns::Float64 = 0.0; s
         _rhs_calib_cache[sig] = entry
     end
     return nothing
-end
-
-# Consecutive sweeps that ended "the heuristic won" for this signature; 0 when
-# the cached verdict is a plan or there is none.
-function _rhs_calib_heuristic_votes(sig::String)::Int
-    _rhs_calib_load!()
-    return lock(_rhs_calib_lock) do
-        e = get(_rhs_calib_cache, sig, nothing)
-        (e === nothing || get(e, "mode", "") != _CALIB_HEURISTIC_MODE) ? 0 :
-            Int(get(e, "heuristic_votes", 0))
-    end
 end
 
 function _rhs_calib_store!(sig::String, plan, elapsed_mean_ns::Float64; sweep_ns::Float64 = 0.0,
@@ -700,32 +649,6 @@ function _rhs_calib_store!(sig::String, plan, elapsed_mean_ns::Float64; sweep_ns
             get(prev, "mode", "") == String(plan.mode) &&
             Int(get(prev, "allotment", 1)) == Int(plan.allotment) &&
             get(prev, "scheduler", "auto") == String(plan.scheduler)
-        # Two consecutive sweeps that pinned DIFFERENT plans: the sweep cannot
-        # separate the arms on this shape, which is its own undecided outcome,
-        # and the answer to undecided is the heuristic -- the plan that adapts
-        # per call and the no-regret floor. Measured on the TRX50 at 24
-        # threads, atmo256_gram_surrogate, cold store twice: satellite_batch
-        # (1.28x the static route over the solve) and flat@4 (0.93x). Honouring
-        # whichever landed first pinned a coin flip.
-        if prev !== nothing && !same_plan && get(prev, "mode", "") != _CALIB_HEURISTIC_MODE
-            delete!(_rhs_confirm_state, sig)
-            entry = Dict{String, Any}(
-                "mode"            => _CALIB_HEURISTIC_MODE,
-                "allotment"       => 1,
-                "scheduler"       => "auto",
-                "elapsed_mean_ns" => elapsed_mean_ns,
-                # A flip is a heuristic vote on top of those the bucket already
-                # carried through the pin (see _rhs_calib_store_heuristic!).
-                "heuristic_votes" => Int(get(prev, "heuristic_votes", 0)) + 1,
-                "sweep_ns"        => _rhs_stored_sweep_ns(prev, sweep_ns, _rhs_calibrate_sweep_ns_floor()),
-                "honoured_ns"     => 0.0,
-                "plan_votes"      => 0,
-            )
-            haskey(prev, "solve_ns") && (entry["solve_ns"] = prev["solve_ns"])
-            _rhs_calib_carry_timings!(entry, prev, timings, pair_log_ratios)
-            _rhs_calib_cache[sig] = entry
-            return nothing
-        end
         # A new pin restarts confirmation; only a re-sweep that re-pins the plan
         # already kept leaves its verdict standing.
         delete!(_rhs_confirm_state, sig)
@@ -736,11 +659,8 @@ function _rhs_calib_store!(sig::String, plan, elapsed_mean_ns::Float64; sweep_ns
             "allotment"       => Int(plan.allotment),
             "scheduler"       => String(plan.scheduler),
             "elapsed_mean_ns" => elapsed_mean_ns,
-            "sweep_ns"        => _rhs_stored_sweep_ns(prev, sweep_ns, _rhs_calibrate_sweep_ns_floor()),
+            "sweep_ns"        => sweep_ns,
             "honoured_ns"     => 0.0,
-            "plan_votes"      => same_plan ? Int(get(prev, "plan_votes", 0)) + 1 : 1,
-            # Carried, not reset (see _rhs_calib_store_heuristic!).
-            "heuristic_votes" => prev === nothing ? 0 : Int(get(prev, "heuristic_votes", 0)),
         )
         # The solve length is a property of the shape, not of the verdict;
         # dropping it here put every freshly pinned plan back into "never
@@ -1326,111 +1246,40 @@ function _precompile_rhs_plans!(p, u0)::Nothing
     return nothing
 end
 
-# ── Solve-cost gate ───────────────────────────────────────────────────────────
+# ── When a cached verdict is honoured ─────────────────────────────────────────
 #
-# Whether calibrating is worth it at all is a function of how long the solve is,
-# and the crossover is measurable rather than a matter of taste.
+# A sweep costs about 0.1 s on a small constellation and more on a large one,
+# and exists to avoid regret that grows with the solve, so whether to repeat it
+# is a question of how much solve time a verdict has served. That is the whole
+# rule (_rhs_calib_reverify_due): the same for a short and a long solve, for a
+# plan and for the heuristic, with no solve-length threshold.
 #
-# Measured on this machine, five repeat solves in one warm process so only the
-# calibration path varies (interact_256sat_1hr, 8 threads):
-#
-#     calibration off          15.3 ms min
-#     cache hit, no sweep      15.0 ms min
-#     always sweep             91.6 ms min      -> the sweep costs 76-118 ms
-#
-# The sweep therefore costs ~0.10 s and exists to avoid ~13 % of regret (the
-# recorded swing on this workload is 17 points; the individual mistakes are
-# +24 % and +34 %). It pays for itself when 0.10 < 0.13 x T_solve, i.e. once the
-# solve is longer than roughly a second.
-#
-# Above that line the right policy is to sweep EVERY process and never replay a
-# cached verdict: a verdict is a reading of the process that formed it (§2.7 of
-# the record -- satellite_batch alone moves 1.76x between processes on one
-# machine at one signature), and 4 % of a long solve is a cheap price for not
-# betting on a stale one. Below it the sweep costs more than the regret it
-# prevents -- on the 15 ms test-profile solve it is 500-800 % overhead, which is
-# the regime the cached-heuristic path was added for (light_16_harm +30.7 %,
-# light_64_aero +14.9 %) -- so the cache is honoured and the sweep runs once.
-#
-# This replaces a confirm-on-hit probe that re-measured the cached verdict
-# before honouring it. That probe was implemented and measured and did not work:
-# it caught a deliberately stale entry 0/5 times, because measuring a flat plan
-# next to a satellite_batch block reproducibly inflates the flat plan ~3x
-# (0.72 against its true 0.23 in the same process). Reproducing the sweep's
-# measurement context in miniature turned out to be the hard part; this gate
-# needs no such assumption, because above the threshold it simply runs the
-# sweep.
-@inline function _rhs_calibrate_min_solve_seconds()::Float64
-    raw = strip(_engine_env_get("SPACEAGORA_RHS_CALIBRATE_MIN_SOLVE_S", "1.0"))
-    v = try
-        parse(Float64, raw)
-    catch
-        throw(ArgumentError("SPACEAGORA_RHS_CALIBRATE_MIN_SOLVE_S must be a float, got '$raw'"))
-    end
-    return max(0.0, v)
-end
+# A confirm-on-hit probe that re-measured the cached verdict before honouring
+# it was implemented and did not work: it caught a deliberately stale entry 0 of
+# 5 times, because measuring a flat plan next to a satellite_batch block
+# reproducibly inflates the flat plan ~3x. Re-sweeping is the re-verification
+# that needs no such assumption.
 
 # Signature -> when calibration finished, so the solve that follows can be timed.
 # Last-writer-wins under concurrent solves of the same signature in one process;
-# this feeds a threshold comparison, not a measurement, so a lost sample costs a
-# redundant sweep rather than a wrong answer.
+# a lost sample costs a little honoured time or one confirmation solve, not a
+# wrong answer.
 const _rhs_calib_solve_start = Dict{String, UInt64}()
 # Signature -> the solve about to run honours a cached verdict (no sweep), so
 # its time is charged to that verdict's honoured clock when it finishes.
 const _rhs_calib_solve_honoured = Dict{String, Bool}()
 
-# Share of solve time the pre-solve sweep may spend re-verifying a cached
-# verdict on a long solve. Dimensionless, so it means the same thing on every
-# machine: the sweep's cost is measured where it runs and the solves it insures
-# are measured where they run.
-@inline function _rhs_calibrate_reverify_share()::Float64
-    raw = strip(_engine_env_get("SPACEAGORA_RHS_CALIBRATE_REVERIFY_SHARE", "0.05"))
-    v = try
-        parse(Float64, raw)
-    catch
-        throw(ArgumentError("SPACEAGORA_RHS_CALIBRATE_REVERIFY_SHARE must be a float, got '$raw'"))
-    end
-    return max(0.0, v)
-end
-
-# A pinned plan needs two consecutive sweeps to agree before it is honoured on
-# a long solve (plan_votes >= 2). A sweep ranks arms from fifteen calls each and
-# can pin a loser: the TRX50's L9 pinned flat@16 dynamic once at 2.9 s against
-# the heuristic's 1.4 s, and on atmo256_gram_surrogate two cold stores on the
-# same machine pinned satellite_batch (1.28x the static route) and flat@4
-# (0.93x). One measurement is not a verdict -- the heuristic verdict already
-# needs three -- so a first pin is re-verified on the very next long solve;
-# agreement confirms it for the amortised period, disagreement retains the
-# heuristic (_rhs_calib_store!). The cost is one extra sweep per newly pinned
-# shape per machine.
-const _RHS_PLAN_VOTES_TO_HONOUR = 2
-
-# Whether a cached verdict on a long solve has earned its re-verification.
-#
-# As shipped, a long solve re-swept on EVERY solve: the premise was that above
-# a one-second solve the sweep is cheap insurance. It is not cheap where the
-# sweep's cost grows -- with the spacecraft count, and with the arm count,
-# which is O(log budget) x 2 schedulers plus the batch rungs, i.e. with the
-# machine. Measured on the 64-core TRX50's L9 (4096 spacecraft, 24 threads,
-# cold store): rhs_plan_source=sweep on every repeat, 3.7 GB allocated per
-# solve against 1.4 GB for the static route, R6 at 1.61x the best static
-# route; the same shape on the 12-core box with a warm store sat within noise.
-#
-# So the sweep is amortised instead: a verdict is honoured until the solve
-# time run on it reaches sweep_ns / share, at which point one re-sweep is due
-# and the clock restarts. The sweep's total share of solve time is bounded by
-# `share` on any machine. A verdict whose sweep cost was never measured
-# (sweep_ns = 0: written by an older store, or by the in-run width trial) is
-# re-verified as before, which is the conservative reading.
-#
-# This applies to a cached heuristic verdict exactly as it does to a pinned
-# plan: the heuristic entry accumulates honoured_ns the same way (the solve
-# that replays it is charged to it in _rhs_calib_record_solve_time!), and a
-# reproduced heuristic verdict is no longer exempt from the budget. The one
-# asymmetry left is the vote clause below, which is a plan rule only: a plan
-# pinned by a single sweep re-verifies on the next long solve, whereas a
-# heuristic verdict -- which pins nothing and is the no-regret floor the sweep
-# falls back to -- runs on the budget from its first vote.
+# Whether a cached verdict has earned its re-verification: the solve time run on
+# it, `honoured_ns`, reaches `sweep_ns / ε`, so re-verifying costs at most a
+# share ε of the time the verdict served (ε = ParallelCost.CALIBRATION_EPSILON,
+# the same ε the decision tolerates). `sweep_ns` is the cost of the LAST sweep
+# of the shape. The first sweep of a process includes compilation, which a
+# re-sweep does not repeat, so after the first re-verification the period
+# shrinks to the warm sweep's scale; a stored maximum would keep the cold
+# sweep's period, set by compilation, which says nothing about staleness
+# (theory note, section 4.4). A verdict whose sweep cost was never measured
+# (sweep_ns = 0: a store written by hand, or by the in-run width trial) is
+# re-verified, the conservative reading.
 function _rhs_calib_reverify_due(sig::String)::Bool
     _rhs_calib_load!()
     entry = lock(_rhs_calib_lock) do
@@ -1439,27 +1288,8 @@ function _rhs_calib_reverify_due(sig::String)::Bool
     entry === nothing && return true
     sweep_ns = Float64(get(entry, "sweep_ns", 0.0))
     (isfinite(sweep_ns) && sweep_ns > 0.0) || return true
-    is_plan = get(entry, "mode", "") != _CALIB_HEURISTIC_MODE
-    is_plan && Int(get(entry, "plan_votes", 0)) < _RHS_PLAN_VOTES_TO_HONOUR && return true
-    share = _rhs_calibrate_reverify_share()
-    share > 0.0 || return false
     honoured_ns = Float64(get(entry, "honoured_ns", 0.0))
-    return honoured_ns * share >= sweep_ns
-end
-
-# True when this signature has been seen to solve for longer than the threshold,
-# i.e. we are in the always-sweep regime. An unmeasured signature answers TRUE:
-# the first encounter sweeps, which is also the only conservative choice, since
-# nothing is yet known about what the cache would be replaying into.
-function _rhs_calib_solve_exceeds_threshold(sig::String)::Bool
-    _rhs_calib_load!()
-    entry = lock(_rhs_calib_lock) do
-        get(_rhs_calib_cache, sig, nothing)
-    end
-    entry === nothing && return true
-    solve_ns = Float64(get(entry, "solve_ns", 0.0))
-    (isfinite(solve_ns) && solve_ns > 0.0) || return true
-    return solve_ns >= _rhs_calibrate_min_solve_seconds() * 1e9
+    return honoured_ns * SimulationModel.ParallelCost.CALIBRATION_EPSILON >= sweep_ns
 end
 
 # Called once the solve is done. See the call in simulation/engine/execution.jl.
@@ -1475,19 +1305,9 @@ function _rhs_calib_record_solve_time!()::Nothing
             entry === nothing && continue
             sample = Float64(now - started)
             honoured && (entry["honoured_ns"] = Float64(get(entry, "honoured_ns", 0.0)) + sample)
-            # MINIMUM across samples, not the latest.
-            #
-            # The first solve in a process is dominated by compilation -- 24.6 s
-            # measured against a 15 ms solve -- so a single cold sample would
-            # classify every workload as long and the cache would never be used.
-            # Later solves in the same process are warm and are the ones that
-            # describe the solve itself. The minimum picks those out without
-            # needing to know which sample was cold.
-            #
-            # A process that only ever solves once therefore never contributes a
-            # warm sample and stays in the always-sweep regime. That is the right
-            # answer for it: it spent tens of seconds compiling, so the sweep's
-            # ~0.1 s is a rounding error there anyway.
+            # Minimum across samples: the first solve in a process is dominated
+            # by compilation (24.6 s measured against a 15 ms solve), later
+            # ones describe the solve itself.
             prev = Float64(get(entry, "solve_ns", 0.0))
             entry["solve_ns"] = (isfinite(prev) && prev > 0.0) ? min(prev, sample) : sample
             _rhs_confirm_sample!(sig, sample)
@@ -1499,67 +1319,13 @@ function _rhs_calib_record_solve_time!()::Nothing
 end
 
 # Which cached verdict, if any, to honour without sweeping: `:heuristic`, a plan
-# NamedTuple, or `nothing` (sweep).
-#
-# As shipped, nothing is honoured on a long solve (see the solve-cost gate):
-# a pinned plan is a reading of the process that formed it, and above the
-# threshold re-sweeping is cheap insurance against replaying a stale one.
-#
-# `honour_heuristic_verdict` (SPACEAGORA_PARALLEL_POLICY_V2) honours a cached
-# "the heuristic won" verdict on a long solve too. That verdict pins nothing:
-# the heuristic re-derives per call and is the no-regret floor the sweep itself
-# falls back to, so re-running the sweep to confirm it can only cost. Measured
-# in the 2026-09-02 paper run: every eight-thread constellation point that lost
-# to the best static route (gravity_4096 +28%, heavy_1024_6hr +8%, cadence_1024
-# +8%) carried rhs_plan_source=sweep with verdict heuristic on every repeat,
-# while the same cases at twelve threads hit a cached heuristic verdict and sat
-# within 3%. A cached PLAN still re-sweeps on a long solve either way.
-function _rhs_calib_cached_verdict(sig::String, honour_heuristic_verdict::Bool)
+# NamedTuple, or `nothing` (sweep). Any verdict is honoured until it is due for
+# re-verification. A forced calibration never honours one.
+function _rhs_calib_cached_verdict(sig::String)
     _rhs_calibration_mode() == :force && return nothing
-    long_solve = _rhs_calib_solve_exceeds_threshold(sig)
-    (long_solve && !honour_heuristic_verdict) && return nothing
     cached = _rhs_calib_lookup(sig)
     cached === nothing && return nothing
-    # V2 on a long solve: EVERY cached verdict -- a pinned plan, and a
-    # heuristic verdict whether or not it has reproduced -- is honored only
-    # until its re-verification budget is spent (_rhs_calib_reverify_due).
-    #
-    # A heuristic verdict that had reproduced `heuristic_votes` times used to
-    # graduate out of that budget and be honored for good, with no path back to
-    # a sweep. That was the largest single routing loss in the 2026-09-15
-    # routing-figure run (finding 8): on gravity_1024sat_l50_vacuum_24600s at
-    # 32 threads a converged store held R6 on rhs_plan_source=cache,
-    # rhs_plan_mode=heuristic at ~5.0 s across all 11 repeats, while a fresh
-    # store found sweep/satellite_batch@1 at ~1.99 s -- 2.5x faster, and faster
-    # than every pinned static route measured in that point (4.86-5.32 s).
-    # Reproduction says the sweep agreed with itself several times on one
-    # machine in one state; it does not say the ranking cannot move when the
-    # thread budget, the machine's load or the shape itself does, and with no
-    # re-test nothing could ever discover that it had.
-    #
-    # The budget is what makes the re-test affordable, and it is the same
-    # arithmetic a pinned plan already uses: the verdict is honored until the
-    # solve time charged to it reaches sweep_ns / share, so re-verification
-    # costs at most `share` of solve time whether the verdict holds or not.
-    # (The coin-flip concern that motivated the vote count is answered by that
-    # bound rather than by permanence: on a shape whose verdict flips -- e.g.
-    # interact_256sat_1hr, satellite_batch three to four sweeps in five -- the
-    # re-test now recovers the other side instead of replaying the losing one
-    # for the life of the store.)
-    #
-    # A re-test is not a reset. The re-sweep writes back through
-    # _rhs_calib_store_heuristic! / _rhs_calib_store! exactly as a first sweep
-    # does, so a heuristic verdict that is still best returns with one more
-    # vote, a freshly measured sweep_ns and honoured_ns = 0 -- the next window
-    # is as long as this one was, and the re-test amortizes instead of being
-    # paid every campaign. heuristic_votes still records how often the verdict
-    # has reproduced (and still survives a pin); it no longer exempts it.
-    long_solve && honour_heuristic_verdict &&
-        return _rhs_calib_reverify_due(sig) ? nothing : cached
-    # Short solve: any cached verdict is honored, as shipped. (A long solve
-    # returned above either way: without V2 at the solve-cost gate, with V2 on
-    # the budget.)
-    return cached
+    return _rhs_calib_reverify_due(sig) ? nothing : cached
 end
 
 function _calibrate_rhs_plan_if_needed!(p, u0, args)
@@ -1619,9 +1385,7 @@ function _calibrate_rhs_plan_if_needed!(p, u0, args)
         end
     end
 
-    penv = p.shared_buffers.policy_env_config[]
-    honour_heuristic_verdict = penv !== nothing && penv.policy_v2
-    cached = _rhs_calib_cached_verdict(sig, honour_heuristic_verdict)
+    cached = _rhs_calib_cached_verdict(sig)
     if cached !== nothing
         lock(_rhs_calib_lock) do
             _rhs_calib_solve_honoured[sig] = true
@@ -1657,16 +1421,15 @@ function _calibrate_rhs_plan_if_needed!(p, u0, args)
 
     # The two trailing values are the sweep's own record of what the winner was
     # measured against. Nothing consumes them any more -- the confirm-on-hit that
-    # did was removed, see the solve-cost gate above -- but the sweep still
+    # did was removed, see "When a cached verdict is honoured" -- but the sweep still
     # computes them and they are the natural place to hang outcome feedback off
     # when phase 6 lands.
     sweep_started = time_ns()
     best_plan, best_elapsed, verdict, _rival_ns, _rival_plan, sweep_timings, pair_log_ratios =
         _run_rhs_sweep!(p, u0, dynamic_effectors, verbose, args)
     sweep_ns = Float64(time_ns() - sweep_started)
-    # The solve is timed from here, not from before the sweep: the gate reads
-    # solve_ns as the solve's own length, and charging the sweep to it would
-    # make every swept shape look longer than it is.
+    # The solve is timed from here, not from before the sweep, so the sweep is
+    # not charged to the verdict's honoured clock or recorded as solve length.
     lock(_rhs_calib_lock) do
         _rhs_calib_solve_start[sig] = time_ns()
     end

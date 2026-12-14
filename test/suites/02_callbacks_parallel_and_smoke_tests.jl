@@ -1598,20 +1598,14 @@ end
                 @test retrieved !== nothing
                 @test retrieved.mode == :satellite_batch
 
-                # A different plan stored against the SAME signature is a flip --
-                # the sweep's undecided outcome, two sweeps that could not agree --
-                # and the store answers it with the heuristic entry rather than
-                # honouring whichever landed last.
+                # A different plan stored against the SAME signature replaces the
+                # pin: each pin carries its own error bound from the sweep's
+                # confidence interval, so there is no flip to the heuristic.
                 SimulationEngine._rhs_calib_store!(test_sig, flat_plan, 0.9e6)
-                flipped = SimulationEngine._rhs_calib_lookup(test_sig)
-                @test flipped == :heuristic
-
-                # A plan pinned over the heuristic entry is stored as a fresh pin.
-                SimulationEngine._rhs_calib_store!(test_sig, flat_plan, 0.9e6)
-                retrieved_flat = SimulationEngine._rhs_calib_lookup(test_sig)
-                @test retrieved_flat !== nothing
-                @test retrieved_flat.mode == :flat_constellation_effector_queue
-                @test retrieved_flat.allotment == 4
+                replaced = SimulationEngine._rhs_calib_lookup(test_sig)
+                @test replaced !== nothing && replaced !== :heuristic
+                @test replaced.mode == :flat_constellation_effector_queue
+                @test replaced.allotment == 4
 
                 # Scheduler survives store/lookup: it is a swept axis now, so a cache entry
                 # that dropped it would silently hand the solve back to the env var.

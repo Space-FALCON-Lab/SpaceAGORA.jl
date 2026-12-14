@@ -125,18 +125,6 @@ end
         @test _R6_SE._calib_sat_bucket(n) == bucket
     end
 
-    withenv("SPACEAGORA_RHS_CALIBRATE_MIN_SOLVE_S" => "x") do
-        @test_throws ArgumentError _R6_SE._rhs_calibrate_min_solve_seconds()
-    end
-    withenv("SPACEAGORA_RHS_CALIBRATE_REVERIFY_SHARE" => "x") do
-        @test_throws ArgumentError _R6_SE._rhs_calibrate_reverify_share()
-    end
-    withenv("SPACEAGORA_RHS_CALIBRATE_REVERIFY_SHARE" => "-0.5") do
-        @test _R6_SE._rhs_calibrate_reverify_share() == 0.0
-    end
-    withenv("SPACEAGORA_RHS_CALIBRATE_REVERIFY_SHARE" => "0.25") do
-        @test _R6_SE._rhs_calibrate_reverify_share() == 0.25
-    end
     withenv("SPACEAGORA_RHS_CALIBRATE_SCHEDULERS" => "dynamic, static") do
         @test _R6_SE._rhs_calibrate_schedulers() == Symbol[:dynamic, :static]
     end
@@ -182,7 +170,7 @@ end
             "  7,",
             "  { mode = \"satellite_batch\" },",
             "  { signature = \"r6cov_row\", mode = \"flat_constellation_effector_queue\", allotment = 2, " *
-                "scheduler = \"static\", elapsed_mean_ns = 1234.0, solve_ns = 5.0e9, plan_votes = 2 },",
+                "scheduler = \"static\", elapsed_mean_ns = 1234.0, solve_ns = 5.0e9, plan_votes = 2 },   # plan_votes: removed field, still loads",
             "  { signature = \"r6cov_heur\", mode = \"heuristic\", allotment = 1, heuristic_votes = 3 },",
             "]",
         ], "\n") * "\n")
@@ -193,8 +181,7 @@ end
             @test plan !== nothing && plan !== :heuristic
             @test plan.mode === :flat_constellation_effector_queue
             @test plan.allotment == 2
-            @test _R6_SE._rhs_calib_heuristic_votes("r6cov_heur") == 3
-            @test _R6_SE._rhs_calib_heuristic_votes("r6cov_row") == 0
+            @test _R6_SE._rhs_calib_lookup("r6cov_heur") === :heuristic
             @test _R6_SE._rhs_calib_lookup("no_such_signature") === nothing
             # A re-pin keeps the shape's solve length and restarts the honoured clock.
             _R6_SE._rhs_calib_store!("r6cov_row", plan, 999.0; sweep_ns = 10.0)
@@ -245,21 +232,19 @@ end
                 sig = _R6_SE._rhs_calib_signature(p_v, effs, args_v.environment_model.density_model)
                 @test _R6_SE._rhs_calib_lookup(sig) !== nothing
                 @test isfile(joinpath(dir, "sweep.toml"))
-                # A verdict whose solve length was never recorded (solve_ns 0
-                # reads as "sweep regime") is re-verified on the next solve: the
-                # second call may sweep again or honour the entry, but the store
-                # keeps an entry for the shape either way.
+                # The second call may sweep again or honour the entry, but the
+                # store keeps an entry for the shape either way.
                 p_v.shared_buffers.rhs_plan_override[] = nothing
                 _R6_SE._calibrate_rhs_plan_if_needed!(p_v, u_v, args_v)
                 second_override = p_v.shared_buffers.rhs_plan_override[]
                 @test second_override === nothing ||
                       second_override.mode in (:satellite_batch, :flat_constellation_effector_queue)
                 @test _R6_SE._rhs_calib_lookup(sig) !== nothing
-                # Stamp a short measured solve on the entry: in auto mode a short
-                # solve honours whatever verdict is cached, with no sweep (force
+                # In auto mode a fresh verdict is honoured with no sweep (force
                 # mode, used above to make the sweep run, never honours one).
                 lock(_R6_SE._rhs_calib_lock) do
-                    _R6_SE._rhs_calib_cache[sig]["solve_ns"] = 0.5e9
+                    _R6_SE._rhs_calib_cache[sig]["honoured_ns"] = 0.0
+                    _R6_SE._rhs_calib_cache[sig]["sweep_ns"] = 1.0e9
                 end
                 cached = _R6_SE._rhs_calib_lookup(sig)
                 p_v.shared_buffers.rhs_plan_override[] = nothing

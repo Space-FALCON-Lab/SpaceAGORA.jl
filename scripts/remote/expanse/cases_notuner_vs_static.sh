@@ -2,7 +2,7 @@
 # Does the confirmed, tuner-off calibration pay at 32 threads? Single-simulation vacuum constellation cases
 # (mc_samples=1, one 32-thread process each). Modes: inner_only (identical in configuration to the paper's
 # outer_threads / outer_inner_static on these cases), predictive (default), predictive_notuner_confirm (region-width
-# tuner off, SWEEP_NS_FLOOR=1; set by modes.jl extra_env).
+# tuner off; set by modes.jl extra_env).
 # Runs INSIDE a Slurm job (julia_job.slurm does the quiet-node gate):
 #
 #   EXPANSE_ACCOUNT=<account> ./expanse.sh run --bench --time 01:15:00 -- bash scripts/remote/expanse/cases_notuner_vs_static.sh
@@ -58,7 +58,6 @@ run() { say "+ $*"; [ "$DRY" = 1 ] && return 0; "$@"; }
 export JULIA_NUM_THREADS="" SPACEAGORA_PERF_PROCS="" SPACEAGORA_PPB_WORKLOAD=0
 # Anything that would leak into a mode run (modes set their own SPACEAGORA_RHS_CALIBRATE / REGION_WIDTH via extra_env).
 unset JULIA_NUM_GC_THREADS JULIA_THREAD_SLEEP_THRESHOLD SPACEAGORA_RHS_CALIBRATE \
-      SPACEAGORA_RHS_CALIBRATE_SWEEP_NS_FLOOR \
       SPACEAGORA_RHS_REGION_WIDTH
 export SPACEAGORA_CORE_BUDGET=$BUDGET SPACEAGORA_PPC_PHYSICAL_CORES=$BUDGET SPACEAGORA_PPC_EQUAL_CORE_BUDGET=1
 export SPACEAGORA_PPB_SHARED_PROCESS=0 SPACEAGORA_PPB_WARMUP_SPAN=0.1 SPACEAGORA_HARMONICS_BATCH_SPIN_BARRIER=auto

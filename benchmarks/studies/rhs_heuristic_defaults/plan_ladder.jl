@@ -13,8 +13,9 @@
 # How a plan is pinned: through the production calibration cache, not a private
 # hook. Each plan gets its own one-row TOML store, the path is handed to the
 # engine with SPACEAGORA_RHS_CALIBRATION_PATH, and
-# SPACEAGORA_RHS_CALIBRATE_MIN_SOLVE_S is raised past any solve length here so
-# the cached verdict is honored rather than re-swept (`_rhs_calib_cached_verdict`).
+# the row says its sweep cost 1e18 ns and its plan is confirmed, so the cached
+# verdict is honored rather than re-swept or re-confirmed
+# (`_rhs_calib_cached_verdict`, `_rhs_confirm_begin!`).
 # The `heuristic` row instead runs SPACEAGORA_RHS_CALIBRATE=off, which is exactly
 # what the pinned routes in the paper harness run.
 #
@@ -173,13 +174,12 @@ function rhd_write_pin(path::String, sig::String, plan)
             "allotment" => plan.allotment,
             "scheduler" => plan.scheduler,
             "elapsed_mean_ns" => 1.0,
-            # Non-zero so the solve-length gate reads "measured"; tiny so the
-            # verdict is honored rather than re-swept. See the header.
-            "solve_ns" => 1.0,
-            "heuristic_votes" => 0,
-            "sweep_ns" => 1.0,
+            # A re-verification is due after sweep_ns / ε of honoured solve
+            # time: this one never is. Eight pairs at -1 are a confirmation
+            # that kept the pin. See the header.
+            "sweep_ns" => 1.0e18,
             "honoured_ns" => 0.0,
-            "plan_votes" => 9,
+            "confirm_log_ratios" => fill(-1.0, 8),
         )],
     )
     open(path, "w") do io
@@ -199,9 +199,6 @@ function rhd_env_pairs(plan, sig::String, n::Int)
         rhd_write_pin(path, sig, plan)
         push!(pairs, "SPACEAGORA_RHS_CALIBRATE" => "auto")
         push!(pairs, "SPACEAGORA_RHS_CALIBRATION_PATH" => path)
-        # Every solve here is shorter than this, so the cached verdict is always
-        # honored and the sweep never runs.
-        push!(pairs, "SPACEAGORA_RHS_CALIBRATE_MIN_SOLVE_S" => "1.0e9")
     end
     return pairs
 end

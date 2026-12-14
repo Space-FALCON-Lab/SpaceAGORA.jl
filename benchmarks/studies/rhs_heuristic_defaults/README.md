@@ -42,8 +42,9 @@ hold on another machine.
 
 Through the production calibration cache, not a private hook. Each plan gets a
 one-row TOML store, handed to the engine with `SPACEAGORA_RHS_CALIBRATION_PATH`,
-and `SPACEAGORA_RHS_CALIBRATE_MIN_SOLVE_S` is raised above any solve length
-here so the cached choice is used instead of being swept again. The `heuristic`
+and the row carries a sweep cost no solve time can repay and a finished
+confirmation, so the cached choice is used instead of being swept or confirmed
+again. The `heuristic`
 row runs with `SPACEAGORA_RHS_CALIBRATE=off` instead, exactly as the pinned
 routes in the paper harness do. Every row records the plan the engine reports
 it applied (`applied_source`, `applied_mode`, `applied_allotment`,

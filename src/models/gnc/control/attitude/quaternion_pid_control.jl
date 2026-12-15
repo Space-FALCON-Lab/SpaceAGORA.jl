@@ -1,8 +1,8 @@
 # The internal state of a `QuaternionPIDAttitudeControlModel` that a run writes.
 const _QuatPIDRunState = NamedTuple{(:h_wheels, :ierr, :held_torque_body, :held_wheel_torque_body, :held_dipole_am2,
-    :last_update_s, :initialized, :ticks),
+    :last_update_s, :initialized, :ticks, :unload_impulse_nms, :held_unload_torque_body),
     Tuple{SVector{3, Float64}, SVector{3, Float64}, SVector{3, Float64}, SVector{3, Float64}, SVector{3, Float64},
-        Float64, Bool, Int}}
+        Float64, Bool, Int, Float64, SVector{3, Float64}}}
 
 """
     _unloading_rod_torque(k_mm, h, h_bias, b_body, m_max_am2) -> (torque_body, dipole_am2)
@@ -56,7 +56,11 @@ Momentum manager (eq. 18-19), on when `k_mm > 0`: the commanded torque is
 `k_mm (h_bias - h_w)`, realized by torque rods as the dipole `m = (B x tau_mm)/|B|^2`
 (its component along `B` cannot be produced), limited to `m_max_am2` (default
 unlimited). `b_field_body(t, r_ii, q_ib)` returns the measured field in the body
-frame in tesla. The same cross-product law, without bias or the eq. 20 coupling, is
+frame in tesla. With `unloading_actuator=:thrusters` (default `:rods`) the same law
+is produced by thrusters as a pure body torque, for orbits without a global magnetic
+field (Mars): no projection, no field source, each axis clamped to
+`thruster_torque_max_nm` (default unlimited). `unload_impulse_nms` accumulates
+`norm(held torque) dt`, the effort a propellant estimate needs. The same cross-product law, without bias or the eq. 20 coupling, is
 [`MagneticMomentumManagerModel`](@ref).
 
 `target_times_s` and `target_q_lb` give the target LVLH-to-body quaternion (scalar
@@ -85,6 +89,8 @@ mutable struct QuaternionPIDAttitudeControlModel <: AbstractControlEffectorModel
     k_mm::Float64
     h_bias::SVector{3, Float64}
     m_max_am2::Float64
+    unloading_actuator::Symbol                # :rods or :thrusters
+    thruster_torque_max_nm::Float64           # per-axis limit for :thrusters
     b_field_body::Any                         # (t, r_ii, q_ib) -> B_body [T], or nothing
     record_history::Bool
     # internal discrete state (updated only inside update_control!)
@@ -96,6 +102,8 @@ mutable struct QuaternionPIDAttitudeControlModel <: AbstractControlEffectorModel
     last_update_s::Float64
     initialized::Bool
     ticks::Int
+    unload_impulse_nms::Float64               # sum of norm(held thruster unloading torque) dt [N m s]
+    held_unload_torque_body::SVector{3, Float64}   # thruster unloading torque held since the last tick (zero for rods)
     log_t::Vector{Float64}
     log_h_wheels::Vector{SVector{3, Float64}}
     log_tau::Vector{SVector{3, Float64}}
@@ -105,7 +113,7 @@ function QuaternionPIDAttitudeControlModel(; spacecraft_index=1, inertia, kw, kq
         target_times_s=[0.0], target_q_lb=[SVector{4, Float64}(0.0, 0.0, 0.0, 1.0)],
         h_wheels_0=SVector{3, Float64}(0.0, 0.0, 0.0), ierr_0=SVector{3, Float64}(0.0, 0.0, 0.0),
         k_mm=0.0, h_bias=SVector{3, Float64}(0.0, 0.0, 0.0), m_max_am2=Inf, b_field_body=nothing,
-        record_history=false)
+        unloading_actuator::Symbol=:rods, thruster_torque_max_nm=Inf, record_history=false)
     J = SMatrix{3, 3, Float64, 9}(inertia)
     all(isfinite, J) || throw(ArgumentError("inertia must be finite [kg m^2]."))
     gains = map(g -> SVector{3, Float64}(g), (kw, kq, ki))
@@ -117,24 +125,32 @@ function QuaternionPIDAttitudeControlModel(; spacecraft_index=1, inertia, kw, kq
     all(q -> isfinite(norm(q)) && norm(q) > 0.0, qs) || throw(ArgumentError("target_q_lb needs finite, nonzero quaternions."))
     (isfinite(k_mm) && k_mm >= 0.0) || throw(ArgumentError("k_mm must be finite and >= 0 [1/s], got $k_mm."))
     (m_max_am2 > 0.0 && !isnan(m_max_am2)) || throw(ArgumentError("m_max_am2 must be positive, got $m_max_am2."))
-    (k_mm == 0.0 || b_field_body !== nothing) || throw(ArgumentError("Momentum management (k_mm > 0) needs b_field_body."))
+    unloading_actuator in (:rods, :thrusters) ||
+        throw(ArgumentError("unloading_actuator must be :rods or :thrusters, got :$unloading_actuator."))
+    (thruster_torque_max_nm > 0.0 && !isnan(thruster_torque_max_nm)) ||
+        throw(ArgumentError("thruster_torque_max_nm must be positive, got $thruster_torque_max_nm."))
+    (k_mm == 0.0 || unloading_actuator === :thrusters || b_field_body !== nothing) ||
+        throw(ArgumentError("Rod momentum management (k_mm > 0) needs b_field_body."))
     h0 = SVector{3, Float64}(h_wheels_0)
     i0 = SVector{3, Float64}(ierr_0)
     z3 = SVector{3, Float64}(0.0, 0.0, 0.0)
     return QuaternionPIDAttitudeControlModel(spacecraft_index, J, gains..., ts, [q / norm(q) for q in qs], h0, i0,
-        Float64(k_mm), SVector{3, Float64}(h_bias), Float64(m_max_am2), b_field_body, record_history,
-        h0, i0, z3, z3, z3, NaN, false, 0, Float64[], SVector{3, Float64}[], SVector{3, Float64}[], SVector{3, Float64}[])
+        Float64(k_mm), SVector{3, Float64}(h_bias), Float64(m_max_am2), unloading_actuator,
+        Float64(thruster_torque_max_nm), b_field_body, record_history,
+        h0, i0, z3, z3, z3, NaN, false, 0, 0.0, z3, Float64[], SVector{3, Float64}[], SVector{3, Float64}[], SVector{3, Float64}[])
 end
 
 _quat_pid_run_state(m::QuaternionPIDAttitudeControlModel) = _QuatPIDRunState((m.h_wheels, m.ierr, m.held_torque_body,
-    m.held_wheel_torque_body, m.held_dipole_am2, m.last_update_s, m.initialized, m.ticks))
+    m.held_wheel_torque_body, m.held_dipole_am2, m.last_update_s, m.initialized, m.ticks, m.unload_impulse_nms,
+    m.held_unload_torque_body))
 
 # A run starts from the configured integrator values: nothing the run writes is configuration.
 function SimulationLifecycle.initialize_control!(m::QuaternionPIDAttitudeControlModel, u, p, t)
     z3 = SVector{3, Float64}(0.0, 0.0, 0.0)
     m.h_wheels, m.ierr = m.h_wheels_0, m.ierr_0
     m.held_torque_body, m.held_wheel_torque_body, m.held_dipole_am2 = z3, z3, z3
-    m.last_update_s, m.initialized, m.ticks = NaN, false, 0
+    m.last_update_s, m.initialized, m.ticks, m.unload_impulse_nms = NaN, false, 0, 0.0
+    m.held_unload_torque_body = z3
     empty!(m.log_t); empty!(m.log_h_wheels); empty!(m.log_tau); empty!(m.log_tau_wheels)
     return nothing
 end
@@ -144,6 +160,7 @@ function SimulationLifecycle.restore_checkpoint_state!(m::QuaternionPIDAttitudeC
     m.h_wheels, m.ierr, m.held_torque_body = data.h_wheels, data.ierr, data.held_torque_body
     m.held_wheel_torque_body, m.held_dipole_am2 = data.held_wheel_torque_body, data.held_dipole_am2
     m.last_update_s, m.initialized, m.ticks = data.last_update_s, data.initialized, data.ticks
+    m.unload_impulse_nms, m.held_unload_torque_body = data.unload_impulse_nms, data.held_unload_torque_body
     return nothing
 end
 
@@ -169,6 +186,7 @@ function update_control!(m::QuaternionPIDAttitudeControlModel, u, p, t::Float64,
     dt = m.initialized && isfinite(m.last_update_s) ? t - m.last_update_s : 0.0
     if dt > 0.0
         m.h_wheels = m.h_wheels - m.held_wheel_torque_body * dt
+        m.unload_impulse_nms += norm(m.held_unload_torque_body) * dt
     end
     qv = SVector{3, Float64}(q_e[1], q_e[2], q_e[3])
     qs = q_e[4]
@@ -179,12 +197,17 @@ function update_control!(m::QuaternionPIDAttitudeControlModel, u, p, t::Float64,
     rod = zero(SVector{3, Float64})
     dipole = zero(SVector{3, Float64})
     if m.k_mm > 0.0
-        b_body = SVector{3, Float64}(m.b_field_body(t, pos, q_ib))
-        rod, dipole = _unloading_rod_torque(m.k_mm, m.h_wheels, m.h_bias, b_body, m.m_max_am2)
+        if m.unloading_actuator === :rods
+            b_body = SVector{3, Float64}(m.b_field_body(t, pos, q_ib))
+            rod, dipole = _unloading_rod_torque(m.k_mm, m.h_wheels, m.h_bias, b_body, m.m_max_am2)
+        else
+            rod = clamp.(m.k_mm * (m.h_bias - m.h_wheels), -m.thruster_torque_max_nm, m.thruster_torque_max_nm)
+        end
     end
     m.held_torque_body = pid + cross(w, m.inertia * w)
     m.held_wheel_torque_body = tau - rod
     m.held_dipole_am2 = dipole
+    m.held_unload_torque_body = m.unloading_actuator === :thrusters ? rod : zero(SVector{3, Float64})
     m.last_update_s = t
     m.initialized = true
     if m.record_history

@@ -224,11 +224,11 @@ function ColoredFDJacobian(u0::ComponentVector, prototype::Union{Nothing, Sparse
         zeros(n), zeros(n), zeros(n), zeros(n), Ref(0))
 end
 
-# A copy of a solver state in the engine's named layout (`template`'s axes).
-_named_state_copy(u::ComponentVector, template) = deepcopy(u)
-# Both above match a ComponentVector against a ComponentVector template.
-_named_state_copy(u::ComponentVector, ::ComponentVector) = deepcopy(u)
-_named_state_copy(u::AbstractVector, template::ComponentVector) = ComponentVector(copy(u), getaxes(template))
+# A copy of a solver state in the engine's named layout: the solver's plain
+# vector gets `template`'s axes; a named state, or the gravity backbone's split
+# ArrayPartition, is copied as it is.
+_named_state_copy(u, template) = deepcopy(u)
+_named_state_copy(u::Vector, template::ComponentVector) = ComponentVector(copy(u), getaxes(template))
 
 @inline _fd_state(x, ::Nothing) = x
 @inline _fd_state(x, axes) = ComponentArray(x, axes)

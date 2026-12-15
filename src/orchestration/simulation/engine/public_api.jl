@@ -16,16 +16,8 @@ end
     return nothing
 end
 
-# The parallel flag a run under `config` resolves to: an explicit
-# `args.solver_config` wins, exactly as it does for every other solver field;
-# otherwise the engine config's own `SolverConfig`.
-@inline _effective_parallel_flag(config::SimulationEngineConfig, args::SimulationConfiguration)::Bool =
-    args.solver_config === nothing ? config.solver.parallel : args.solver_config.parallel
-
 function _run_simulation_with_engine_config(config::SimulationEngineConfig, args::SimulationConfiguration; kwargs...)
-    flag = _effective_parallel_flag(config, args)
-    run = () -> _with_parallel_flag(() -> run_simulation(args; kwargs...), flag)
-    return _with_engine_env_overrides(config, run)
+    return _with_engine_env_overrides(config, () -> run_simulation(args; kwargs...))
 end
 
 function run_simulation(config::SimulationEngineConfig, args::SimulationConfiguration; kwargs...)

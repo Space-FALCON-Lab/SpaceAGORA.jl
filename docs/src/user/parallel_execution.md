@@ -9,99 +9,88 @@ Shortest successful command:
 julia --project=examples --threads=auto examples/AGORA_Earth_MonteCarlo.jl
 ```
 
-By default this example runs its samples on a fixed number of worker tasks,
-one per Julia thread up to the number of samples; with
-`SPACEAGORA_MC_PARALLEL=1` it uses the parallel flag described below instead.
+This example runs its samples on a fixed number of worker tasks, one per Julia
+thread up to the number of samples; with `SPACEAGORA_MC_PARALLEL=1` it lets the
+policy described below choose instead.
 
 What to read next:
 
 - [Distributed and HPC](../distributed_hpc.md)
 - [Configuring a Simulation](simulation_configuration.md)
 
-## Turning on parallel execution
+## Parallel execution is the default
 
-Parallel execution is one switch in the solver setup:
-`SolverConfig(parallel=true)`. With it set, SpaceAGORA decides how to use the
-threads Julia was started with. A single run threads its callbacks, effectors
-and right-hand side where its adaptive policy expects threading to help. A
-campaign starts on threads, one sample per thread, and starts the process-worker
-pool in the background only when its first samples show that the rest of the
-campaign is long enough to repay the pool's startup (at least three times it).
-The workers then join the same queue, and the pool is kept only if the campaign
-runs faster with it. A short campaign therefore never pays for a pool, and a
-pool already running from an earlier campaign is used at once. Nothing else
-needs configuring.
-
-For a single simulation, set the flag in the configuration; in this fragment
-the other fields are elided:
+There is no switch to turn parallel execution on. SpaceAGORA decides how to use
+the threads Julia was started with, and serial execution is one of the
+outcomes of that decision, not a setting. A single run threads its callbacks,
+effectors and right-hand side where its adaptive policy expects threading to
+help. A campaign starts on threads, one sample per thread, and starts the
+process-worker pool in the background only when its first samples show that the
+rest of the campaign is long enough to repay the pool's startup (at least three
+times it). The workers then join the same queue, and the pool is kept only if
+the campaign runs faster with it. A short campaign therefore never pays for a
+pool, and a pool already running from an earlier campaign is used at once.
+Nothing needs configuring:
 
 ```julia
 using SpaceAGORA
 
-args = SimulationConfiguration(
-    # ... the usual fields ...
-    solver_config=SolverConfig(parallel=true),
-)
 run_simulation(args)
-```
 
-A constellation ensemble reads the flag from the configuration it is given.
-`run_monte_carlo` only sees your function, so it takes the flag as a keyword.
-In this fragment, `args` is a multi-spacecraft configuration with the flag set
-and `make_config_for_seed` is your own function:
-
-```julia
 result = run_constellation_ensemble(args; return_solution=true)
 
-result = run_monte_carlo(1:100; parallel=true) do seed
+result = run_monte_carlo(1:100) do seed
     run_simulation(make_config_for_seed(seed))
 end
 ```
 
+In this fragment `args` is your configuration and `make_config_for_seed` is
+your own function.
+
 Requirements and behavior:
 
 - Start Julia with threads, for example `julia --threads=auto`. With a single
-  thread the flag can only use process workers for campaigns, and says so
-  once.
-- The flag's settings apply only for the duration of the call. Nothing is
+  thread a campaign can only use process workers, and says so once.
+- The policy's decisions apply only for the duration of the call. Nothing is
   left in the process environment afterwards, also when the run throws or when
-  several flagged runs overlap on different tasks. While any flagged run is
-  active, the settings are visible to every task in the process, because they
-  live in the process environment.
-- `run_monte_carlo(...; parallel=true)` does not send samples to process
-  workers unless you describe the workload with `route_features` (see
-  [Internal and benchmark controls](#Internal-and-benchmark-controls)). A
-  process worker is a separate Julia process: a function defined in your
-  script, anything it reaches in your script's `Main`, and SPICE kernels you
-  furnished yourself exist there only if you load them there, so pass
-  `route_features` only once the workers are prepared. A constellation
-  ensemble derives its features from its configuration and can use process
-  workers. A configuration that holds types or functions defined in your
-  script needs the same preparation, or `parallel=false` with a fixed
-  `threads=N`.
-- The flag picks the worker count itself, so `parallel=true` together with an
-  integer `threads=` is an `ArgumentError`. Every member of a campaign must
-  carry the same flag; members that disagree are an `ArgumentError` too.
-- With `parallel=false`, the default, nothing changes: a single run behaves as
-  it does without the flag, and campaigns are serial unless you give a fixed
-  `threads=N` (see below).
+  several runs overlap on different tasks.
+- `run_monte_carlo` does not send samples to process workers unless you
+  describe the workload with `route_features`. A process worker is a separate
+  Julia process: a function defined in your script, anything it reaches in your
+  script's `Main`, and SPICE kernels you furnished yourself exist there only if
+  you load them there, so pass `route_features` only once the workers are
+  prepared. A constellation ensemble derives its features from its
+  configuration and can use process workers. A configuration that holds types
+  or functions defined in your script needs the same preparation, or a fixed
+  worker count through `MonteCarloSpec(threads=N)`.
 - A run or campaign started inside another campaign's worker keeps the
   enclosing campaign's thread budget rather than claiming the whole machine
   again.
+- The machine limits are the only environment controls:
+  `SPACEAGORA_CORE_BUDGET` caps the cores the policy may use, and
+  `SPACEAGORA_MEMORY_BUDGET_GB` the memory it assumes. Set them on a shared
+  node or inside a container that reports more than you were given.
+
+Settings from earlier releases are ignored. `SolverConfig(parallel=)`,
+`run_monte_carlo(...; parallel=, threads=)`,
+`run_constellation_ensemble(...; threads=)` and the removed
+`SPACEAGORA_*` parallelism variables (`SPACEAGORA_PARALLEL_PROFILE`, the
+`*_PARALLEL` surface modes, the predictive-planner and route variables, and the
+GRAM pool thresholds) still run, but warn once per process, naming each, and
+have no effect. To compare against exactly serial execution, run with
+`julia --threads=1`.
 
 Parallel runs are not bit-for-bit reproducible across thread counts in every
-configuration (see
-[Internal and benchmark controls](#Internal-and-benchmark-controls) for the
-route that is). Validate a study against a run with the flag off before
-relying on it.
+configuration. Validate a study against a single-thread run before relying on
+it.
 
 ## Monte Carlo campaigns
 
 Use `run_monte_carlo` to run many independent simulations from an example
 script or a study without writing your own orchestration. The runner
 parallelizes across samples: each worker task calls your function with one
-seed. `parallel=true` (above) lets the planner choose; this section describes
-a fixed worker count instead.
+seed. By default the planner chooses (above); this section describes a fixed
+worker count instead, given through `MonteCarloSpec`.
 
 Start Julia with the number of threads you want available:
 
@@ -109,13 +98,14 @@ Start Julia with the number of threads you want available:
 julia --project=examples --threads=8 examples/AGORA_Earth_MonteCarlo.jl
 ```
 
-Then cap the campaign runner at that thread count or fewer. As above,
+Then pin the campaign runner to that thread count or fewer. As above,
 `make_config_for_seed` stands for your own function:
 
 ```julia
 using SpaceAGORA
 
-result = run_monte_carlo(1:100; threads=8) do seed
+spec = MonteCarloSpec(seeds=1:100, threads=8)
+result = run_monte_carlo(spec) do seed
     args = make_config_for_seed(seed)
     run_simulation(args; return_solution=true)
 end
@@ -124,11 +114,11 @@ println("successful samples: $(length(result.successful))")
 println("failed samples: $(length(result.failed))")
 ```
 
-`threads` does not create Julia threads at runtime. If the script asks for
+`threads` does not create Julia threads at runtime. If the spec asks for
 more Monte Carlo threads than Julia was started with, the runner throws an
 `ArgumentError` that says how many threads are available.
 
-For reusable scripts, build a spec explicitly:
+A spec can also carry the failure policy:
 
 ```julia
 spec = MonteCarloSpec(seeds=1001:1100, threads=8, fail_fast=false)
@@ -207,10 +197,11 @@ than one thread and one callback batch holds at least two native-GRAM queries.
 The run then times the locked route and the pool on real batches (three each,
 per power-of-two batch size) and keeps the pool only if its median is at least
 10% faster; its width is the callback's thread allotment. When a batch requests winds,
-automatic selection also requires nominal winds. The pinned GRAM wrapper's
-default wind mode (`auto`) selects perturbed winds, whose values depend on
-each model instance's query history, so such batches keep the locked route,
-including look-ahead cache sampling. Density-only queries (`wind=false`,
+automatic selection also requires nominal winds. The GRAM wrapper's wind mode
+(`SPACEAGORA_GRAM_WIND_MODE`) defaults to `auto`, which resolves to nominal
+winds. `perturbed` winds depend on each model instance's query history, so
+such batches keep the locked route, including look-ahead cache sampling.
+Density-only queries (`wind=false`,
 including every query of a run with `EnvironmentModel.wind = false`) stay
 eligible.
 
@@ -228,13 +219,13 @@ strays from the prediction. Its knot count, look-ahead and deviation threshold
 are `SPACEAGORA_VACUUM_GRAM_CACHE_NPOINTS` (default 20),
 `SPACEAGORA_VACUUM_GRAM_CACHE_HORIZON_S` (default 600 s) and
 `SPACEAGORA_VACUUM_GRAM_CACHE_DEVIATION_M` (default 5000 m). It supports
-per-satellite GRAM queries at constellation scale. With per-stage sampling the
-dynamics query native GRAM at every stage, about seven times per accepted step
+per-satellite GRAM queries at constellation scale. Without the freeze below
+(`SPACEAGORA_DENSITY_FREEZE_PER_STEP=0`), the dynamics query native GRAM at every stage, about seven times per accepted step
 with the default explicit solver, and native GRAM then dominates the run.
 
 `SPACEAGORA_DENSITY_FREEZE_PER_STEP` freezes native point GRAM
-(`GRAMAtmosphereModel`) by default and keeps per-stage sampling for every other
-model. On the full Mars Odyssey MarsGRAM reconstruction, freezing cut native
+(`GRAMAtmosphereModel`) to one sample per accepted step by default and keeps
+per-stage sampling for every other model. On the full Mars Odyssey MarsGRAM reconstruction, freezing cut native
 GRAM calls 6.0x and wall time 3.1x, while apoapsis and periapsis RMSE moved by
 0.04 km or less; in a 1200 s LEO constellation it moved final positions by at
 most 4 cm. For Venus-GRAM the freeze is also needed for a well-posed
@@ -251,6 +242,16 @@ how often it was evaluated, and the adaptive solver collapses its step size.
 The isolated GRAM pool does not serve Venus-GRAM, for the same reason: each
 worker instance keeps its own previous position. Automatic routing keeps the
 locked route, and `SPACEAGORA_GRAM_ISOLATED_POOL=on` is an error for Venus.
+
+Separate native instances may run concurrently only if the GRAM library is safe
+for it. Stock Mars-GRAM is not: it calls CSPICE on every update, and a second
+thread aborts the process. A library built from the GRAM 2.2.0 sources that
+`GRAMSuite.jl` targets reports `gram_thread_safe_instances`, and SpaceAGORA
+then pools Mars like the other planets. Without that report, Mars keeps the
+process-wide lock, and `SPACEAGORA_GRAM_ISOLATED_POOL=on` warns once and
+declines. `SPACEAGORA_GRAM_MARS_THREAD_SAFE_LIB=1` asserts that the library is
+safe, which is normally unnecessary. Setting it with a stock library is unsafe:
+it can abort the process.
 
 Under explicit `auto`, a `GRAMAtmosphereModelSurrogate` counts as native GRAM
 only when it has a configured `point_fallback_below_m`, below which it queries
@@ -323,21 +324,21 @@ sampling choice affect reproducibility:
   does not by itself fix a query order that changes with thread scheduling.
   Runs without history-dependent winds are not reseeded.
 - With history-dependent winds, the per-step density callback evaluates the
-  spacecraft serially, in index order, whatever
-  `SPACEAGORA_DENSITY_CALLBACK_PARALLEL` says. Explicitly selecting `auto` or
-  `1` also makes that callback supply the dynamics' native atmosphere
-  samples, so per-stage right-hand-side queries, which would otherwise advance
-  the walk in thread-scheduling order and in a number that depends on the
-  solver route, read that sample instead. The results are then independent of
-  the thread count.
+  spacecraft serially, in index order, whatever the run's parallel policy
+  chooses. Freezing (the default for native GRAM) also makes that callback
+  supply the dynamics' native atmosphere samples, so per-stage right-hand-side
+  queries, which would otherwise advance the walk in thread-scheduling order
+  and in a number that depends on the solver route, read that sample instead.
+  The results are then independent of the thread count.
 - Native Earth-GRAM loads part of its wind-variability tables lazily and reads
   them before loading them on the first atmosphere update in a process. The
   GRAMSuite extension therefore loads them once per process before any model
   is used.
 
-Per-stage sampling, the default, keeps the dependence on query history and
-thread scheduling for perturbed winds. The repository's thread-count
-reproducibility tests cover only the explicit frozen route. Custom guidance
+Per-stage sampling (`SPACEAGORA_DENSITY_FREEZE_PER_STEP=0`, or any model other
+than native GRAM) keeps the dependence on query history and thread scheduling
+for perturbed winds. The repository's thread-count reproducibility tests cover
+only the frozen route. Custom guidance
 or control code that issues additional native queries must preserve their
 order too; thread safety alone does not make the winds reproducible.
 
@@ -350,10 +351,7 @@ runs them in parallel across satellites, as a Monte Carlo campaign runs its
 samples:
 
 ```julia
-# Planner-chosen, from the configuration's SolverConfig(parallel=true):
 result = run_constellation_ensemble(args; return_solution=true)
-# Or a fixed worker count, with the flag off:
-result = run_constellation_ensemble(args; threads=8, return_solution=true)
 solutions = [s.value for s in result.successful]
 ```
 
@@ -365,7 +363,7 @@ step of the whole constellation.
 
 On the `:process` outer route each member runs in a worker process with its
 own environment variables, GRAM lock and thread pool, so members share no
-process-global state. With `SolverConfig(parallel=true)` the planner can pick
+process-global state. The planner can pick
 `:process` itself and start a `Distributed` worker pool with
 `ensure_process_workers!`; no manual `addprocs` call or cluster setup is
 needed for this path. See
@@ -446,12 +444,12 @@ keep their existing exclusions.
 
 ## When not to use parallelism
 
-- **Debugging**: leave the flag off (and `threads` unset) to rule out
-  concurrency as a source of non-determinism.
+- **Debugging**: start Julia with `--threads=1` to rule out concurrency as a
+  source of non-determinism.
 - **Single-satellite no-GRAM runs**: a simple orbit-only scenario has little
   work for inner parallelism to split. Start serial and compare.
-- **Correctness validation**: run the same scenario with the flag off and on
-  before relying on the parallel result.
+- **Correctness validation**: run the same scenario with `--threads=1` and
+  with more threads before relying on the parallel result.
 
 ## HPC and process worker setup
 
@@ -462,8 +460,8 @@ environment variables.
 
 ## Internal and benchmark controls
 
-The route, profile and environment-variable controls behind
-`SolverConfig(parallel=true)` serve benchmarking and performance diagnosis.
-They are not a supported interface and may change without notice. They are
-documented for contributors in the repository, in
-`docs/contributing/parallel_internals.md`.
+The planner's routes are forced only through an internal scoped plan
+(`SpaceAGORA.ParallelProfiles.with_forced_plan`), used by tests and the
+benchmark harness; there are no environment variables for it. It is not a
+supported interface and may change without notice. It is documented for
+contributors in the repository, in `docs/contributing/parallel_internals.md`.

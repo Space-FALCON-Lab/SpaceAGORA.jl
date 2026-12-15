@@ -14,6 +14,7 @@ using Logging
 using OrdinaryDiffEq: DiscreteCallback
 using SpaceAGORA
 
+include(joinpath(@__DIR__, "..", "..", "helpers", "withenv_plan.jl"))
 const SM = SpaceAGORA.SimulationModel
 const SE = SpaceAGORA.SimulationEngine
 const Z3 = SVector(0.0, 0.0, 0.0)
@@ -142,7 +143,7 @@ function configuration(effectors; solver_mode=:tsit5, density=SM.NoAtmosphereMod
 end
 
 function solve(args; route="serial", kwargs...)
-    sol = withenv("SPACEAGORA_RHS_EXECUTION_MODE" => route, "SPACEAGORA_WARN_DEPRECATED_CONFIG" => "0") do
+    sol = withenv_plan("SPACEAGORA_WARN_DEPRECATED_CONFIG" => "0"; rhs_mode=plan_rhs_mode(route)) do
         run_simulation(args; return_solution=true, kwargs...)
     end
     return sol isa Tuple ? last(sol) : sol
@@ -152,7 +153,7 @@ same_run(a, b) = isequal(a.t, b.t) && all(isequal(collect(x), collect(y)) for (x
 function params(args, mode)
     p = SM.ODEParams(n_sats=length(args.dynamics_model.spacecraft), args=args)
     p.is_active .= true
-    p.shared_buffers.rhs_env_config[] = withenv(SE._snapshot_rhs_plan_env_config,
+    p.shared_buffers.rhs_env_config[] = withenv_plan(SE._snapshot_rhs_plan_env_config,
         "SPACEAGORA_RHS_EXECUTION_MODE" => mode)
     return p
 end
@@ -354,7 +355,7 @@ end
 
 @testset "aerodynamic diagnostics outside the scope stay zero" begin
     effs = (InverseSquaredJ2GravityModel(), scoped(SM.AerodynamicCoefficientConstant(), SpacecraftSelection(planes=1)))
-    res = withenv("SPACEAGORA_RHS_EXECUTION_MODE" => "serial") do
+    res = SpaceAGORA.ParallelProfiles.with_forced_plan(; rhs_mode=:serial) do
         run_simulation(configuration(effs; density=DENSITY); return_results=true)
     end
     drag(i) = [getproperty(row, Symbol("sc$(i)_drag_$(c)")) for row in eachrow(res.table) for c in 1:3]
@@ -498,10 +499,10 @@ end
         p.is_active[4] = false
         knobs = ("SPACEAGORA_DENSITY_CALLBACK_THREAD_THRESHOLD" => "1",
                  "SPACEAGORA_OUTER_PARALLEL_ACTIVE" => nothing)
-        withenv(knobs..., "SPACEAGORA_DENSITY_CALLBACK_PARALLEL" => snapshot_mode) do
+        withenv_plan(knobs...; density=Symbol(snapshot_mode)) do
             p.shared_buffers.callback_env_config[] = SM.SimulationCallbacks._snapshot_callback_env_config(args)
         end
-        withenv(knobs..., "SPACEAGORA_DENSITY_CALLBACK_PARALLEL" => run_mode) do
+        withenv_plan(knobs...; density=Symbol(run_mode)) do
             SE._prefill_environment_samples!(p, 0.0, SE.build_initial_conditions(args).sc; atmosphere=true)
         end
         return length(atmosphere.tasks)

@@ -169,9 +169,8 @@ function main()
     mode = ppc_mode_specs()[AB_MODE]
     cfg = PPCConfig(profile="full", solver_mode="auto_stiff")
     envpairs = copy(ppc_mode_env_pairs(mode, cfg; outer_tasks=1))
-    if AB_RHS != "auto"
-        push!(envpairs, "SPACEAGORA_RHS_EXECUTION_MODE" => AB_RHS)
-    end
+    # A pinned RHS plan is a forced plan field, not a variable.
+    rhs_forced = AB_RHS == "auto" ? (;) : (rhs_mode=PPC_RHS_MODE_SYMBOLS[AB_RHS],)
 
     @printf("host=%s threads=%d mode=%s rhs_mode=%s N=%d mission=%ds aero_case=%s vacuum_case=%s\n",
             gethostname(), Threads.nthreads(), AB_MODE, AB_RHS,
@@ -180,7 +179,7 @@ function main()
     flush(stdout)
 
     for case in (AB_AERO_CASE, AB_VACUUM_CASE)
-        ppc_with_envpairs(mode, envpairs) do
+        ppc_with_envpairs(mode, envpairs; outer_tasks=1, rhs_forced...) do
             ab_solve(case, "test")
         end
     end
@@ -188,7 +187,7 @@ function main()
 
     rows = Dict{String, Vector{NamedTuple}}()
     for rep in 1:AB_REPEATS, case in (AB_AERO_CASE, AB_VACUUM_CASE)
-        r = ppc_with_envpairs(mode, envpairs) do
+        r = ppc_with_envpairs(mode, envpairs; outer_tasks=1, rhs_forced...) do
             ab_solve(case, "full")
         end
         push!(get!(rows, case, NamedTuple[]), r)
@@ -220,7 +219,7 @@ function main()
     # derivative evaluations and the buckets below are small.
     Profile.clear()
     Profile.init(n = 40_000_000, delay = 0.0005)
-    ppc_with_envpairs(mode, envpairs) do
+    ppc_with_envpairs(mode, envpairs; outer_tasks=1, rhs_forced...) do
         @profile ab_solve(AB_AERO_CASE, "full")
     end
     data = Profile.fetch(include_meta = false)
@@ -241,7 +240,7 @@ function main()
         # overhead from dominating a solve that allocates tens of GiB; the
         # per-site SHARES are what this is read for, not the absolute bytes.
         Profile.Allocs.clear()
-        ppc_with_envpairs(mode, envpairs) do
+        ppc_with_envpairs(mode, envpairs; outer_tasks=1, rhs_forced...) do
             Profile.Allocs.@profile sample_rate = 0.0005 ab_solve(AB_AERO_CASE, "full")
         end
         allocs = Profile.Allocs.fetch()

@@ -1,7 +1,7 @@
 using Test
 using SpaceAGORA
 
-# The campaign runner as a user sees it: `run_monte_carlo(threads=:auto)` with
+# The campaign runner as a user sees it: `run_monte_carlo` with
 # trivial sample functions.
 #
 # Every campaign here is routed with a tuning whose pool is one worker, so the
@@ -21,7 +21,7 @@ _feat(; samples) = SCamp.campaign_route_features(
 _tuning() = PPr.OuterRouteTuning(process_max_workers = 1, process_workers_resident = 0,
                                  memory_aware = false, mixed_dispatch = false)
 
-_campaign(f, seeds; kwargs...) = SCamp.run_monte_carlo(f, seeds; threads = :auto, kwargs...)
+_campaign(f, seeds; kwargs...) = SCamp.run_monte_carlo(f, seeds; kwargs...)
 
 @testset "a campaign runs every sample once, in seed order" begin
     seeds = collect(101:140)
@@ -61,7 +61,7 @@ end
 end
 
 @testset "nested under an outer split the campaign runs serially" begin
-    r = withenv("SPACEAGORA_OUTER_PARALLEL_ACTIVE" => "1") do
+    r = SpaceAGORA.ParallelProfiles.with_forced_plan(; outer_active=true) do
         _campaign(identity, 1:12; route_features = _feat(samples = 12), route_tuning = _tuning())
     end
     @test r.route === :none

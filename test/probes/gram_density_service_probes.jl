@@ -2,6 +2,7 @@
 # runs it only under its native gate and reports completion after it returns.
 module GRAMDensityServiceProbes
 using Test, Distributed, SpaceAGORA, StaticArrays
+include(joinpath(@__DIR__, "..", "helpers", "withenv_plan.jl"))
 if Base.find_package("GRAMSuite") === nothing
     pushfirst!(LOAD_PATH, joinpath(dirname(dirname(pathof(SpaceAGORA))), "data", "GRAMSuite.jl"))
 end
@@ -33,10 +34,7 @@ end
 @testset "Native density service preserves and replaces recipes" begin
     @test isempty(PP.density_process_pool().workers) # this probe owns only its pool
     prior_workers = Set(Distributed.workers())
-    withenv("SPACEAGORA_GRAM_PROCESS_POOL"=>"on", "SPACEAGORA_GRAM_PROCESS_POOL_WORKERS"=>"1",
-            "SPACEAGORA_OUTER_PARALLEL_ACTIVE"=>nothing, "SPACEAGORA_GRAM_STATIC_GRID"=>"0",
-            "SPACEAGORA_GRAM_STATIC_GRID_PREBUILD_ALL_PLANETS"=>"0",
-            "SPACEAGORA_GRAM_OFFLINE_SURROGATE"=>"off", "SPACEAGORA_GRAM_WIND_MODE"=>"nominal") do
+    withenv_plan("SPACEAGORA_GRAM_PROCESS_POOL"=>"on", "SPACEAGORA_GRAM_PROCESS_POOL_WORKERS"=>"1", "SPACEAGORA_GRAM_STATIC_GRID"=>"0", "SPACEAGORA_GRAM_STATIC_GRID_PREBUILD_ALL_PLANETS"=>"0", "SPACEAGORA_GRAM_OFFLINE_SURROGATE"=>"off", "SPACEAGORA_GRAM_WIND_MODE"=>"nominal") do
         # Mean-state Mars F10.7 and epoch discriminate an incorrect default rebuild.
         a = EM.GRAMAtmosphereModel(planet_name="mars", mars_f107=80.0, seed=7319,
             gram_min_relative_step_size=0.02, gram_perturbation_scales=(0.0,0.0,0.0,0.0),

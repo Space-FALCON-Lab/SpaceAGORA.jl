@@ -192,7 +192,7 @@ Full runs:
 | `outer_process` | Outer process-based route with inner parallelism disabled. |
 | `inner_only` | Inner RHS/callback/effector parallelism without outer parallelism. |
 | `outer_inner_static` | Outer threaded plus inner parallelism with static policy. |
-| `predictive` | The adaptive profile (`R7`, what `SolverConfig(parallel=true)` applies): the predictive campaign planner chooses the outer route and the inner modes are automatic. |
+| `predictive` | The adaptive profile (`R7`, what the default policy applies): the predictive campaign planner chooses the outer route and the inner modes are automatic. |
 
 ## Budget provenance and resume
 

@@ -32,8 +32,8 @@ end
 # Route-exploration arms (2026-10-02). Each is the `predictive` mode with one
 # plan pinned through an environment override, so a plan the adaptive policy
 # never chooses can be timed beside it. Not part of any paper phase.
-#   force_<key>: campaign plan pinned by SPACEAGORA_PREDICTIVE_FORCE_PLAN=<key>
-#   rhs_<mode>:  constellation RHS plan pinned by SPACEAGORA_RHS_EXECUTION_MODE,
+#   force_<key>: campaign plan pinned by the forced plan's `campaign` field
+#   rhs_<mode>:  constellation RHS plan pinned by the forced plan's `rhs_mode`,
 #                with the pre-solve calibration sweep off so nothing overrides it
 const PPC_FORCED_CAMPAIGN_PLANS = [
     "process@w32+l1", "process@w32+l2", "process@w32+l4", "process@w32+l8", "process@w32+l15",
@@ -41,6 +41,9 @@ const PPC_FORCED_CAMPAIGN_PLANS = [
     "none@w1+l0+b32",
 ]
 const PPC_FORCED_RHS_PLANS = ["serial", "satellite", "per_satellite", "flat"]
+const PPC_RHS_MODE_SYMBOLS = Dict(
+    "serial" => :serial, "satellite" => :satellite_batch,
+    "per_satellite" => :per_satellite_effector_reduce, "flat" => :flat_constellation_effector_queue)
 
 function ppc_mode_specs()::Dict{String, PPCModeSpec}
     serial = PPCModeSpec(
@@ -114,7 +117,7 @@ function ppc_mode_specs()::Dict{String, PPCModeSpec}
             effector="auto",
             allow_inner_with_outer=true
         ),
-        # R7, the only adaptive profile: the mode `SolverConfig(parallel=true)`
+        # R7, the only adaptive profile: the default policy
         # corresponds to.
         "predictive" => PPCModeSpec(
             name="predictive",
@@ -130,40 +133,6 @@ function ppc_mode_specs()::Dict{String, PPCModeSpec}
             effector="auto",
             scheduler="static",
             allow_inner_with_outer=true
-        ),
-        # `predictive` with mixed plans explicitly allowed (the adaptive-policy default is off).
-        "predictive_mixed" => PPCModeSpec(
-            name="predictive_mixed",
-            profile="R7",
-            backend="auto",
-            outer_active=true,
-            policy_adaptive=true,
-            rhs_batch="auto",
-            density="auto",
-            control="auto",
-            thermal="auto",
-            multibody="auto",
-            effector="auto",
-            scheduler="static",
-            allow_inner_with_outer=true,
-            extra_env=["SPACEAGORA_PLANNER_ALLOW_MIXED" => "1"]
-        ),
-        # Alias for explicit ALLOW_MIXED=0 (same plan space as `predictive` under the adaptive policy).
-        "predictive_nomixed" => PPCModeSpec(
-            name="predictive_nomixed",
-            profile="R7",
-            backend="auto",
-            outer_active=true,
-            policy_adaptive=true,
-            rhs_batch="auto",
-            density="auto",
-            control="auto",
-            thermal="auto",
-            multibody="auto",
-            effector="auto",
-            scheduler="static",
-            allow_inner_with_outer=true,
-            extra_env=["SPACEAGORA_PLANNER_ALLOW_MIXED" => "0"]
         ),
         # `predictive` with only the pre-solve plan sweep turned off.
         "predictive_nocalib" => PPCModeSpec(
@@ -262,15 +231,13 @@ function ppc_mode_specs()::Dict{String, PPCModeSpec}
             name="force_" * key, profile="R7", backend="auto", outer_active=true,
             policy_adaptive=true, rhs_batch="auto", density="auto", control="auto",
             thermal="auto", multibody="auto", effector="auto", scheduler="static",
-            allow_inner_with_outer=true,
-            extra_env=["SPACEAGORA_PREDICTIVE_FORCE_PLAN" => key])
+            allow_inner_with_outer=true)
          for key in PPC_FORCED_CAMPAIGN_PLANS)...,
         (("rhs_" * m) => PPCModeSpec(
             name="rhs_" * m, profile="R7", backend="auto", outer_active=true,
             policy_adaptive=true, rhs_batch="auto", density="auto", control="auto",
             thermal="auto", multibody="auto", effector="auto", scheduler="static",
-            allow_inner_with_outer=true, calibrate="off",
-            extra_env=["SPACEAGORA_RHS_EXECUTION_MODE" => m])
+            allow_inner_with_outer=true, calibrate="off")
          for m in PPC_FORCED_RHS_PLANS)...,
     )
 end
@@ -295,12 +262,6 @@ function ppc_mode_env_pairs(
     outer_tasks::Int=-1,
 )::Vector{Pair{String, Union{Nothing, String}}}
     outer_active = mode.outer_active && outer_tasks != 1
-    inner_override = mode.inner_modes
-    density_mode = inner_override === nothing ? mode.density : inner_override
-    control_mode = inner_override === nothing ? mode.control : inner_override
-    thermal_mode = inner_override === nothing ? mode.thermal : inner_override
-    multibody_mode = inner_override === nothing ? mode.multibody : inner_override
-    effector_mode = inner_override === nothing ? mode.effector : inner_override
 
     merged = Dict{String, Union{Nothing, String}}()
     order = String[]
@@ -310,26 +271,13 @@ function ppc_mode_env_pairs(
     end
 
     for (k, v) in Pair{String, Union{Nothing, String}}[
-        "SPACEAGORA_PARALLEL_PROFILE" => mode.profile,
-        "SPACEAGORA_PERF_PARALLEL_BACKEND" => mode.backend,
         "SPACEAGORA_PERF_PROCS" => string(cfg.process_workers),
-        "SPACEAGORA_OUTER_PARALLEL_ACTIVE" => (outer_active ? "1" : "0"),
-        "SPACEAGORA_PARALLEL_POLICY_ADAPTIVE" => (mode.policy_adaptive ? "1" : "0"),
-        # The V2 policy switch is what the R7 profile adds to its modes.
-        "SPACEAGORA_PARALLEL_POLICY_V2" => (mode.profile == "R7" ? "1" : "0"),
-        "SPACEAGORA_RHS_BATCH_PARALLEL" => mode.rhs_batch,
-        "SPACEAGORA_DENSITY_CALLBACK_PARALLEL" => density_mode,
-        "SPACEAGORA_CONTROL_CALLBACK_PARALLEL" => control_mode,
-        "SPACEAGORA_THERMAL_CALLBACK_PARALLEL" => thermal_mode,
-        "SPACEAGORA_MULTIBODY_PARALLEL" => multibody_mode,
-        "SPACEAGORA_EFFECTOR_PARALLEL" => effector_mode,
         "SPACEAGORA_DENSITY_CALLBACK_PARALLEL_ALLOW_WITH_OUTER" => (mode.allow_inner_with_outer ? "1" : "0"),
         "SPACEAGORA_CONTROL_CALLBACK_PARALLEL_ALLOW_WITH_OUTER" => (mode.allow_inner_with_outer ? "1" : "0"),
         "SPACEAGORA_THERMAL_CALLBACK_PARALLEL_ALLOW_WITH_OUTER" => (mode.allow_inner_with_outer ? "1" : "0"),
         "SPACEAGORA_MULTIBODY_PARALLEL_ALLOW_WITH_OUTER" => (mode.allow_inner_with_outer ? "1" : "0"),
         "SPACEAGORA_EFFECTOR_PARALLEL_ALLOW_WITH_OUTER" => (mode.allow_inner_with_outer ? "1" : "0"),
         "SPACEAGORA_HARMONICS_BATCH_ENABLED" => "1",
-        "SPACEAGORA_PARALLEL_POLICY_INNER_SCHEDULER" => mode.scheduler,
         # Pre-solve RHS-plan auto-calibration follows the mode's own adaptive
         # flag rather than being disabled everywhere.
         #
@@ -379,7 +327,7 @@ function ppc_mode_env_pairs(
     # off, sweep_ns floor on, plan confirmation on (what `predictive` measures).
     # Every other adaptive mode keeps its earlier meaning by pinning the former
     # defaults here; its own extra_env below still wins.
-    if mode.policy_adaptive && !(mode.name in ("predictive", "predictive_nomixed", "predictive_mixed"))
+    if mode.policy_adaptive && mode.name != "predictive"
         put!("SPACEAGORA_RHS_REGION_WIDTH", "auto")
         put!("SPACEAGORA_RHS_CALIBRATE_SWEEP_NS_FLOOR", "0")
         put!("SPACEAGORA_RHS_CALIBRATE_CONFIRM", "0")
@@ -392,29 +340,59 @@ end
 
 function ppc_effective_env_string(mode::PPCModeSpec, cfg::PPCConfig; outer_tasks::Int=-1)::String
     env = ppc_mode_env_pairs(mode, cfg; outer_tasks=outer_tasks)
-    forced = ["forced_$(k)=$(v)" for (k, v) in pairs(ppc_mode_forced_plan(mode))]
+    forced = ["forced_$(k)=$(v)" for (k, v) in pairs(ppc_mode_forced_plan(mode; outer_tasks=outer_tasks))]
     return join(vcat(["$(p.first)=$(p.second)" for p in env], forced), ";")
 end
 
-# The fixed baselines (serial and the four static profiles' modes) run the
-# default RHS plan with the pre-solve trial off, so the router cannot move
-# what they measure. Adaptive modes leave the trial to the policy. The campaign
-# route and width of a static mode are the harness's own dispatch (`backend`),
-# so the plan fixes nothing else.
-ppc_mode_forced_plan(mode::PPCModeSpec) =
-    (mode.policy_adaptive || mode.calibrate !== nothing) ? NamedTuple() : (trial=false,)
+# What a mode pins, as the fields of a forced plan (the only way to pin a route).
+#
+# `serial` is the exactly serial plan: the comparison base of every speedup and
+# of the gate that the default policy is no slower than serial where serial is
+# the right answer. The other fixed baselines (the four static profiles'
+# modes) run the default RHS plan with the pre-solve trial off and the adaptive
+# bookkeeping off, so the router cannot move what they measure; their inner
+# surfaces are the mode's own, and `outer_active` follows the actual sample
+# count (see `ppc_mode_env_pairs`). Adaptive modes leave everything to the
+# policy except what they vary: the plan trial, a forced RHS mode or a forced
+# campaign plan. The campaign route and width of a static mode are the
+# harness's own dispatch (`backend`), so the plan fixes nothing else.
+function ppc_mode_forced_plan(mode::PPCModeSpec; outer_tasks::Int=-1, extra...)
+    mode.name == "serial" && return SpaceAGORA.ParallelProfiles.serial_plan(; extra...)
+    plan = Dict{Symbol, Any}()
+    if !mode.policy_adaptive
+        inner = mode.inner_modes
+        merge!(plan, Dict(
+            :adaptive => false, :trial => false,
+            :outer_active => mode.outer_active && outer_tasks != 1,
+            :rhs_batch => Symbol(mode.rhs_batch),
+            :density => Symbol(inner === nothing ? mode.density : inner),
+            :control => Symbol(inner === nothing ? mode.control : inner),
+            :thermal => Symbol(inner === nothing ? mode.thermal : inner),
+            :multibody => Symbol(inner === nothing ? mode.multibody : inner),
+            :effector => Symbol(inner === nothing ? mode.effector : inner)))
+    elseif mode.calibrate == "off"
+        plan[:trial] = false
+    end
+    startswith(mode.name, "force_") && (plan[:campaign] = mode.name[length("force_")+1:end])
+    if startswith(mode.name, "rhs_")
+        m = mode.name[length("rhs_")+1:end]
+        plan[:rhs_mode] = PPC_RHS_MODE_SYMBOLS[m]
+    end
+    return (; plan..., extra...)
+end
 
 """
-    ppc_with_envpairs(f, mode, envpairs)
+    ppc_with_envpairs(f, mode, envpairs; outer_tasks=-1, forced...)
 
-Run `f` under `envpairs` and the forced plan of `mode`. Tasks `f` spawns
-(the threaded sample batch) inherit the plan.
+Run `f` under `envpairs` and the forced plan of `mode`; `forced` adds or
+overrides fields of that plan (`rhs_mode=:flat_constellation_effector_queue`,
+say). Tasks `f` spawns (the threaded sample batch) inherit the plan.
 """
-function ppc_with_envpairs(f, mode::PPCModeSpec, envpairs)
+function ppc_with_envpairs(f, mode::PPCModeSpec, envpairs; outer_tasks::Int=-1, forced...)
     return withenv(envpairs...) do
-        SpaceAGORA.ParallelProfiles.with_forced_plan(f; ppc_mode_forced_plan(mode)...)
+        SpaceAGORA.ParallelProfiles.with_forced_plan(f; ppc_mode_forced_plan(mode; outer_tasks=outer_tasks, forced...)...)
     end
 end
 
 ppc_with_mode(f, mode::PPCModeSpec, cfg::PPCConfig; outer_tasks::Int=-1) =
-    ppc_with_envpairs(f, mode, ppc_mode_env_pairs(mode, cfg; outer_tasks=outer_tasks))
+    ppc_with_envpairs(f, mode, ppc_mode_env_pairs(mode, cfg; outer_tasks=outer_tasks); outer_tasks=outer_tasks)

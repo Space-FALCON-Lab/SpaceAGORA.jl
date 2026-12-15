@@ -1,5 +1,6 @@
 module GravityGradientTorqueTests
 using Test, LinearAlgebra, StaticArrays, ComponentArrays, SpaceAGORA
+include(joinpath(@__DIR__, "..", "..", "helpers", "withenv_plan.jl"))
 using SpaceAGORA.SimulationModel
 const SM = SpaceAGORA.SimulationModel
 const SE = SpaceAGORA.SimulationEngine
@@ -52,7 +53,7 @@ function rhs(args)
     u = SE.build_initial_conditions(args)
     p = ODEParams(n_sats=2,args=deepcopy(args))
     du = zero(u)
-    p.shared_buffers.rhs_env_config[] = withenv("SPACEAGORA_RHS_EXECUTION_MODE"=>"serial") do
+    p.shared_buffers.rhs_env_config[] = SpaceAGORA.ParallelProfiles.with_forced_plan(; rhs_mode=:serial) do
         SE._snapshot_rhs_plan_env_config()
     end
     SE.spacecraft_dynamics!(du,u,p,0.0)
@@ -127,9 +128,7 @@ function run_recorded(args; execution_mode="serial", return_runtime=false)
         SaveField(:omega,(u,t,int)->[SVector{3,Float64}(sc.ω) for sc in u.sc];per_satellite=true),
         SaveField(:position,(u,t,int)->[SVector{3,Float64}(sc.pos) for sc in u.sc];per_satellite=true)]
     recorder=TrajectoryRecorder(args;save_fields=fields)
-    result=withenv("SPACEAGORA_RHS_EXECUTION_MODE"=>execution_mode,"SPACEAGORA_RHS_CALIBRATE"=>"off",
-        "SPACEAGORA_RHS_IDENTIFY"=>"0","SPACEAGORA_PARALLEL_POLICY_PERSISTENT_HINTS"=>"0",
-        "SPACEAGORA_PARALLEL_POLICY_STATE_PERSIST"=>"0") do
+    result=withenv_plan("SPACEAGORA_RHS_CALIBRATE"=>"off", "SPACEAGORA_RHS_IDENTIFY"=>"0"; rhs_mode=plan_rhs_mode(execution_mode)) do
         run_simulation(args;return_solver_metadata=true,return_solution=return_runtime,visualization=false,
             extra_callbacks=(get_trajectory_recorder_callback(recorder),))
     end
@@ -185,19 +184,8 @@ end
         harmonics=GravitationalHarmonicsModel(4,4,coefficients,planet)
         args=SM.SimConfig._with_configuration(args;dynamics_model=
             DynamicsModel(args.dynamics_model.spacecraft,(harmonics,model)))
-        withenv("SPACEAGORA_INNER_THREAD_BUDGET"=>"2",
-            "SPACEAGORA_OUTER_PARALLEL_ACTIVE"=>"0",
-            "SPACEAGORA_PARALLEL_PROFILE"=>nothing,
-            "SPACEAGORA_EFFECTOR_PARALLEL"=>"on",
-            "SPACEAGORA_EFFECTOR_PARALLEL_HEAVY_ONLY"=>"0",
-            "SPACEAGORA_EFFECTOR_THREAD_THRESHOLD"=>"1",
-            "SPACEAGORA_EFFECTOR_MAX_THREADS"=>"2",
-            # Keep auto-routing deterministic for this small regression fixture.
-            "SPACEAGORA_EFFECTOR_FLAT_MIN_SATS"=>"2",
-            "SPACEAGORA_EFFECTOR_FLAT_MIN_THREAD_BUDGET"=>"2",
-            "SPACEAGORA_EFFECTOR_FLAT_WORK_NS_THRESHOLD"=>"1",
-            "SPACEAGORA_HARMONICS_FLAT_MIN_SATS_PER_WORKER"=>"1",
-            "SPACEAGORA_RHS_FLAT_WORK_PER_WORKER_NS_THRESHOLD"=>"1") do
+        withenv_plan("SPACEAGORA_INNER_THREAD_BUDGET"=>"2", "SPACEAGORA_EFFECTOR_PARALLEL_HEAVY_ONLY"=>"0", "SPACEAGORA_EFFECTOR_THREAD_THRESHOLD"=>"1", "SPACEAGORA_EFFECTOR_MAX_THREADS"=>"2", # Keep auto-routing deterministic for this small regression fixture.
+            "SPACEAGORA_EFFECTOR_FLAT_MIN_SATS"=>"2", "SPACEAGORA_EFFECTOR_FLAT_MIN_THREAD_BUDGET"=>"2", "SPACEAGORA_EFFECTOR_FLAT_WORK_NS_THRESHOLD"=>"1", "SPACEAGORA_HARMONICS_FLAT_MIN_SATS_PER_WORKER"=>"1", "SPACEAGORA_RHS_FLAT_WORK_PER_WORKER_NS_THRESHOLD"=>"1"; outer_active=false, effector=:on) do
             serial=run_recorded(args;execution_mode="serial",return_runtime=true)
             flat=run_recorded(args;execution_mode="flat",return_runtime=true)
             automatic=run_recorded(args;execution_mode="auto",return_runtime=true)

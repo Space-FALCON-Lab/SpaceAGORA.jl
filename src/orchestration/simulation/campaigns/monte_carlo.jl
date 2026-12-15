@@ -603,37 +603,26 @@ function capped_inner_thread_budget(share::Int)::Union{Nothing, Int}
 end
 
 """
-    run_monte_carlo(f, seeds; parallel=false, threads=1, fail_fast=false) -> MonteCarloResult
+    run_monte_carlo(f, seeds; fail_fast=false) -> MonteCarloResult
     run_monte_carlo(f, spec::MonteCarloSpec) -> MonteCarloResult
 
 Run `f(seed)` for each Monte Carlo seed and return ordered sample results.
 
-Pass `parallel=true` to let SpaceAGORA choose how to run the campaign: the
-campaign starts on threads, one sample per thread, and starts the process
-pool only when the rate of that first wave shows the remaining work would
-earn the pool's startup. It is the same flag as
-`SolverConfig(parallel=true)`, applied to the whole campaign and undone when
-it returns. Start Julia with threads (`julia --threads=auto`):
+SpaceAGORA chooses how to run the campaign: it starts on threads, one sample
+per thread, and starts the process pool only when the rate of that first wave
+shows the remaining work would earn the pool's startup. A single sample, or a
+single thread with no worthwhile pool, runs serially. Start Julia with threads
+(`julia --threads=auto`):
 
 ```julia
-result = run_monte_carlo(1:100; parallel=true) do seed
+result = run_monte_carlo(1:100) do seed
     run_simulation(make_config_for_seed(seed); return_solution=true)
 end
 ```
 
-`parallel=true` chooses the worker count itself, so combining it with an
-integer `threads` throws an `ArgumentError`.
-
-Without the flag the campaign is serial unless `threads` gives a fixed number
-of outer worker tasks. `threads` does not create Julia threads at runtime;
-start Julia with at least that many:
-
-```julia
-result = run_monte_carlo(1:100; threads=8) do seed
-    args = make_config_for_seed(seed)
-    run_simulation(args; return_solution=true)
-end
-```
+The `parallel` and `threads` keywords were removed. They are still accepted: they
+are ignored, with a one-time warning. `MonteCarloSpec` fixes the worker count
+explicitly and bypasses the choice.
 
 The runner records per-sample exceptions instead of throwing by default, so a
 long campaign can finish and report all failures. Set `fail_fast=true` to throw
@@ -645,10 +634,9 @@ samples, so inner and outer parallelism split the thread pool instead of
 oversubscribing it. A campaign started inside another
 campaign's worker yields to the enclosing split and runs serially.
 
-`threads=:auto`, `route_features` and `route_tuning` drive the
-internal routing machinery the benchmark harness measures (the campaign
-planner, `SpaceAGORA.ParallelProfiles`); they are not the supported way to
-parallelize a campaign.
+`route_features` and `route_tuning` drive the internal routing machinery
+the benchmark harness measures (`SpaceAGORA.ParallelProfiles`); they are not
+needed to parallelize a campaign.
 """
 function run_monte_carlo(f, spec::MonteCarloSpec)
     seeds = collect(spec.seeds)
@@ -676,24 +664,24 @@ end
 function run_monte_carlo(
     f,
     seeds;
-    threads::Union{Nothing, Integer, Symbol}=nothing,
     fail_fast::Bool=false,
     route_features::Union{Nothing, OuterRouteFeatures}=nothing,
     route_tuning::Union{Nothing, OuterRouteTuning}=nothing,
-    parallel::Bool=false
+    parallel=nothing,
+    threads=nothing
 )
-    threads = _campaign_threads(threads, parallel, "run_monte_carlo")
-    parallel && return SimulationEngine._with_parallel_flag(true) do
-        tuning = _monte_carlo_flag_tuning(route_features, route_tuning)
-        _run_monte_carlo_keyword(f, seeds, threads, fail_fast, route_features, tuning)
-    end
-    return _run_monte_carlo_keyword(f, seeds, threads, fail_fast, route_features, route_tuning)
+    warn_removed_campaign_keywords("run_monte_carlo", parallel, threads)
+    SimulationEngine._note_single_thread_once()
+    ParallelProfiles.warn_removed_env_once()
+    tuning = _monte_carlo_tuning(route_features, route_tuning)
+    return _run_monte_carlo_adaptive(f, seeds; fail_fast=fail_fast,
+                                     route_features=route_features, route_tuning=tuning)
 end
 
 """
-    _monte_carlo_flag_tuning(route_features, route_tuning) -> Union{Nothing, OuterRouteTuning}
+    _monte_carlo_tuning(route_features, route_tuning) -> Union{Nothing, OuterRouteTuning}
 
-The route tuning `run_monte_carlo(...; parallel=true)` plans with. Without
+The route tuning `run_monte_carlo` plans with. Without
 `route_features` the planner knows nothing about the sample function: not its
 density model (so the native-GRAM routing guards cannot apply), not its
 spacecraft count (so the memory cap cannot charge it), and not whether it can
@@ -705,7 +693,7 @@ So without features the process route is withheld (the tuning's
 routes; a caller that describes the workload with `route_features` (and has
 prepared the workers) gets the process route back as a candidate.
 """
-function _monte_carlo_flag_tuning(route_features::Union{Nothing, OuterRouteFeatures},
+function _monte_carlo_tuning(route_features::Union{Nothing, OuterRouteFeatures},
                                   route_tuning::Union{Nothing, OuterRouteTuning})::Union{Nothing, OuterRouteTuning}
     route_features === nothing || return route_tuning
     base = route_tuning === nothing ? _campaign_route_tuning() : route_tuning
@@ -716,60 +704,16 @@ function _monte_carlo_flag_tuning(route_features::Union{Nothing, OuterRouteFeatu
 end
 
 """
-    _campaign_threads(threads, parallel, caller) -> Union{Int, Symbol}
+    warn_removed_campaign_keywords(caller, parallel, threads)
 
-The worker-count argument a campaign runs with. Without the parallel flag an
-omitted `threads` is `1`, as it always was. With it the count is the planner's
-to choose (`:auto`), and an explicit integer is a contradiction the caller
-must resolve rather than one of the two silently winning.
+Campaign entry points used to take `parallel=` and `threads=`. They are ignored
+now that the policy chooses the route; say so once instead of failing the call.
 """
-function _campaign_threads(threads, parallel::Bool, caller::AbstractString)
-    if parallel
-        threads isa Integer && throw(ArgumentError(
-            "$(caller): parallel=true chooses how many workers to use, so it cannot be " *
-            "combined with an explicit threads=$(threads). Remove `threads`, or set " *
-            "parallel=false to run with a fixed worker count."
-        ))
-        return threads === nothing ? :auto : threads
-    end
-    return threads === nothing ? 1 : threads
-end
-
-"""
-    _campaign_parallel_flag(configs) -> Bool
-
-The parallel flag of a campaign whose members are `SimulationConfiguration`s:
-their common `solver_config.parallel` (a member without a `solver_config` counts
-as `false`). Members that disagree are an error, since a campaign runs under one
-routing decision.
-"""
-function _campaign_parallel_flag(configs)::Bool
-    flags = Bool[c.solver_config === nothing ? false : c.solver_config.parallel for c in configs]
-    isempty(flags) && return false
-    all(==(first(flags)), flags) || throw(ArgumentError(
-        "Campaign members disagree on SolverConfig.parallel ($(count(flags)) of $(length(flags)) " *
-        "set it). A campaign runs under one routing decision; give every member the same value."
-    ))
-    return first(flags)
-end
-
-function _run_monte_carlo_keyword(f, seeds, threads, fail_fast, route_features, route_tuning)
-    if threads isa Symbol
-        threads === :auto || throw(ArgumentError(
-            "run_monte_carlo threads must be a positive integer or :auto; got :$(threads)."
-        ))
-        return _run_monte_carlo_adaptive(
-            f,
-            seeds;
-            fail_fast=fail_fast,
-            route_features=route_features,
-            route_tuning=route_tuning
-        )
-    end
-    if !(route_features === nothing && route_tuning === nothing)
-        throw(ArgumentError(
-            "run_monte_carlo route_features/route_tuning are only consulted with threads=:auto."
-        ))
-    end
-    return run_monte_carlo(f, MonteCarloSpec(seeds=seeds, threads=threads, fail_fast=fail_fast))
+function warn_removed_campaign_keywords(caller::AbstractString, parallel, threads)
+    parallel === nothing || ParallelProfiles.warn_removed_setting_once(
+        "$(caller)(parallel=)", "parallel execution is the default and the policy chooses the route.")
+    threads === nothing || ParallelProfiles.warn_removed_setting_once(
+        "$(caller)(threads=)", "the policy chooses the worker count. A fixed count is only available " *
+        "through MonteCarloSpec(threads=).")
+    return nothing
 end

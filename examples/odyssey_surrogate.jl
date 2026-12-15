@@ -119,9 +119,6 @@ function engine_config()
         runtime_policy=SE.RuntimePolicyConfig(srp_ephemeris_cache=false, nbody_ephemeris_cache=false,
             planet_frame_cache=false, spice_rhs_memo=true),
         env_overrides=Dict(
-            "SPACEAGORA_EFFECTOR_PARALLEL"=>"off", "SPACEAGORA_RHS_BATCH_PARALLEL"=>"off",
-            "SPACEAGORA_DENSITY_CALLBACK_PARALLEL"=>"off", "SPACEAGORA_THERMAL_CALLBACK_PARALLEL"=>"off",
-            "SPACEAGORA_CONTROL_CALLBACK_PARALLEL"=>"off",
             "SPACEAGORA_DENSITY_FREEZE_PER_STEP"=>"0", "SPACEAGORA_VACUUM_GRAM_CACHE"=>"0",
             "SPACEAGORA_ENTRY_TARGET_COUNT"=>"0", "SPACEAGORA_RHS_CALIBRATE"=>"off",
             "SPACEAGORA_GRAM_TRACK_CACHE"=>"off", "SPACEAGORA_VISUALIZATION"=>"0",

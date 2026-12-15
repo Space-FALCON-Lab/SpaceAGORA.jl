@@ -317,60 +317,23 @@ end
 @inline _with_engine_env_overrides(f::Function, config::SimulationEngineConfig) =
     _with_engine_env_overrides(config, f)
 
-# ── SolverConfig(parallel=true) ──────────────────────────────────────────────
+# ── Parallel by default ──────────────────────────────────────────────────────
 #
-# The flag's whole effect is a scoped policy (`ParallelProfiles.with_flag_policy`)
-# around one run or campaign: it is read by the policy accessors, inherited by
-# the tasks the run spawns, and gone when the run returns, exception or not.
-# Nothing is written to ENV, so overlapping flagged runs cannot see each
-# other's settings or leave them behind.
+# Every run and campaign is under the parallel policy; there is nothing to
+# switch on. The policy decides, per run, whether anything runs in parallel.
 
-# True inside a run or campaign whose flag has already been resolved, so a
-# member run of a parallel campaign, or the typed run inside an engine-config
-# scope, does not apply it a second time. Scoped, so it follows the tasks a
-# campaign spawns and nothing else.
-const _PARALLEL_FLAG_RESOLVED = ScopedValue(false)
-const _PARALLEL_FLAG_ONE_THREAD_NOTED = Base.Threads.Atomic{Bool}(false)
+const _SINGLE_THREAD_NOTED = Base.Threads.Atomic{Bool}(false)
 
 """
-    _parallel_flag_applies(flag) -> Bool
+    _note_single_thread_once()
 
-Whether `SolverConfig(parallel=flag)` should apply its policy here: the flag is
-set, no enclosing run or campaign has resolved it already, and this is not a
-nested call inside an enclosing outer split (a campaign's split,
-`SPACEAGORA_OUTER_PARALLEL_ACTIVE`, or a process-pool worker), which keeps the
-split's own settings exactly as it did before the flag existed.
+Say once per process when Julia has a single thread, since the policy then has
+only the process pool to use.
 """
-@inline function _parallel_flag_applies(flag::Bool)::Bool
-    flag || return false
-    _PARALLEL_FLAG_RESOLVED[] && return false
-    return !_parallel_profiles_module().parallel_flag_nested()
-end
-
-"""
-    _parallel_flag_prepare!()
-
-One-time work before the first parallel run: say once when Julia has a single
-thread, since the flag then has only the process pool to use.
-"""
-function _parallel_flag_prepare!()::Nothing
-    if Base.Threads.nthreads() == 1 && !Base.Threads.atomic_xchg!(_PARALLEL_FLAG_ONE_THREAD_NOTED, true)
-        @info "SolverConfig(parallel=true) with a single Julia thread: only process-worker " *
-              "campaign routes are available. Start Julia with `--threads=auto` to use threads."
+function _note_single_thread_once()::Nothing
+    if Base.Threads.nthreads() == 1 && !Base.Threads.atomic_xchg!(_SINGLE_THREAD_NOTED, true)
+        @info "Julia has a single thread: only process-worker campaign routes are " *
+              "available. Start Julia with `--threads=auto` to use threads."
     end
     return nothing
-end
-
-"""
-    _with_parallel_flag(f, flag::Bool)
-
-Run `f()` under the parallel flag's policy when
-[`_parallel_flag_applies`](@ref)`(flag)`; otherwise just call `f()`.
-"""
-function _with_parallel_flag(f::Function, flag::Bool)
-    _parallel_flag_applies(flag) || return (flag ? with(f, _PARALLEL_FLAG_RESOLVED => true) : f())
-    _parallel_flag_prepare!()
-    return _parallel_profiles_module().with_flag_policy() do
-        with(f, _PARALLEL_FLAG_RESOLVED => true)
-    end
 end

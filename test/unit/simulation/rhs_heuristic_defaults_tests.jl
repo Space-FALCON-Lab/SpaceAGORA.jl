@@ -21,6 +21,7 @@ module RhsHeuristicDefaultsTests
 
 using Test
 using SpaceAGORA
+include(joinpath(@__DIR__, "..", "..", "helpers", "withenv_plan.jl"))
 using SpaceAGORA.SimulationModel
 
 const SE_RHD = SpaceAGORA.SimulationEngine
@@ -99,13 +100,13 @@ function rhd_plan(n_sats::Int, budget::Int, extra...; aero::Bool=false, effector
     SE_RHD._initialize_heat_rate_buffers!(p)
     SE_RHD._initialize_harmonics_workspace_buffers!(p)
     SE_RHD._initialize_save_cache_buffers!(p)
-    return withenv(rhd_env(budget, extra...)...) do
+    return withenv_plan(rhd_env(budget, extra...)...) do
         SE_RHD._rhs_execution_plan(args, p, args.dynamics_model.dynamic_effectors, n_sats)
     end
 end
 
 @testset "single-harmonics default routing width floor" begin
-    floor_per_worker = withenv("SPACEAGORA_HARMONICS_FLAT_MIN_SATS_PER_WORKER" => nothing) do
+    floor_per_worker = withenv_plan("SPACEAGORA_HARMONICS_FLAT_MIN_SATS_PER_WORKER" => nothing) do
         SE_RHD._rhs_harmonics_flat_min_sats_per_worker()
     end
     # The measured default, not merely "some positive number": a regression that
@@ -245,11 +246,11 @@ end
     function sig(n_active::Int, freeze::String)
         args = rhd_config(4)
         p = SE_RHD.ODEParams(n_sats=4, args=args, is_active=fill(true, n_active))
-        withenv("SPACEAGORA_DENSITY_FREEZE_PER_STEP" => freeze) do
+        withenv_plan("SPACEAGORA_DENSITY_FREEZE_PER_STEP" => freeze) do
             SE_RHD._initialize_runtime_env_config!(p)
         end
         # The run's cached config decides, not the ENV at signature time.
-        return withenv("SPACEAGORA_DENSITY_FREEZE_PER_STEP" => nothing) do
+        return withenv_plan("SPACEAGORA_DENSITY_FREEZE_PER_STEP" => nothing) do
             SE_RHD._rhs_calib_signature(p, args.dynamics_model.dynamic_effectors,
                                         args.environment_model.density_model)
         end
@@ -271,7 +272,7 @@ end
         args = rhd_config(8)
         p = SE_RHD.ODEParams(n_sats=8, args=args)
         p.shared_buffers.rhs_plan_override[] = override
-        return withenv(rhd_env(4, env...)...) do
+        return withenv_plan(rhd_env(4, env...)...) do
             SE_RHD._rhs_execution_plan(args, p, args.dynamics_model.dynamic_effectors, 8)
         end
     end
@@ -288,7 +289,7 @@ end
         args = rhd_config(8)
         p = SE_RHD.ODEParams(n_sats=8, args=args)
         u = SE_RHD.build_initial_conditions(args)
-        withenv(rhd_env(4, "SPACEAGORA_RHS_EXECUTION_MODE" => "satellite_batch",
+        withenv_plan(rhd_env(4, "SPACEAGORA_RHS_EXECUTION_MODE" => "satellite_batch",
                         "SPACEAGORA_RHS_CALIBRATE" => "force",
                         "SPACEAGORA_RHS_CALIBRATION_PATH" => joinpath(dir, "store.toml"))...) do
             SE_RHD._calibrate_rhs_plan_if_needed!(p, u, args)

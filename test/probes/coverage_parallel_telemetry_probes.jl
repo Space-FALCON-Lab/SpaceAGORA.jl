@@ -27,9 +27,8 @@ const PP = ParallelProfiles
 const TV = TelemetryVerification
 
 @testset "ParallelProfiles Coverage Probes" begin
-    # The run context: a campaign's split and the flag's policy are scoped values.
+    # The run context: a campaign's split and a forced plan are scoped values.
     @test PP.outer_split() === nothing
-    @test !PP.flag_policy_active()
     PP.with_outer_split(3) do
         @test PP.outer_split() == PP.OuterSplit(3)
         # A split declaring nothing keeps the enclosing split's budget.
@@ -39,14 +38,11 @@ const TV = TelemetryVerification
     end
     PP.with_outer_split(nothing) do
         @test PP.outer_split().inner_thread_budget === nothing
-        @test PP.parallel_flag_nested()
+        @test PP.inside_outer_split()
     end
-    @test !PP.parallel_flag_nested()
-    withenv("SPACEAGORA_OUTER_PARALLEL_ACTIVE" => "1") do
-        @test PP.parallel_flag_nested()
-    end
-    PP.with_flag_policy() do
-        @test PP.flag_policy_active()
+    @test !PP.inside_outer_split()
+    SpaceAGORA.ParallelProfiles.with_forced_plan(; outer_active=true) do
+        @test PP.inside_outer_split()
     end
 
     f_light = PP.OuterRouteFeatures(category="deterministic", n_sats=1, n_links=1, mission_time_s=500.0)
@@ -85,6 +81,8 @@ const TV = TelemetryVerification
     @test occursin("sat=5p", PP.outer_route_signature(PP.OuterRouteFeatures(n_sats=7, n_links=10, mission_time_s=10_000.0)))
 
     tune = PP.OuterRouteTuning(
+        mixed_dispatch=false,
+        mc_route_by_core_budget=false,
         spice_constellation_min_sats=4,
         mc_process_min_samples=16,
         mc_process_min_mission_s=3_600.0

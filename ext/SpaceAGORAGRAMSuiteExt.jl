@@ -374,7 +374,8 @@ function _gram_spice_ephemeris_state(
     solar_time_hr = mod(12.0 + hour_angle_deg / 15.0, 24.0)
     # Venus and Uranus rotate retrograde, so GRAM counts their solar time the
     # other way round (Ephemeris::updateLocalSolarTime). The east-west wind and
-    # the diurnal density terms key on it.
+    # the density at the injected epoch both change with it (Venus Express
+    # reconstructions, 2026-12-10), so a wrong sign is not a wind-only error.
     if naif_name == "VENUS" || naif_name == "URANUS"
         solar_time_hr = mod(24.0 - solar_time_hr, 24.0)
     end
@@ -796,6 +797,7 @@ function EM._gram_walk_wind_delta(model::EM.GRAMAtmosphereModel)::SVector{3, Flo
     ws = GRAMSuite._with_gram_lock(_gram_call_lock(model)) do
         Base.invokelatest(Base.invokelatest(getproperty, core.gram, :get_winds_state), core.gram_atmosphere)
     end
+    # Same 0.0 the wrapper substitutes for non-finite GRAM winds in point queries.
     fin(x) = isfinite(x) ? Float64(x) : 0.0
     return SVector{3, Float64}(
         fin(ws.perturbedEWWind - ws.ewWind),

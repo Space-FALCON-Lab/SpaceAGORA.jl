@@ -14,6 +14,7 @@ module EnvironmentWindFlagTests
 # SPACEAGORA_REQUIRE_NATIVE_GRAM_PROBES=1, in which case a missing GRAM fails.
 using Test
 using SpaceAGORA
+include(joinpath(@__DIR__, "..", "..", "helpers", "withenv_plan.jl"))
 using SpaceAGORA.SimulationModel
 using StaticArrays
 
@@ -255,10 +256,7 @@ end
             Dict{Symbol, Any}(:planet_name => "earth"))
         args = wf_config(model; wind=wind, n_sats=4)
         p = SM.ODEParams(n_sats=4, args=args)
-        withenv("SPACEAGORA_GRAM_PROCESS_POOL" => mode,
-                "SPACEAGORA_OUTER_PARALLEL_ACTIVE" => nothing,
-                "SPACEAGORA_VACUUM_GRAM_CACHE" => nothing,
-                "SPACEAGORA_GRAM_TRACK_CACHE" => "off") do
+        withenv_plan("SPACEAGORA_GRAM_PROCESS_POOL" => mode, "SPACEAGORA_VACUUM_GRAM_CACHE" => nothing, "SPACEAGORA_GRAM_TRACK_CACHE" => "off") do
             p.shared_buffers.callback_env_config[] = CB._snapshot_callback_env_config()
             return CB._rhs_density_service_candidate(p, 4)
         end
@@ -276,8 +274,7 @@ end
 
     # The batch evaluator declines under auto before it asks for workers or
     # writes an output.
-    withenv("SPACEAGORA_GRAM_PROCESS_POOL" => "auto",
-            "SPACEAGORA_OUTER_PARALLEL_ACTIVE" => nothing) do
+    withenv_plan("SPACEAGORA_GRAM_PROCESS_POOL" => "auto") do
         model = EM.GRAMAtmosphereModel(WindHistoryCore(true, 0), ReentrantLock(),
             Dict{Symbol, Any}(:planet_name => "earth"))
         p = SM.ODEParams(n_sats=4, args=wf_config(model; wind=true, n_sats=4))
@@ -306,12 +303,7 @@ end
             Dict{Symbol, Any}(:planet_name => "earth"))
         args = wf_config(model; wind=wind, n_sats=n)
         p = SM.ODEParams(n_sats=n, args=args)
-        withenv("SPACEAGORA_DENSITY_FREEZE_PER_STEP" => freeze,
-                "SPACEAGORA_GRAM_PROCESS_POOL" => "auto",
-                "SPACEAGORA_GRAM_ISOLATED_POOL" => "auto",
-                "SPACEAGORA_OUTER_PARALLEL_ACTIVE" => nothing,
-                "SPACEAGORA_VACUUM_GRAM_CACHE" => nothing,
-                "SPACEAGORA_GRAM_TRACK_CACHE" => "off") do
+        withenv_plan("SPACEAGORA_DENSITY_FREEZE_PER_STEP" => freeze, "SPACEAGORA_GRAM_PROCESS_POOL" => "auto", "SPACEAGORA_GRAM_ISOLATED_POOL" => "auto", "SPACEAGORA_VACUUM_GRAM_CACHE" => nothing, "SPACEAGORA_GRAM_TRACK_CACHE" => "off") do
             cfg = CB._snapshot_callback_env_config(args)
             p.shared_buffers.callback_env_config[] = cfg
             @test EM.density_model_history_dependent(model)

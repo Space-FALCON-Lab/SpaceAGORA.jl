@@ -75,11 +75,11 @@ end
 end
 
 @testset "MonteCarloResult carries the route it ran" begin
-    r = SCamp.run_monte_carlo(identity, 1:3; threads = 1)
+    r = SCamp.run_monte_carlo(identity, SCamp.MonteCarloSpec(seeds = 1:3, threads = 1))
     @test r.route === :none
     @test r.local_slots == 0
     if Base.Threads.nthreads() >= 2
-        r2 = SCamp.run_monte_carlo(identity, 1:4; threads = 2)
+        r2 = SCamp.run_monte_carlo(identity, SCamp.MonteCarloSpec(seeds = 1:4, threads = 2))
         @test r2.route === :threads
         @test r2.local_slots == 0
     end

@@ -1,4 +1,4 @@
-# What a run inherits from the campaign or flag around it. These travel as
+# What a run inherits from the campaign around it. These travel as
 # scoped values, not environment variables: `ENV` is process-global, so a
 # campaign that wrote it for its samples also changed every concurrent run in
 # the process, and two overlapping campaigns could not restore it in any order.
@@ -23,17 +23,7 @@ end
 
 const _OUTER_SPLIT = ScopedValue{Union{Nothing, OuterSplit}}(nothing)
 
-# True inside a run that `SolverConfig(parallel=true)` applies its settings to.
-# The settings are fixed (every inner mode on auto, the adaptive and V2 policy,
-# the static inner scheduler, no enclosing split), and they replace whatever
-# the shell exported, so a stale variable cannot change which policy the flag
-# selects.
-const _FLAG_POLICY = ScopedValue(false)
-
 @inline outer_split()::Union{Nothing, OuterSplit} = _OUTER_SPLIT[]
-@inline flag_policy_active()::Bool = _FLAG_POLICY[]
-
-with_flag_policy(f) = with(f, _FLAG_POLICY => true)
 
 """
     with_outer_split(f, inner_thread_budget)
@@ -52,18 +42,17 @@ function with_outer_split(f, inner_thread_budget::Union{Nothing, Int})
 end
 
 """
-    parallel_flag_nested() -> Bool
+    inside_outer_split() -> Bool
 
 Whether the current process is already inside an enclosing outer split: a
-campaign's threaded split, `SPACEAGORA_OUTER_PARALLEL_ACTIVE` set true, or a
-`Distributed` worker process (a process split; pool workers run one sample at
-a time on `--threads=1`). A nested run or campaign keeps the enclosing split's
-settings instead of applying the flag's, so the thread budget the split
-declared is not allocated a second time.
+campaign's threaded split or a `Distributed` worker process (a process split;
+pool workers run one sample at a time on `--threads=1`). A nested run or
+campaign yields to the enclosing split, so the thread budget the split declared
+is not allocated a second time. A forced plan can declare the same for a run no
+campaign wraps.
 """
-function parallel_flag_nested()::Bool
+function inside_outer_split()::Bool
     Distributed.myid() == 1 || return true
     _OUTER_SPLIT[] === nothing || return true
-    raw = lowercase(strip(get(ENV, "SPACEAGORA_OUTER_PARALLEL_ACTIVE", "")))
-    return raw in ("1", "true", "yes", "on")
+    return something(forced_plan().outer_active, false)
 end

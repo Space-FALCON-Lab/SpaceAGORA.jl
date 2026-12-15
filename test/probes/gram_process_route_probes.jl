@@ -12,6 +12,7 @@
 # not build GRAM because only Earth's kernels were furnished.
 module GRAMProcessRouteProbes
 using Test, SpaceAGORA
+include(joinpath(@__DIR__, "..", "helpers", "withenv_plan.jl"))
 if Base.find_package("GRAMSuite") === nothing
     pushfirst!(LOAD_PATH, joinpath(dirname(dirname(pathof(SpaceAGORA))), "data", "GRAMSuite.jl"))
 end
@@ -49,7 +50,7 @@ const ROUTE_ENV = ("SPACEAGORA_GRAM_PROCESS_POOL_WORKERS" => "2",
 function solve(args; pool::Bool, rhs_mode::String, extra=())
     env = ("SPACEAGORA_GRAM_PROCESS_POOL" => pool ? "on" : "off",
            "SPACEAGORA_RHS_EXECUTION_MODE" => rhs_mode, ROUTE_ENV..., extra...)
-    withenv(env...) do
+    withenv_plan(env...) do
         RS.reset_native_lock_stats!()
         sol = SpaceAGORA.run_simulation(args; isolate_state=false, return_solution=true)
         calls = RS.native_lock_stats_snapshot().sites.gram_density.acquisitions
@@ -123,7 +124,7 @@ earth_args() = wind_case_args(gram_model("earth"); n=3, mission_time=60.0, wind=
             rhos, Ts = fill(-1.0, n), fill(-2.0, n)
             winds = fill(SVector{3,Float64}(-3.0, -3.0, -3.0), n)
             p = (args=(environment_model=(planet=SM.Mars(),),),)
-            withenv(ROUTE_ENV..., "SPACEAGORA_GRAM_PROCESS_POOL" => "on",
+            withenv_plan(ROUTE_ENV..., "SPACEAGORA_GRAM_PROCESS_POOL" => "on",
                     "SPACEAGORA_GRAM_PROCESS_POOL_WORKERS" => "1") do
                 @test CB._gram_process_pool_batch_eval!(rhos, Ts, winds, model,
                     hs, lats, lons, times, false, p)

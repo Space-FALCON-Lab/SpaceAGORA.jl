@@ -89,9 +89,10 @@ end
 function _warm_campaign_entry()::Nothing
     sample = seed -> seed * 2
     seeds = collect(1:2)
+    # The single-thread note is for users; keep it out of the precompile log.
+    SimulationEngine._SINGLE_THREAD_NOTED[] = true
     run_monte_carlo(
         sample, seeds;
-        threads=:auto,
         route_tuning=ParallelProfiles.OuterRouteTuning(process_max_workers=1),
     )
     return nothing
@@ -130,7 +131,7 @@ function _reset_process_local_state!()::Nothing
         empty!(SE._rhs_calib_solve_start)
         empty!(SE._rhs_calib_solve_honoured)
     end
-    SE._PARALLEL_FLAG_ONE_THREAD_NOTED[] = false
+    SE._SINGLE_THREAD_NOTED[] = false
     SE._clear_ephemeris_reuse_cache!()
 
     PPol = SimulationModel.ParallelPolicy

@@ -1,5 +1,6 @@
 module MeshAeroThreadingTests
 using Test, LinearAlgebra, StaticArrays, SpaceAGORA
+include(joinpath(@__DIR__, "..", "..", "helpers", "withenv_plan.jl"))
 using SpaceAGORA.SimulationModel
 const SM = SpaceAGORA.SimulationModel
 const SE = SpaceAGORA.SimulationEngine
@@ -61,9 +62,7 @@ function run_recorded(args, mode)
             for v in getproperty(int.p.save_cache,cache)];per_satellite=true))
     end
     recorder=TrajectoryRecorder(args;save_fields=fields)
-    result=withenv("SPACEAGORA_RHS_EXECUTION_MODE"=>mode,
-        "SPACEAGORA_RHS_CALIBRATE"=>"off","SPACEAGORA_RHS_IDENTIFY"=>"0",
-        "SPACEAGORA_PARALLEL_POLICY_STATE_PERSIST"=>"0") do
+    result=withenv_plan("SPACEAGORA_RHS_CALIBRATE"=>"off", "SPACEAGORA_RHS_IDENTIFY"=>"0"; rhs_mode=plan_rhs_mode(mode)) do
         run_simulation(args;return_solver_metadata=true,return_solution=true,visualization=false,
             extra_callbacks=(get_trajectory_recorder_callback(recorder),))
     end
@@ -97,13 +96,7 @@ end
     if Threads.nthreads()<2
         @test_skip Threads.nthreads()>=2
     else
-        withenv("SPACEAGORA_INNER_THREAD_BUDGET"=>"2",
-            "SPACEAGORA_OUTER_PARALLEL_ACTIVE"=>"0","SPACEAGORA_PARALLEL_PROFILE"=>nothing,
-            "SPACEAGORA_EFFECTOR_PARALLEL"=>"on","SPACEAGORA_EFFECTOR_PARALLEL_HEAVY_ONLY"=>"0",
-            "SPACEAGORA_EFFECTOR_THREAD_THRESHOLD"=>"1","SPACEAGORA_EFFECTOR_MAX_THREADS"=>"2",
-            "SPACEAGORA_EFFECTOR_FLAT_MIN_SATS"=>"2","SPACEAGORA_EFFECTOR_FLAT_MIN_THREAD_BUDGET"=>"2",
-            "SPACEAGORA_EFFECTOR_FLAT_WORK_NS_THRESHOLD"=>"1",
-            "SPACEAGORA_RHS_FLAT_WORK_PER_WORKER_NS_THRESHOLD"=>"1") do
+        withenv_plan("SPACEAGORA_INNER_THREAD_BUDGET"=>"2", "SPACEAGORA_EFFECTOR_PARALLEL_HEAVY_ONLY"=>"0", "SPACEAGORA_EFFECTOR_THREAD_THRESHOLD"=>"1", "SPACEAGORA_EFFECTOR_MAX_THREADS"=>"2", "SPACEAGORA_EFFECTOR_FLAT_MIN_SATS"=>"2", "SPACEAGORA_EFFECTOR_FLAT_MIN_THREAD_BUDGET"=>"2", "SPACEAGORA_EFFECTOR_FLAT_WORK_NS_THRESHOLD"=>"1", "SPACEAGORA_RHS_FLAT_WORK_PER_WORKER_NS_THRESHOLD"=>"1"; outer_active=false, effector=:on) do
             for orientation in (false,true)
                 args=configuration(;orientation)
                 before=deepcopy(args.dynamics_model.dynamic_effectors[2].surrogates[1].coeff_a)

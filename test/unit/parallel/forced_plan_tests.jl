@@ -24,6 +24,8 @@ end
     @test_throws ArgumentError PP.ForcedPlan(rhs_width = 0)
     @test_throws ArgumentError PP.ForcedPlan(cores = -1)
     @test_throws ArgumentError PP.ForcedPlan(memory_gb = 0.0)
+    @test_throws ArgumentError PP.ForcedPlan(density = :maybe)
+    @test_throws ArgumentError PP.ForcedPlan(scheduler = :guided)
 end
 
 @testset "the scope applies inside, restores outside, and reaches spawned tasks" begin
@@ -39,8 +41,12 @@ end
     @test PP.forced_plan().rhs_width === nothing
 end
 
-@testset "rhs_mode beats SPACEAGORA_RHS_EXECUTION_MODE" begin
-    withenv("SPACEAGORA_RHS_EXECUTION_MODE" => "flat") do
+@testset "a forced rhs_mode is the only way to force the RHS route" begin
+    @test SE._rhs_execution_mode_env() === :auto
+    withenv("SPACEAGORA_RHS_EXECUTION_MODE" => "serial") do   # removed variable: ignored
+        @test SE._rhs_execution_mode_env() === :auto
+    end
+    SpaceAGORA.ParallelProfiles.with_forced_plan(; rhs_mode=:flat_constellation_effector_queue) do
         @test SE._rhs_execution_mode_env() === :flat_constellation_effector_queue
         PP.with_forced_plan(rhs_mode = :serial) do
             @test SE._rhs_execution_mode_env() === :serial
@@ -92,6 +98,36 @@ end
     end
 end
 
+@testset "surface modes, adaptive, outer_active and scheduler replace the policy's defaults" begin
+    @test (POL.policy_mode(:density), POL.adaptive_policy_enabled(), POL.outer_parallel_active(),
+           POL.inner_scheduler_mode()) == (:auto, true, false, :static)
+    PP.with_forced_plan(density = :on, adaptive = false, outer_active = true, scheduler = :dynamic) do
+        @test POL.policy_mode(:density) === :on
+        @test POL.policy_mode(:control) === :auto
+        @test !POL.adaptive_policy_enabled() && !POL.policy_v2_enabled()
+        @test POL.outer_parallel_active()
+        @test POL.inner_scheduler_mode() === :dynamic
+    end
+    # Removed variables do not move any of them.
+    withenv("SPACEAGORA_DENSITY_CALLBACK_PARALLEL" => "off", "SPACEAGORA_PARALLEL_POLICY_V2" => "0",
+            "SPACEAGORA_OUTER_PARALLEL_ACTIVE" => "1") do
+        @test POL.policy_mode(:density) === :auto
+        @test POL.policy_v2_enabled() && !POL.outer_parallel_active()
+    end
+end
+
+@testset "serial_plan is exactly serial at any thread count" begin
+    PP.with_forced_plan(; PP.serial_plan()...) do
+        @test SE._rhs_execution_mode_env() === :serial
+        @test POL.effective_inner_thread_budget() == 1
+        @test !POL.adaptive_policy_enabled()
+        @test all(s -> POL.policy_mode(s) === :off, (:density, :control, :thermal, :multibody, :effector, :rhs_batch))
+        @test SE._rhs_calibration_mode() === :off
+    end
+    # A baseline that differs in one field overrides it.
+    @test PP.serial_plan(rhs_width = 2).rhs_width == 2
+end
+
 @testset "cores and memory_gb stand in for the machine" begin
     withenv("SPACEAGORA_MEMORY_BUDGET_GB" => "7") do
         real_cores = PP.usable_core_budget()
@@ -101,6 +137,16 @@ end
         end
         @test PP.usable_core_budget() == real_cores
         @test PP.memory_budget_bytes() == 7 * (1 << 30)
+    end
+end
+
+# Policy checks read the plan on hot paths inside every campaign sample's outer
+# split; a read there must not copy the plan to the heap.
+@testset "reading the plan inside a scope does not allocate" begin
+    reads() = (n = 0; for _ in 1:100; n += something(POL.forced_plan().adaptive, true); end; n)
+    PP.with_outer_split(1) do
+        reads()
+        @test (@allocated reads()) == 0
     end
 end
 

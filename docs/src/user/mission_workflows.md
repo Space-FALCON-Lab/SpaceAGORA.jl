@@ -43,7 +43,7 @@ function build_coast(; duration_s=300.0)
         density_model=NoAtmosphereModel(),
         ephemerides_model=SimpleEphemeridesModel(),
         orientation_sim=false, keplerian=true, verbose=false,
-        solver_config=SolverConfig(solver_mode=:tsit5, parallel=false))
+        solver_config=SolverConfig(solver_mode=:tsit5))
 end
 
 mission = MissionPlan("Earth coast", build_coast)

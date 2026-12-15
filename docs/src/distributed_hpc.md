@@ -39,22 +39,22 @@ start the workers in another environment.
 
 ## Process backend for campaigns
 
-In a library campaign, the parallel flag lets the planner choose among the
-eligible routes. `run_constellation_ensemble` works out what it needs to know
-about the workload from its configuration. A plain `run_monte_carlo` callback
-tells the planner much less, so without explicit `route_features`,
-`parallel=true` keeps the work inside the coordinator process. A process route
+In a library campaign, the planner chooses among the eligible routes.
+`run_constellation_ensemble` works out what it needs to know about the workload
+from its configuration. A plain `run_monte_carlo` callback tells the planner
+much less, so without explicit `route_features` it keeps the work inside the
+coordinator process. A process route
 also needs workload metadata and workers that already have the callback's
 definitions, dependencies and assets: starting the pool does not copy functions
 or state from `Main` to the workers.
 
-For example, once your study defines `make_config_for_seed`, this fragment asks
-for parallel execution but does not by itself ask for process workers:
+For example, once your study defines `make_config_for_seed`, this fragment does
+not by itself ask for process workers:
 
 ```julia
 using SpaceAGORA
 
-result = run_monte_carlo(1:100; parallel=true) do seed
+result = run_monte_carlo(1:100) do seed
     run_simulation(make_config_for_seed(seed); return_solution=true)
 end
 ```
@@ -80,7 +80,7 @@ walks through this route. It is separate from the `addprocs`-based benchmark
 route above: it needs neither `SPACEAGORA_PERF_PROCS` nor a worker project,
 because the pool starts its workers in the coordinator's own active project.
 
-Two settings decide how outer and inner parallel work share a machine's threads
+One setting decides how outer and inner parallel work share a machine's threads
 once a route is chosen:
 
 - `SPACEAGORA_HARMONICS_BATCH_ALLOW_WITH_OUTER` (default `0`). The batched
@@ -89,20 +89,17 @@ once a route is chosen:
   parallelism (`:threads` or `:process`) is active, instead of starting a nested
   batch that would compete with the outer split. Turn it on only after you have
   measured that splitting the thread budget helps your workload.
-- `SPACEAGORA_DENSITY_CALLBACK_PARALLEL` (`off`, `auto` or `on`; default `auto`).
-  Native GRAM is serialized behind a process-wide lock whatever the thread
-  count, while the GRAM surrogate needs no lock, so under `auto` the native
-  model needs a larger thread budget than the surrogate before the density
-  callback uses threads.
-  [Parallel Execution](user/parallel_execution.md) gives the full set of
-  controls.
+
+[Parallel Execution](user/parallel_execution.md) gives the full set of
+controls.
 
 ## Reproducible routing
 
-To keep route decisions the same across repeated benchmark runs, fix the route
-and policy controls for the run, such as `SPACEAGORA_PERF_PARALLEL_BACKEND`
-and `SPACEAGORA_PARALLEL_POLICY_ADAPTIVE`, and set a fixed
-`SPACEAGORA_PERF_MACHINE_LABEL`.
+To keep route decisions the same across repeated benchmark runs, fix the
+machine the planner sees (`SPACEAGORA_CORE_BUDGET`,
+`SPACEAGORA_MEMORY_BUDGET_GB`, `SPACEAGORA_PERF_PROCS`) and set a fixed
+`SPACEAGORA_PERF_MACHINE_LABEL`. The harness pins a route through an internal
+forced plan, not an environment variable.
 
 ## Shared depot
 

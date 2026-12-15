@@ -10,6 +10,7 @@ using DataFrames
 using Serialization
 using TOML
 using SpaceAGORA
+include(joinpath(@__DIR__, "..", "helpers", "withenv_plan.jl"))
 using SpaceAGORA.TelemetryVerification: make_example_config
 
 const SM = SpaceAGORA.SimulationModel
@@ -379,7 +380,7 @@ end
         @test SE._validate_articulated_spacecraft!(good, mode) === nothing
     end
     # forced flat route
-    withenv("SPACEAGORA_RHS_EXECUTION_MODE" => "flat") do
+    SpaceAGORA.ParallelProfiles.with_forced_plan(; rhs_mode=:flat_constellation_effector_queue) do
         @test_throws ArgumentError SpaceAGORA.run_simulation(engine_args(sc; mission_time = 1.0))
     end
     # reaction wheels
@@ -447,7 +448,7 @@ end
     two = SM.SimConfig._with_configuration(one; dynamics_model = SM.DynamicsModel([sc1, sc2], (SM.InverseSquaredJ2GravityModel(),)))
     r1 = SpaceAGORA.run_simulation(one; return_results = true).table
     for mode in ("auto", "serial", "satellite")
-        r2 = withenv("SPACEAGORA_RHS_EXECUTION_MODE" => mode) do
+        r2 = SpaceAGORA.ParallelProfiles.with_forced_plan(; rhs_mode=plan_rhs_mode(mode)) do
             SpaceAGORA.run_simulation(two; return_results = true).table
         end
         @test "sc2_joint_q_1" in names(r2)

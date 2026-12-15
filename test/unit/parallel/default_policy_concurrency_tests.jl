@@ -1,12 +1,11 @@
 using Test
 using SpaceAGORA
 
-# Parallelism decisions travel in the run: SolverConfig(parallel=true), a
-# campaign's outer split and a forced plan are scoped values, not environment
-# variables. Two runs in one process, as tasks, must therefore never see each
-# other's decisions, however their scopes overlap or end, and must leave the
-# environment as they found it. These tests hold runs open at the same time
-# and ask each what it sees.
+# Parallelism decisions travel in the run: a campaign's outer split and a
+# forced plan are scoped values, not environment variables. Two runs in one
+# process, as tasks, must therefore never see each other's decisions, however
+# their scopes overlap or end, and must leave the environment as they found it.
+# These tests hold runs open at the same time and ask each what it sees.
 
 const CF_SE = SpaceAGORA.SimulationEngine
 const CF_PR = SpaceAGORA.ParallelProfiles
@@ -20,7 +19,7 @@ const CF_KEYS = [
 cf_env() = Dict(k => get(ENV, k, nothing) for k in CF_KEYS)
 
 # What the calling task resolves.
-cf_view() = (flag = CF_PR.flag_policy_active(), v2 = CF_POL.policy_v2_enabled(),
+cf_view() = (v2 = CF_POL.policy_v2_enabled(),
              outer = CF_POL.outer_parallel_active(), budget = CF_POL.effective_inner_thread_budget(),
              forced = CF_PR.forced_plan())
 
@@ -39,9 +38,8 @@ function cf_start(entry::Function; fail::Bool = false)
     return (task = task, release = release)
 end
 
-cf_flag_entry(f) = CF_SE._with_parallel_flag(f, true)
-cf_engine_entry(f) = CF_SE._with_engine_env_overrides(
-    CF_SE.SimulationEngineConfig(), () -> CF_SE._with_parallel_flag(f, true))
+cf_serial_entry(f) = CF_PR.with_forced_plan(f; CF_PR.serial_plan()...)
+cf_engine_entry(f) = CF_SE._with_engine_env_overrides(CF_SE.SimulationEngineConfig(), f)
 cf_plain_entry(f) = f()
 
 cf_finish(r) = (put!(r.release, nothing); fetch(r.task))
@@ -50,51 +48,51 @@ withenv((k => nothing for k in CF_KEYS)...) do
     before = cf_env()
     plain = cf_view()
 
-    @testset "a flagged run and a plain run side by side" begin
-        a = cf_start(cf_flag_entry)
+    @testset "a forced serial run and a default run side by side" begin
+        a = cf_start(cf_serial_entry)
         b = cf_start(cf_plain_entry)
-        # Neither the flag nor the environment leaks into the other task, and
-        # nothing was written to the environment.
+        # Neither plan leaks into the other task, and nothing was written to
+        # the environment.
         @test fetch(Threads.@spawn cf_view()) == plain
         @test cf_view() == plain
         @test cf_env() == before
         @test cf_finish(b) == plain
         seen = cf_finish(a)
-        @test seen.flag && seen.v2 && !seen.outer
+        @test !seen.v2 && seen.budget == 1
         @test cf_view() == plain
         @test cf_env() == before
     end
 
-    @testset "overlapping flagged runs that finish out of order" begin
-        a = cf_start(cf_flag_entry)
-        b = cf_start(cf_flag_entry)
-        @test cf_finish(a).flag
-        # B is still running: its policy is still in place, A's end changed nothing.
-        @test cf_finish(b).flag
+    @testset "overlapping forced runs that finish out of order" begin
+        a = cf_start(cf_serial_entry)
+        b = cf_start(cf_serial_entry)
+        @test cf_finish(a).budget == 1
+        # B is still running: its plan is still in place, A's end changed nothing.
+        @test cf_finish(b).budget == 1
         @test cf_view() == plain
         @test cf_env() == before
     end
 
-    @testset "a flagged run that throws while another is active" begin
-        a = cf_start(cf_flag_entry; fail = true)
-        b = cf_start(cf_flag_entry)
+    @testset "a forced run that throws while another is active" begin
+        a = cf_start(cf_serial_entry; fail = true)
+        b = cf_start(cf_serial_entry)
         put!(a.release, nothing)
         @test_throws TaskFailedException fetch(a.task)
-        @test cf_finish(b).flag
-        a = cf_start(cf_flag_entry)
-        b = cf_start(cf_flag_entry; fail = true)
-        @test cf_finish(a).flag
+        @test cf_finish(b).budget == 1
+        a = cf_start(cf_serial_entry)
+        b = cf_start(cf_serial_entry; fail = true)
+        @test cf_finish(a).budget == 1
         put!(b.release, nothing)
         @test_throws TaskFailedException fetch(b.task)
         @test cf_view() == plain
         @test cf_env() == before
     end
 
-    @testset "the engine-config path and the plain flag path overlap" begin
+    @testset "the engine-config path and a forced run overlap" begin
         a = cf_start(cf_engine_entry)
-        b = cf_start(cf_flag_entry)
-        @test cf_finish(a).flag
-        @test cf_finish(b).flag
+        b = cf_start(cf_serial_entry)
+        @test cf_finish(a) == plain
+        @test cf_finish(b).budget == 1
         @test cf_view() == plain
         @test cf_env() == before
         @test CF_SE._engine_active_overrides_ref[] === nothing
@@ -125,15 +123,6 @@ withenv((k => nothing for k in CF_KEYS)...) do
         seen = cf_finish(a)
         @test seen.outer && seen.budget == 1
         @test cf_view() == plain
-        @test cf_env() == before
-    end
-
-    @testset "the flag's policy wins over an env_overrides entry for a variable it pins" begin
-        cfg = CF_SE.SimulationEngineConfig(env_overrides = Dict("SPACEAGORA_PARALLEL_POLICY_V2" => "0"))
-        seen = CF_SE._with_engine_env_overrides(cfg, cf_view)
-        @test !seen.flag   # the engine-config scope alone does not apply the flag
-        seen = CF_SE._with_engine_env_overrides(cfg, () -> CF_SE._with_parallel_flag(cf_view, true))
-        @test seen.flag && seen.v2
         @test cf_env() == before
     end
 end

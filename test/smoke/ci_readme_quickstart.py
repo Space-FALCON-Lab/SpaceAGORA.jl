@@ -108,8 +108,7 @@ def run_smoke(julia="julia", *, repo_root=REPO_ROOT, timeout=1200):
     for name in ("SPACEAGORA_CLI_OUTPUT_DIR", "SPACEAGORA_EXAMPLE_SMOKE",
                  "SPACEAGORA_EXAMPLE_SMOKE_RESULTS", "SPACEAGORA_VISUALIZATION"):
         env.pop(name, None)
-    env.update(SPACEAGORA_EXAMPLE_SMOKE_MISSION_TIME=str(SMOKE_SECONDS),
-               SPACEAGORA_EXAMPLE_PARALLEL="0", GKSwstype="100")
+    env.update(SPACEAGORA_EXAMPLE_SMOKE_MISSION_TIME=str(SMOKE_SECONDS), GKSwstype="100")
     # A unique, initially empty cwd prevents old repository outputs masking failure.
     with tempfile.TemporaryDirectory(prefix="spaceagora-readme-") as workdir:
         # The Julia CLI starts another Julia process. On timeout, stop the whole

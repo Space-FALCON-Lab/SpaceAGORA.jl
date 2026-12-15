@@ -159,8 +159,7 @@ class RunnerTests(unittest.TestCase):
             "'override':os.environ.get('SPACEAGORA_CLI_OUTPUT_DIR'), "
             "'smoke':os.environ.get('SPACEAGORA_EXAMPLE_SMOKE'), "
             "'results':os.environ.get('SPACEAGORA_EXAMPLE_SMOKE_RESULTS'), "
-            "'duration':os.environ.get('SPACEAGORA_EXAMPLE_SMOKE_MISSION_TIME'), "
-            "'parallel':os.environ.get('SPACEAGORA_EXAMPLE_PARALLEL')}))\n"
+            "'duration':os.environ.get('SPACEAGORA_EXAMPLE_SMOKE_MISSION_TIME')}))\n"
             + body + "\n")
         self.child.chmod(0o755)
 
@@ -168,7 +167,7 @@ class RunnerTests(unittest.TestCase):
         self.child_program(f"shutil.copytree({str(self.source)!r}, 'output')")
         inherited = {"SPACEAGORA_CLI_OUTPUT_DIR": str(self.repo / "output"),
                      "SPACEAGORA_EXAMPLE_SMOKE": "1", "SPACEAGORA_EXAMPLE_SMOKE_RESULTS": "1",
-                     "SPACEAGORA_EXAMPLE_SMOKE_MISSION_TIME": "1", "SPACEAGORA_EXAMPLE_PARALLEL": "1"}
+                     "SPACEAGORA_EXAMPLE_SMOKE_MISSION_TIME": "1"}
         with patch.dict(os.environ, inherited):
             result = smoke.run_smoke(str(self.child), repo_root=self.repo)
         launch = json.loads(self.record.read_text())
@@ -182,7 +181,6 @@ class RunnerTests(unittest.TestCase):
         self.assertIsNone(launch["smoke"])
         self.assertIsNone(launch["results"])
         self.assertEqual(launch["duration"], "120.0")
-        self.assertEqual(launch["parallel"], "0")
         self.assertTrue((self.repo / "output/simulation_results.csv").is_file())
         documented = "julia --project=. src/interfaces/cli/main.jl run --example=AGORA_Basic_Quickstart.jl --smoke"
         self.assertIn(documented, (ROOT / "README.md").read_text())

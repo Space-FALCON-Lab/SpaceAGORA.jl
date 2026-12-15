@@ -15,7 +15,7 @@ const T = Threads.nthreads()
 @testset "a short campaign runs on threads and never starts the pool" begin
     pool_before = length(SC.campaign_process_pool().workers)
     n = max(2, T)
-    r = SC.run_monte_carlo(x -> 2x, 1:n; threads=:auto)
+    r = SC.run_monte_carlo(x -> 2x, 1:n)
     @test [s.value for s in r.samples] == 2 .* (1:n)
     @test r.threads == (T > 1 ? min(n, T) : 1)
     @test r.route in (:threads, :none)
@@ -23,7 +23,7 @@ const T = Threads.nthreads()
 end
 
 @testset "one sample runs serially" begin
-    r = SC.run_monte_carlo(x -> x, [7]; threads=:auto)
+    r = SC.run_monte_carlo(x -> x, [7])
     @test r.threads == 1
     @test r.samples[1].value == 7
 end
@@ -40,7 +40,7 @@ end
     SC._POOL_STARTUP_S[] = 1.0e9
     try
         n = 4T + 3
-        r = SC.run_monte_carlo(x -> x + 1, 1:n; threads=:auto)
+        r = SC.run_monte_carlo(x -> x + 1, 1:n)
         @test [s.value for s in r.samples] == (1:n) .+ 1
         @test r.route in (:threads, :none)
     finally
@@ -106,11 +106,11 @@ end
 
 @testset "a forced campaign plan replaces the decision" begin
     r = PP.with_forced_plan(campaign="threads@w1") do
-        SC.run_monte_carlo(x -> x, 1:6; threads=:auto)
+        SC.run_monte_carlo(x -> x, 1:6)
     end
     @test r.threads == 1
     @test_throws ArgumentError PP.with_forced_plan(campaign="pool@3") do
-        SC.run_monte_carlo(x -> x, 1:6; threads=:auto)
+        SC.run_monte_carlo(x -> x, 1:6)
     end
 end
 

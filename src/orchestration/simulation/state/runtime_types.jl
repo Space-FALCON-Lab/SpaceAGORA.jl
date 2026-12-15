@@ -707,8 +707,6 @@ export RhsEffectorDecision, RhsExecutionPlan
         density_batch_mode::Symbol
         density_batch_threshold::Int
         gram_isolated_pool_mode::Symbol
-        gram_isolated_pool_threshold::Int
-        gram_isolated_pool_max_workers::Int
         control_parallel_mode::Symbol
         control_thread_threshold::Int
         control_allow_with_outer::Bool
@@ -894,6 +892,21 @@ export RhsEffectorDecision, RhsExecutionPlan
         gram_density_perturbation::Base.RefValue{Union{Nothing, GramDensityPerturbationState}} = Ref{Union{Nothing, GramDensityPerturbationState}}(nothing)
         gram_isolated_pool_models::Vector{GRAMAtmosphereModel} = GRAMAtmosphereModel[]
         gram_isolated_pool_locks::Vector{ReentrantLock} = ReentrantLock[]
+        # One `ParallelPolicy.TimedChoice{Symbol}` per power-of-two bucket of native
+        # items (see `_gram_auto_route_trial`). Typed `Any` because ParallelPolicy
+        # is defined after this file.
+        gram_route_trials::Dict{Int, Any} = Dict{Int, Any}()
+        # Batches the density callback has run, for projecting the run's remaining
+        # GRAM time (see `_gram_process_consider!`).
+        gram_batches_seen::Base.RefValue{Int} = Ref(0)
+        # Seconds the isolated pool's clones took to build (`NaN` before it exists).
+        gram_pool_build_s::Base.RefValue{Float64} = Ref(NaN)
+        # Fastest serial GRAM batch seen while the trial ran serial: the most the
+        # pool could save per step, so the bound for building it at all.
+        gram_serial_batch_s::Base.RefValue{Float64} = Ref(Inf)
+        # The route being timed and when its callback entry began (`nothing`, or
+        # `(trial, route, started_ns)`); the next entry closes the step sample.
+        gram_step_pending::Base.RefValue{Any} = Ref{Any}(nothing)
         harmonics_workspaces::Vector{Union{Nothing, _HarmonicsWorkspaceMap}} = _typed_nothing_vector(_HarmonicsWorkspaceMap, n_sats)
         nbody_workspaces::Vector{Union{Nothing, NBodyScratchWorkspace}} = _typed_nothing_vector(NBodyScratchWorkspace, n_sats)
         aero_workspaces::Vector{Union{Nothing, AeroScratchWorkspace}} = _typed_nothing_vector(AeroScratchWorkspace, n_sats)

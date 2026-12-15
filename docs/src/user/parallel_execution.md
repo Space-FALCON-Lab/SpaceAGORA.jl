@@ -202,11 +202,11 @@ always safe. Process-based campaigns (separate workers started with
 ### Automatic native GRAM pooling and wind histories
 
 The density callback's isolated pool, which spreads native GRAM queries across
-separate model instances, is selected automatically only when Julia has more
-than one thread and one callback batch holds at least
-`SPACEAGORA_GRAM_ISOLATED_POOL_THRESHOLD` native-GRAM queries (1024 by
-default); it uses up to `SPACEAGORA_GRAM_ISOLATED_POOL_MAX_WORKERS` instances
-(by default 4, or fewer with fewer threads). When a batch requests winds,
+separate model instances, is a candidate under `auto` only when Julia has more
+than one thread and one callback batch holds at least two native-GRAM queries.
+The run then times the locked route and the pool on real batches (three each,
+per power-of-two batch size) and keeps the pool only if its median is at least
+10% faster; its width is the callback's thread allotment. When a batch requests winds,
 automatic selection also requires nominal winds. The pinned GRAM wrapper's
 default wind mode (`auto`) selects perturbed winds, whose values depend on
 each model instance's query history, so such batches keep the locked route,
@@ -388,10 +388,13 @@ formation control).
 
 ## Optional native GRAM density workers
 
-`SPACEAGORA_GRAM_PROCESS_POOL` defaults to `off`. For a large batch of
-satellites using native GRAM, `auto` starts a separate pool of density worker
-processes once a batch reaches `SPACEAGORA_GRAM_PROCESS_POOL_THRESHOLD`
-satellites (default 64); `on` uses it for smaller batches too.
+`SPACEAGORA_GRAM_PROCESS_POOL` defaults to `auto`: a run starts a separate pool
+of density worker processes only when its projected remaining native GRAM time
+is at least three times the pool's startup (about `9 + 1.15 W` seconds for `W`
+workers on the 64-thread workstation where it was measured). The pool starts in
+the background, the run continues meanwhile, and the pool is kept only if it
+times at least 10% faster than the in-process route. Short runs never start it.
+`on` uses it from the first batch; `off` never.
 `SPACEAGORA_GRAM_PROCESS_POOL_WORKERS` defaults to half the logical CPU count,
 with a minimum of one; set it explicitly to control memory use and the number
 of processes. This service does not apply to surrogate models, and it declines

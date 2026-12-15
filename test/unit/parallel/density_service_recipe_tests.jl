@@ -7,6 +7,9 @@ using StaticArrays
 using SpaceAGORA
 
 const PP = SpaceAGORA.ParallelProcess
+# What the coordinator sends and remembers for a model: its constructor
+# arguments plus this process's SPICE kernels in load order.
+sent(recipe) = SpaceAGORA.SimulationModel.SimulationCallbacks._gram_process_recipe((constructor_kwargs=recipe,))
 const CB = SpaceAGORA.SimulationModel.SimulationCallbacks
 const EM = SpaceAGORA.SimulationModel.EnvironmentModels
 
@@ -274,7 +277,7 @@ batch(kwargs; hs=[11.0, 12.0, 13.0]) = PP.density_batch_remote(
                     before = length(ctx.builds)
                     switched = Ref(false)
                     switch_recipe = function ()
-                        @test isequal(PP._WORKER_DENSITY_RECIPE[], a)
+                        @test isequal(PP._WORKER_DENSITY_RECIPE[], sent(a))
                         @test PP.install_worker_density_model!(b)
                     end
                     intervened_hs = RecipeSwitchVector(copy(hs), switch_recipe, switched)
@@ -286,7 +289,7 @@ batch(kwargs; hs=[11.0, 12.0, 13.0]) = PP.density_batch_remote(
                     @test temp == 200.0 .+ hs
                     @test winds == fill(SVector(2.0, 3.0, 4.0), 4)
                     @test [r[:seed] for r in ctx.builds[before+1:end]] == [17, 29, 17]
-                    @test isequal(PP._WORKER_DENSITY_RECIPE[], a)
+                    @test isequal(PP._WORKER_DENSITY_RECIPE[], sent(a))
                 end
             finally
                 lock(pool.lock) do
@@ -331,8 +334,8 @@ batch(kwargs; hs=[11.0, 12.0, 13.0]) = PP.density_batch_remote(
                         @test !batch_eval(model)
                     end
                     @test length(ctx.builds) == before + 1
-                    @test PP.density_service_failed(r)
-                    @test haskey(PP.density_service_failures(), r)
+                    @test PP.density_service_failed(sent(r))
+                    @test haskey(PP.density_service_failures(), sent(r))
                     @test_logs min_level=Logging.Warn begin
                         @test !batch_eval(model)
                         @test !batch_eval(model)
@@ -347,13 +350,13 @@ batch(kwargs; hs=[11.0, 12.0, 13.0]) = PP.density_batch_remote(
                     other = EM.GRAMAtmosphereModel(nothing, ReentrantLock(), recipe(seed=32))
                     @test batch_eval(other)
                     @test rho == fill(32.0, 4)
-                    @test PP.density_service_failed(r)
+                    @test PP.density_service_failed(sent(r))
 
                     # Fixing the worker setup alone does not retry: recovery is explicit.
                     @test !batch_eval(model)
                     @test length(ctx.builds) == before + 2
                     PP.clear_density_service_failures!()
-                    @test !PP.density_service_failed(r)
+                    @test !PP.density_service_failed(sent(r))
                     @test batch_eval(model)
                     @test rho == fill(31.0, 4)
                     @test length(ctx.builds) == before + 3
@@ -364,7 +367,7 @@ batch(kwargs; hs=[11.0, 12.0, 13.0]) = PP.density_batch_remote(
                     @test_logs (:warn, r"Density service worker failed on a batch") begin
                         @test !batch_eval(bad_model)
                     end
-                    @test PP.density_service_failed(bad)
+                    @test PP.density_service_failed(sent(bad))
                     events_before = length(ctx.events)
                     @test_logs min_level=Logging.Warn begin
                         @test !batch_eval(bad_model)
@@ -467,7 +470,6 @@ function with_local_density_pool(f, mode::String)
     try
         withenv("SPACEAGORA_GRAM_PROCESS_POOL" => mode,
                 "SPACEAGORA_GRAM_PROCESS_POOL_WORKERS" => "1",
-                "SPACEAGORA_GRAM_PROCESS_POOL_THRESHOLD" => "1",
                 "SPACEAGORA_OUTER_PARALLEL_ACTIVE" => nothing) do
             f()
         end
@@ -588,7 +590,7 @@ end
                 @test isempty(ctx.builds)
                 @test isempty(ctx.events)
                 @test all(i -> untouched(p, i), (1, 4, 5, 6))
-                @test !PP.density_service_failed(model.constructor_kwargs)
+                @test !PP.density_service_failed(sent(model.constructor_kwargs))
             end
         end
     end
@@ -607,7 +609,7 @@ end
                 end
                 @test all(i -> untouched(p, i), (1, 4, 5, 6))
                 @test local_slots_ok(p)
-                @test PP.density_service_failed(bad)
+                @test PP.density_service_failed(sent(bad))
             end
         end
     end
@@ -619,10 +621,11 @@ end
             # mode    core               wind   served
             ("on",   nothing,           true,  true),
             ("on",   nothing,           false, true),
-            ("auto", nothing,           true,  false), # history-dependent winds stay in process
-            ("auto", nothing,           false, true),  # density-only run stays eligible
-            ("auto", NominalWindCore(), true,  true),  # nominal winds stay eligible
-            ("auto", NominalWindCore(), false, true),
+            # The RHS prefill has no in-run trial, so `auto` keeps it in process
+            # whatever the winds; the callback's earned start is tested in
+            # gram_process_earned_start_tests.jl.
+            ("auto", nothing,           true,  false),
+            ("auto", NominalWindCore(), false, false),
             ("off",  NominalWindCore(), false, false),
         )
         for (mode, core, wind, served) in cases
@@ -645,7 +648,7 @@ end
                         @test isempty(ctx.builds)
                         @test isempty(ctx.events)
                         @test all(i -> untouched(p, i), (1, 4, 5))
-                        @test !PP.density_service_failed(model.constructor_kwargs)
+                        @test !PP.density_service_failed(sent(model.constructor_kwargs))
                     end
                 end
             end
@@ -657,12 +660,18 @@ end
             model = EM.GRAMAtmosphereModel(NominalWindCore(), ReentrantLock(), recipe(seed=53))
             p = (args=(environment_model=(planet=(T_ref=200.0,),),),)
             with_local_density_pool("auto") do
+                # Under auto the batch path serves only a pool its earned start
+                # has brought up; stand in for that start.
+                r = sent(model.constructor_kwargs)
+                PP.ensure_density_workers!(1; constructor_kwargs=r)
+                lock(() -> (CB._GRAM_PROCESS_STARTS[r] = (width=1, starting=false)), CB._GRAM_PROCESS_LOCK)
                 for wind in (true, false)
                     empty!(ctx.wind_flags)
                     rho, temp = fill(-1.0, 2), fill(-2.0, 2)
                     winds = fill(FILL_SENTINEL_WIND, 2)
                     @test CB._gram_process_pool_batch_eval!(rho, temp, winds, model,
-                        [11.0, 13.0], [0.5, 0.6], [0.7, 0.8], [5.0, 6.0], wind, p)
+                        [11.0, 13.0], [0.5, 0.6], [0.7, 0.8], [5.0, 6.0], wind, p;
+                        auto_process=true)
                     @test ctx.wind_flags == [wind, wind]
                     @test rho == [53.0, 53.0]
                     @test temp == [211.0, 213.0]

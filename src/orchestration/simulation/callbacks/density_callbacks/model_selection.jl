@@ -154,11 +154,13 @@ function _ensure_gram_isolated_pool!(
         empty!(locks)
         sizehint!(models, workers)
         sizehint!(locks, workers)
+        build_started_ns = time_ns()
         for model in EnvironmentModels._gram_pool_worker_models(template_model, workers)
             _warm_gram_pool_model!(model, template_model)
             push!(models, model)
             push!(locks, ReentrantLock())
         end
+        shared.gram_pool_build_s[] = (time_ns() - build_started_ns) * 1e-9
     end
     return models, locks
 end
@@ -305,6 +307,166 @@ error, so a campaign does not silently get different physics than it asked for.
     return true
 end
 
+# `maxlog` cannot be reset between tests, so the once-only guard is explicit.
+const _UNSAFE_POOL_WARNED = Threads.Atomic{Bool}(false)
+
+"""
+    _gram_isolated_pool_native_items(rhos, Ts, winds, density_model, hs, lats, lons, el_time, wind, p) -> Int
+
+How many native-GRAM items the isolated pool could take from this batch, or 0 if
+it must not run at all: not a GRAM model, instances unsafe to run concurrently,
+history-dependent mean or winds, mismatched lengths, a single thread, or fewer
+than two native items. Explicit `on` throws for a history-dependent mean rather
+than decline, and warns once before declining instances that are unsafe to run
+concurrently.
+"""
+@inline function _gram_isolated_pool_native_items(
+    rhos, Ts, winds, density_model, hs, lats, lons, el_time, wind::Bool, p
+)::Int
+    return 0
+end
+
+function _gram_isolated_pool_native_items(
+    rhos::AbstractVector{Float64},
+    Ts::AbstractVector{Float64},
+    winds::AbstractVector{SVector{3, Float64}},
+    density_model::EnvironmentModels.GRAMAtmosphereModel,
+    hs::AbstractVector{<:Real},
+    lats::AbstractVector{<:Real},
+    lons::AbstractVector{<:Real},
+    el_time::Union{Float64, AbstractVector{<:Real}},
+    wind::Bool,
+    p
+)::Int
+    n = length(hs)
+    env = _callback_env_config(p)
+    _gram_isolated_pool_enabled(env, n) || return 0
+    if !EnvironmentModels._gram_concurrent_instances_safe(density_model)
+        # An explicit `on` that cannot be honored must not pass silently, as
+        # Venus's does not (_gram_pool_declines_history_dependent_mean).
+        env.gram_isolated_pool_mode === :on && !Threads.atomic_xchg!(_UNSAFE_POOL_WARNED, true) && @warn(
+            "SPACEAGORA_GRAM_ISOLATED_POOL=on is ignored for Mars: this libGRAM does not report " *
+            "thread-safe instances, and stock Mars-GRAM aborts the process when two threads " *
+            "update it. Rebuild GRAM 2.2.0 (GRAMSuite.jl's build), or set " *
+            "SPACEAGORA_GRAM_MARS_THREAD_SAFE_LIB=1 if the library is already patched. " *
+            "The run keeps the process-wide lock.")
+        return 0
+    end
+    _gram_pool_declines_history_dependent_mean(env.gram_isolated_pool_mode, density_model) && return 0
+    # Separate instances advance separate wind histories. Under automatic
+    # routing, decline before constructing/warming clones or writing outputs.
+    # Both the accepted-step and look-ahead callers then use the locked batch.
+    _gram_pool_declines_history_dependent_winds(
+        env.gram_isolated_pool_mode, wind, density_model
+    ) && return 0
+    length(rhos) == n || return 0
+    length(Ts) == n || return 0
+    length(winds) == n || return 0
+    length(lats) == n || return 0
+    length(lons) == n || return 0
+    if el_time isa AbstractVector{<:Real}
+        length(el_time) == n || return 0
+    end
+
+    # The minimum is about how much native GRAM work there is, not how many
+    # spacecraft there are, so it is applied to the items that would really call
+    # GRAM. See `_gram_isolated_pool_native_count`.
+    native = _gram_isolated_pool_native_count(hs, p)
+    return _gram_isolated_pool_enabled(env, native) ? native : 0
+end
+
+"""
+    _gram_auto_route_trial(rhos, Ts, winds, density_model, hs, lats, lons, el_time, wind, p)
+
+The `TimedChoice` between `:serial` and `:pool` for this batch under `auto`, or
+`nothing` when there is no choice: the mode is explicit (`on`, `off`, or a
+forced plan, which `_gram_isolated_pool_mode` folds into the same two values) or
+the pool is ineligible.
+
+Switching routes between batches changes no result. With nominal winds and no
+history dependence, the pool's clones and the shared instance return
+bit-identical values, and the eligibility check excludes the cases where they
+would not. The trial therefore only decides speed.
+
+ponytail: one trial per power-of-two bucket of native items, no hysteresis. A
+run whose batch size crosses a bucket edge alternates between two verdicts;
+smoothing across buckets is a later upgrade if that costs anything measurable.
+"""
+function _gram_auto_route_trial(rhos, Ts, winds, density_model, hs, lats, lons, el_time, wind::Bool, p)
+    _callback_env_config(p).gram_isolated_pool_mode === :auto || return nothing
+    native = _gram_isolated_pool_native_items(rhos, Ts, winds, density_model, hs, lats, lons, el_time, wind, p)
+    native > 0 || return nothing
+    bucket = 8 * sizeof(Int) - leading_zeros(native)
+    return get!(p.shared_buffers.gram_route_trials, bucket) do
+        ParallelPolicy.TimedChoice([:serial, :pool]; samples=5, warmup=2)
+    end::ParallelPolicy.TimedChoice{Symbol}
+end
+
+# ponytail: build-cost default measured once, on trx50: 1.6 s for 32 Earth clones.
+# Used before the pool exists; the run's own measured build replaces it after.
+const _GRAM_POOL_BUILD_DEFAULT_S = 0.05
+
+# Close the previous entry's sample: its whole step, from its entry to this one.
+function _gram_close_step!(p, now_ns::UInt64)
+    pending = p.shared_buffers.gram_step_pending[]
+    pending === nothing && return nothing
+    trial, route, started_ns = pending
+    ParallelPolicy.record!(trial, route, (now_ns - started_ns) * 1e-9)
+    p.shared_buffers.gram_step_pending[] = nothing
+    return nothing
+end
+
+"""
+    _gram_batch_route(p, trial, workers, t, tspan) -> Symbol
+
+The route for this GRAM batch. No trial means an explicit pool (`on`). A call
+with no run to project (`tspan === nothing`) is a stand-in integrator, such as
+the pre-solve RHS plan sweep: it runs serial and leaves the trial alone. That
+sweep used to end the trial on serial before the solve began, so Mars 1024
+never tried a pool 16% faster (trx50 gate, 2026-12-12).
+"""
+function _gram_batch_route(p, trial, workers::Int, t, tspan)::Symbol
+    trial === nothing && return :pool
+    tspan === nothing && return :serial
+    _gram_trial_prepare!(p, trial, workers, t, tspan)
+    return ParallelPolicy.next_option(trial)::Symbol
+end
+
+"""
+    _gram_trial_prepare!(p, trial, workers, t, tspan)
+
+Before the trial hands out a route: count the batch, project the remaining
+batches, and charge the pool's build to its hurdle. If serial for the rest of
+the run costs less than 3 builds (the earn factor of the process service's
+start), the pool is not worth trying and the trial ends on serial.
+
+The step samples are whole-step times, so the serial median here is an upper
+bound on the GRAM time the pool could save; the margin and the hurdle test the
+saving itself.
+"""
+function _gram_trial_prepare!(p, trial, workers::Int, t, tspan)
+    p.shared_buffers.gram_batches_seen[] += 1
+    trial.decision === nothing || return nothing
+    trial.remaining = _gram_remaining_batches(
+        t, first(tspan), last(tspan), p.shared_buffers.gram_batches_seen[])
+    pool = findfirst(==(:pool), trial.options)
+    pool === nothing && return nothing
+    built = p.shared_buffers.gram_pool_build_s[]
+    build_s = isnan(built) ? _GRAM_POOL_BUILD_DEFAULT_S * workers : built
+    trial.hurdle[pool] = _GRAM_PROCESS_EARN_FACTOR * build_s
+    # Before building, the bound is the serial GRAM batch time, not the whole
+    # step: the pool can save at most the batch. Whole-step time let Earth 256
+    # build 32 clones (1.6 s) the saving could not repay; trx50 gate, 2026-12-12.
+    if isnan(built) && length(trial.samples[1]) >= trial.nsamples &&
+       !_gram_process_earns(p.shared_buffers.gram_serial_batch_s[] * trial.remaining, build_s)
+        ParallelPolicy.decide!(trial, first(trial.options))
+    end
+    return nothing
+end
+
+# `auto_pool` is the caller's verdict for `auto` mode: the callback sets it from
+# its trial; callers with no trial (the look-ahead refresh) leave it false and
+# keep the locked route. Explicit `on` pools regardless.
 @inline function _gram_isolated_pool_batch_eval!(
     rhos::AbstractVector{Float64},
     Ts::AbstractVector{Float64},
@@ -316,7 +478,8 @@ end
     el_time::Union{Float64, AbstractVector{<:Real}},
     wind::Bool,
     p;
-    allotment_hint::Int=max(1, Threads.nthreads())
+    allotment_hint::Int=max(1, Threads.nthreads()),
+    auto_pool::Bool=false
 )::Bool
     return false
 end
@@ -332,35 +495,14 @@ function _gram_isolated_pool_batch_eval!(
     el_time::Union{Float64, AbstractVector{<:Real}},
     wind::Bool,
     p;
-    allotment_hint::Int=max(1, Threads.nthreads())
+    allotment_hint::Int=max(1, Threads.nthreads()),
+    auto_pool::Bool=false
 )::Bool
     n = length(hs)
-    env = _callback_env_config(p)
-    _gram_isolated_pool_enabled(env, n) || return false
-    EnvironmentModels._gram_concurrent_instances_safe(density_model) || return false
-    _gram_pool_declines_history_dependent_mean(env.gram_isolated_pool_mode, density_model) && return false
-    # Separate instances advance separate wind histories. Under automatic
-    # routing, decline before constructing/warming clones or writing outputs.
-    # Both the accepted-step and look-ahead callers then use the locked batch.
-    _gram_pool_declines_history_dependent_winds(
-        env.gram_isolated_pool_mode, wind, density_model
-    ) && return false
-    length(rhos) == n || return false
-    length(Ts) == n || return false
-    length(winds) == n || return false
-    length(lats) == n || return false
-    length(lons) == n || return false
-    if el_time isa AbstractVector{<:Real}
-        length(el_time) == n || return false
-    end
+    _gram_isolated_pool_native_items(rhos, Ts, winds, density_model, hs, lats, lons, el_time, wind, p) > 0 || return false
+    _callback_env_config(p).gram_isolated_pool_mode === :auto && !auto_pool && return false
 
-    # The threshold is about how much native GRAM work there is, not how many
-    # spacecraft there are, so it is applied to the items that would really call
-    # GRAM. See `_gram_isolated_pool_native_count`.
-    _gram_isolated_pool_enabled(env, _gram_isolated_pool_native_count(hs, p)) || return false
-
-    max_allotment = min(max(1, allotment_hint), env.gram_isolated_pool_max_workers)
-    workers = ParallelPolicy.thread_worker_count(n, max_allotment)
+    workers = ParallelPolicy.thread_worker_count(n, max(1, allotment_hint))
     workers > 1 || return false
 
     models, locks = _ensure_gram_isolated_pool!(p, density_model, workers)

@@ -1997,6 +1997,11 @@ end
 function _initialize_gram_isolated_pool_buffers!(p)
     empty!(p.shared_buffers.gram_isolated_pool_models)
     empty!(p.shared_buffers.gram_isolated_pool_locks)
+    empty!(p.shared_buffers.gram_route_trials)
+    p.shared_buffers.gram_batches_seen[] = 0
+    p.shared_buffers.gram_pool_build_s[] = NaN
+    p.shared_buffers.gram_serial_batch_s[] = Inf
+    p.shared_buffers.gram_step_pending[] = nothing
     return nothing
 end
 

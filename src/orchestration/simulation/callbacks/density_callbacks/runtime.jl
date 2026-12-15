@@ -499,6 +499,18 @@ function get_density_callback(num_sats::Int, effectors::Tuple, args::SimulationC
             # the isolated pool's wind-history guard out of the way) and zeroes
             # whatever wind the model still returns.
             wind_requested = EnvironmentModels._environment_wind_enabled(p)
+            t_now = Float64(integrator.t)
+            entry_ns = time_ns()
+            trial = use_gram_isolated_pool && pool_allotment > 1 ?
+                _gram_auto_route_trial(
+                    p.shared_buffers.densities, p.shared_buffers.temperatures, p.shared_buffers.winds,
+                    batch_model, alts, lats, lons, t_now, wind_requested, p
+                ) : nothing
+            tspan = _gram_integrator_tspan(integrator)
+            trial === nothing || tspan === nothing || _gram_close_step!(p, entry_ns)
+            route = _gram_batch_route(
+                p, trial, ParallelPolicy.thread_worker_count(num_sats, max(1, pool_allotment)), t_now, tspan
+            )
             pooled = use_gram_isolated_pool && _gram_isolated_pool_batch_eval!(
                 p.shared_buffers.densities,
                 p.shared_buffers.temperatures,
@@ -507,12 +519,13 @@ function get_density_callback(num_sats::Int, effectors::Tuple, args::SimulationC
                 alts,
                 lats,
                 lons,
-                Float64(integrator.t),
+                t_now,
                 wind_requested,
                 p;
-                allotment_hint=pool_allotment
+                allotment_hint=pool_allotment,
+                auto_pool=(route === :pool)
             )
-            pooled = pooled || _gram_process_pool_batch_eval!(
+            served_by_process = !pooled && _gram_process_pool_batch_eval!(
                 p.shared_buffers.densities,
                 p.shared_buffers.temperatures,
                 p.shared_buffers.winds,
@@ -520,10 +533,13 @@ function get_density_callback(num_sats::Int, effectors::Tuple, args::SimulationC
                 alts,
                 lats,
                 lons,
-                Float64(integrator.t),
+                t_now,
                 wind_requested,
-                p,
+                p;
+                auto_process=(route === :process),
             )
+            pooled = pooled || served_by_process
+            serial_started_ns = time_ns()
             if !pooled
                 getDensityBatch!(
                     p.shared_buffers.densities,
@@ -533,10 +549,32 @@ function get_density_callback(num_sats::Int, effectors::Tuple, args::SimulationC
                     alts,
                     lats,
                     lons,
-                    Float64(integrator.t),
+                    t_now,
                     wind_requested,
                     p
                 )
+            end
+            # The sample is the whole step, from this entry to the next
+            # (`_gram_close_step!`), so costs outside the batch (clone
+            # construction, memory pressure) count. It counts only if the batch
+            # ran on the route it was timed for: a route that declined at run
+            # time would otherwise be filed under the wrong route.
+            if trial !== nothing && tspan !== nothing
+                ran = served_by_process ? :process : pooled ? :pool : :serial
+                if ran === :serial
+                    p.shared_buffers.gram_serial_batch_s[] = min(
+                        p.shared_buffers.gram_serial_batch_s[], (time_ns() - serial_started_ns) * 1e-9)
+                end
+                if ran === route
+                    p.shared_buffers.gram_step_pending[] = (trial, route, entry_ns)
+                else
+                    p.shared_buffers.gram_step_pending[] = nothing
+                    # Declined at run time: score it as a loss so the trial ends
+                    # on the default instead of retrying a route that cannot run.
+                    route in (:process, :pool) && ParallelPolicy.record!(trial, route, Inf)
+                end
+                # After the sample is stored: a started pool restarts the trial.
+                _gram_process_consider!(p, trial, batch_model, wind_requested, t_now, tspan)
             end
             # The batch evaluators fill mean densities directly; give them the
             # same opt-in perturbation factor the per-spacecraft path applies.

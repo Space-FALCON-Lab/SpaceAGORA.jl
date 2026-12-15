@@ -201,6 +201,20 @@ end
 const _DENSITY_READY = Ref{Any}(nothing)
 const _DENSITY_READY_LOCK = ReentrantLock()
 
+"""
+    density_workers_ready(n, constructor_kwargs) -> Bool
+
+Whether at least `n` pool workers already have the model for this recipe
+installed, so a start would cost nothing.
+"""
+function density_workers_ready(n::Int, constructor_kwargs::AbstractDict)::Bool
+    return lock(_DENSITY_READY_LOCK) do
+        cached = _DENSITY_READY[]
+        cached !== nothing && isequal(cached.recipe, Dict{Symbol, Any}(constructor_kwargs)) &&
+            length(cached.ready) >= n
+    end
+end
+
 # ---------------------------------------------------------------------------
 # Coordinator-side memo of recipes the service could not serve.
 #

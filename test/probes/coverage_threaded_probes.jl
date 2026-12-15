@@ -59,11 +59,11 @@ end
 
 NativeProbeReporting.run_native_probes(; available=HAS_GRAMSUITE) do
     include(joinpath(@__DIR__, "gram_construction_probes.jl"))
-    # The route probe compares the coordinator's GRAM with fresh Earth-only
-    # workers bit for bit, so it must run before any probe that furnishes the
-    # Mars kernels in this process (the density service probe does).
-    include(joinpath(@__DIR__, "gram_process_route_probes.jl"))
+    # The density service probe furnishes GRAM's Mars kernels first, which moves
+    # this process's Earth ephemeris; the route probe after it fails unless the
+    # workers load the coordinator's kernel list (8 failures without it).
     include(joinpath(@__DIR__, "gram_density_service_probes.jl"))
+    include(joinpath(@__DIR__, "gram_process_route_probes.jl"))
     include(joinpath(@__DIR__, "gram_pool_worker_copy_probes.jl"))
     include(joinpath(@__DIR__, "gram_mars_concurrency_guard_probes.jl"))
     include(joinpath(@__DIR__, "gram_retrograde_solar_time_probes.jl"))
@@ -951,17 +951,11 @@ end
     withenv("SPACEAGORA_GRAM_ISOLATED_POOL" => "invalid_mode") do
         @test_throws ArgumentError callbacks._gram_isolated_pool_mode()
     end
-    withenv(
-        "SPACEAGORA_GRAM_ISOLATED_POOL" => "auto",
-        "SPACEAGORA_GRAM_ISOLATED_POOL_THRESHOLD" => "2"
-    ) do
+    withenv("SPACEAGORA_GRAM_ISOLATED_POOL" => "auto") do
         @test callbacks._gram_isolated_pool_enabled(2) == (Threads.nthreads() > 1)
     end
     if HAS_GRAMSUITE
-        withenv(
-            "SPACEAGORA_GRAM_ISOLATED_POOL" => "off",
-            "SPACEAGORA_GRAM_ISOLATED_POOL_MAX_WORKERS" => "2"
-        ) do
+        withenv("SPACEAGORA_GRAM_ISOLATED_POOL" => "off") do
             rho_pool = zeros(Float64, length(hs_batch))
             T_pool = zeros(Float64, length(hs_batch))
             wind_pool = [SVector{3, Float64}(0.0, 0.0, 0.0) for _ in eachindex(hs_batch)]
@@ -978,10 +972,7 @@ end
                 p_density_helpers
             )
         end
-        withenv(
-            "SPACEAGORA_GRAM_ISOLATED_POOL" => "on",
-            "SPACEAGORA_GRAM_ISOLATED_POOL_MAX_WORKERS" => "2"
-        ) do
+        withenv("SPACEAGORA_GRAM_ISOLATED_POOL" => "on") do
             rho_pool = zeros(Float64, length(hs_batch))
             T_pool = zeros(Float64, length(hs_batch))
             wind_pool = [SVector{3, Float64}(0.0, 0.0, 0.0) for _ in eachindex(hs_batch)]

@@ -7,6 +7,7 @@ using Test
 using CSV
 using DataFrames
 using SpaceAGORA
+include(joinpath(@__DIR__, "..", "helpers", "withenv_plan.jl"))
 using SpaceAGORA.SimulationModel
 
 const REPO_ROOT_PARITY = normpath(joinpath(@__DIR__, "..", ".."))
@@ -43,7 +44,7 @@ const SPICE_PATH_PARITY = joinpath(REPO_ROOT_PARITY, "data/GRAMSuite.jl/GRAM Sui
         integration_tolerances=IntegrationTolerances(reltol_orbit=1e-9, abstol_orbit=1e-9, dt_max_orbit=5.0),
     )
     function run_route(env_pairs)
-        withenv(env_pairs...) do
+        withenv_plan(env_pairs...) do
             mktempdir() do tmp
                 cd(tmp) do
                     run_simulation(cfg)

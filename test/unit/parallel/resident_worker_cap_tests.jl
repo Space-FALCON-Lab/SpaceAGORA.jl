@@ -1,5 +1,6 @@
 using Test
 using SpaceAGORA
+include(joinpath(@__DIR__, "..", "..", "helpers", "withenv_plan.jl"))
 const PPr = SpaceAGORA.ParallelProfiles
 const SCamp = SpaceAGORA.SimulationCampaigns
 
@@ -19,7 +20,7 @@ const SCamp = SpaceAGORA.SimulationCampaigns
 end
 
 @testset "the tuning carries the resident count into the process cap" begin
-    withenv("SPACEAGORA_PARALLEL_POLICY_V2" => "1", "SPACEAGORA_PERF_WORKER_MEMORY_GB" => "1.5") do
+    withenv_plan("SPACEAGORA_PERF_WORKER_MEMORY_GB" => "1.5") do
         t0 = PPr.OuterRouteTuning(memory_aware = true, process_workers_resident = 0)
         t12 = PPr.OuterRouteTuning(memory_aware = true, process_workers_resident = 12)
         @test t12.process_max_workers >= min(12, PPr.usable_core_budget())

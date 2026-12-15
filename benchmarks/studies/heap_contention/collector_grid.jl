@@ -38,13 +38,13 @@ function main()
     envpairs = ppc_mode_env_pairs(mode, cfg; outer_tasks=1)
     args = ppc_single_config(HC_CASE, cfg)
 
-    withenv(envpairs...) do
+    ppc_with_envpairs(mode, envpairs; outer_tasks=1) do
         SimulationEngine.run_simulation(args; isolate_state=true, return_solution=true)
     end
 
     walls = Float64[]
     for _ in 1:HC_REPEATS
-        timed = withenv(envpairs...) do
+        timed = ppc_with_envpairs(mode, envpairs; outer_tasks=1) do
             @timed SimulationEngine.run_simulation(args; isolate_state=false, return_solution=true)
         end
         push!(walls, timed.time)

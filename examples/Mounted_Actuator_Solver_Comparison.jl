@@ -18,7 +18,7 @@ end
 
 function run_case(; mode, cap, substeps=8, relative=1e-8, absolute=1e-10)
     config = mounted_actuator_configuration(duration_s=DURATION_S, sample_s=SAMPLE_S,
-        solver=SolverConfig(solver_mode=mode, parallel=false,
+        solver=SolverConfig(solver_mode=mode,
             multirate_slow_dt_s=cap, multirate_fast_substeps=substeps),
         tolerances=comparison_tolerances(relative, absolute, cap))
     # The metadata route cannot be combined with return_results=true. Sample the
@@ -56,7 +56,7 @@ function comparison()
     # These controls remove timing/calibration variability; the explicit
     # SolverConfig pins the numerical mode independently of shell overrides.
     controls = ("SPACEAGORA_RHS_CALIBRATE"=>"off", "SPACEAGORA_RHS_IDENTIFY"=>"0",
-        "SPACEAGORA_RHS_EXECUTION_MODE"=>"serial", "SPACEAGORA_VISUALIZATION"=>"0",
+        "SPACEAGORA_VISUALIZATION"=>"0",
         "SPACEAGORA_SOLVER_SAVE_EVERYSTEP"=>"true", "SPACEAGORA_SOLVER_SAVE_ON"=>"true",
         "SPACEAGORA_SOLVER_SAVE_START"=>"true", "SPACEAGORA_SOLVER_SAVE_END"=>"true")
     withenv(controls...) do

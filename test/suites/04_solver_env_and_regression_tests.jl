@@ -38,18 +38,16 @@
         @test_throws ArgumentError _gram_per_sat_instances_enabled()
     end
 
-    withenv("SPACEAGORA_EFFECTOR_PARALLEL" => "off") do
+    SpaceAGORA.ParallelProfiles.with_forced_plan(; effector=:off) do
         @test _effector_parallel_mode() == :off
     end
-    withenv("SPACEAGORA_EFFECTOR_PARALLEL" => "on") do
+    SpaceAGORA.ParallelProfiles.with_forced_plan(; effector=:on) do
         @test _effector_parallel_mode() == :on
     end
-    withenv("SPACEAGORA_EFFECTOR_PARALLEL" => "auto") do
+    SpaceAGORA.ParallelProfiles.with_forced_plan(; effector=:auto) do
         @test _effector_parallel_mode() == :auto
     end
-    withenv("SPACEAGORA_EFFECTOR_PARALLEL" => "invalid") do
-        @test_throws ArgumentError _effector_parallel_mode()
-    end
+    @test_throws ArgumentError SpaceAGORA.ParallelProfiles.ForcedPlan(effector=:invalid)
     withenv("SPACEAGORA_EFFECTOR_THREAD_THRESHOLD" => "3") do
         @test _effector_thread_threshold() == 3
     end
@@ -86,18 +84,16 @@
     withenv("SPACEAGORA_EFFECTOR_WORK_NS_PER_WORKER_THRESHOLD" => "0.0") do
         @test_throws ArgumentError _effector_work_ns_per_worker_threshold()
     end
-    withenv("SPACEAGORA_RHS_EXECUTION_MODE" => "flat") do
+    SpaceAGORA.ParallelProfiles.with_forced_plan(; rhs_mode=:flat_constellation_effector_queue) do
         @test _rhs_execution_mode_env() == :flat_constellation_effector_queue
     end
-    withenv("SPACEAGORA_RHS_EXECUTION_MODE" => "satellite") do
+    SpaceAGORA.ParallelProfiles.with_forced_plan(; rhs_mode=:satellite_batch) do
         @test _rhs_execution_mode_env() == :satellite_batch
     end
-    withenv("SPACEAGORA_RHS_EXECUTION_MODE" => "per_satellite") do
+    SpaceAGORA.ParallelProfiles.with_forced_plan(; rhs_mode=:per_satellite_effector_reduce) do
         @test _rhs_execution_mode_env() == :per_satellite_effector_reduce
     end
-    withenv("SPACEAGORA_RHS_EXECUTION_MODE" => "bad") do
-        @test_throws ArgumentError _rhs_execution_mode_env()
-    end
+    @test_throws ArgumentError SpaceAGORA.ParallelProfiles.ForcedPlan(rhs_mode=:bad)
 
     args_eff_single = build_config(
         spacecraft=make_single_link_spacecraft(ra_alt_m=500e3, rp_alt_m=500e3),
@@ -109,17 +105,7 @@
         keplerian=true
     )
     p_eff_single = ODEParams(n_sats=1, args=args_eff_single)
-    withenv(
-        "SPACEAGORA_PARALLEL_POLICY_ADAPTIVE" => "0",
-        "SPACEAGORA_INNER_THREAD_BUDGET" => string(Threads.nthreads()),
-        "SPACEAGORA_EFFECTOR_PARALLEL" => "auto",
-        "SPACEAGORA_EFFECTOR_THREAD_THRESHOLD" => "2",
-        "SPACEAGORA_EFFECTOR_PARALLEL_HEAVY_ONLY" => "1",
-        "SPACEAGORA_EFFECTOR_COST_NS_PER_ITEM_DEFAULT" => "120000.0",
-        "SPACEAGORA_EFFECTOR_COST_MIN_SAMPLES" => "999",
-        "SPACEAGORA_EFFECTOR_WORK_NS_PER_WORKER_THRESHOLD" => "1000.0",
-        "SPACEAGORA_OUTER_PARALLEL_ACTIVE" => "0"
-    ) do
+    withenv_plan("SPACEAGORA_INNER_THREAD_BUDGET" => string(Threads.nthreads()), "SPACEAGORA_EFFECTOR_THREAD_THRESHOLD" => "2", "SPACEAGORA_EFFECTOR_PARALLEL_HEAVY_ONLY" => "1", "SPACEAGORA_EFFECTOR_COST_NS_PER_ITEM_DEFAULT" => "120000.0", "SPACEAGORA_EFFECTOR_COST_MIN_SAMPLES" => "999", "SPACEAGORA_EFFECTOR_WORK_NS_PER_WORKER_THRESHOLD" => "1000.0"; adaptive=false, effector=:auto, outer_active=false) do
         # One satellite never threads its effectors under the automatic policy,
         # however heavy the estimated work: the per-step task overhead loses.
         decision_single = _dynamic_effector_thread_decision(args_eff_single, p_eff_single, args_eff_single.dynamics_model.dynamic_effectors, 1)
@@ -127,7 +113,7 @@
         @test decision_single.allotment == 1
         @test decision_single.policy_applied == false
         # Forcing threading on still threads a single satellite.
-        withenv("SPACEAGORA_EFFECTOR_PARALLEL" => "on") do
+        SpaceAGORA.ParallelProfiles.with_forced_plan(; effector=:on) do
             decision_single_on = _dynamic_effector_thread_decision(args_eff_single, p_eff_single, args_eff_single.dynamics_model.dynamic_effectors, 1)
             if Threads.nthreads() > 1
                 @test decision_single_on.use_threads == true
@@ -162,35 +148,14 @@
         keplerian=true
     )
     p_eff_multi = ODEParams(n_sats=1, args=args_eff_multi)
-    withenv(
-        "SPACEAGORA_PARALLEL_POLICY_ADAPTIVE" => "0",
-        "SPACEAGORA_INNER_THREAD_BUDGET" => string(Threads.nthreads()),
-        "SPACEAGORA_EFFECTOR_PARALLEL" => "auto",
-        "SPACEAGORA_EFFECTOR_THREAD_THRESHOLD" => "2",
-        "SPACEAGORA_EFFECTOR_PARALLEL_HEAVY_ONLY" => "1",
-        "SPACEAGORA_EFFECTOR_COST_NS_PER_ITEM_DEFAULT" => "1.0",
-        "SPACEAGORA_EFFECTOR_COST_MIN_SAMPLES" => "999",
-        "SPACEAGORA_EFFECTOR_WORK_NS_PER_WORKER_THRESHOLD" => "1.0e9",
-        "SPACEAGORA_OUTER_PARALLEL_ACTIVE" => "0"
-    ) do
+    withenv_plan("SPACEAGORA_INNER_THREAD_BUDGET" => string(Threads.nthreads()), "SPACEAGORA_EFFECTOR_THREAD_THRESHOLD" => "2", "SPACEAGORA_EFFECTOR_PARALLEL_HEAVY_ONLY" => "1", "SPACEAGORA_EFFECTOR_COST_NS_PER_ITEM_DEFAULT" => "1.0", "SPACEAGORA_EFFECTOR_COST_MIN_SAMPLES" => "999", "SPACEAGORA_EFFECTOR_WORK_NS_PER_WORKER_THRESHOLD" => "1.0e9"; adaptive=false, effector=:auto, outer_active=false) do
         decision_multi = _dynamic_effector_thread_decision(args_eff_multi, p_eff_multi, args_eff_multi.dynamics_model.dynamic_effectors, 1)
         @test decision_multi.use_threads == false
     end
 
     args_eff_constellation = args_eff_single
     p_eff_constellation = ODEParams(n_sats=1, args=args_eff_constellation)
-    withenv(
-        "SPACEAGORA_PARALLEL_POLICY_ADAPTIVE" => "0",
-        "SPACEAGORA_INNER_THREAD_BUDGET" => string(Threads.nthreads()),
-        "SPACEAGORA_EFFECTOR_PARALLEL" => "auto",
-        "SPACEAGORA_EFFECTOR_THREAD_THRESHOLD" => "2",
-        "SPACEAGORA_EFFECTOR_PARALLEL_HEAVY_ONLY" => "1",
-        "SPACEAGORA_EFFECTOR_COST_NS_PER_ITEM_DEFAULT" => "120000.0",
-        "SPACEAGORA_EFFECTOR_COST_MIN_SAMPLES" => "999",
-        "SPACEAGORA_EFFECTOR_WORK_NS_PER_WORKER_THRESHOLD" => "1000.0",
-        "SPACEAGORA_OUTER_PARALLEL_ACTIVE" => "0",
-        "SPACEAGORA_EFFECTOR_MAX_THREADS" => string(Threads.nthreads())
-    ) do
+    withenv_plan("SPACEAGORA_INNER_THREAD_BUDGET" => string(Threads.nthreads()), "SPACEAGORA_EFFECTOR_THREAD_THRESHOLD" => "2", "SPACEAGORA_EFFECTOR_PARALLEL_HEAVY_ONLY" => "1", "SPACEAGORA_EFFECTOR_COST_NS_PER_ITEM_DEFAULT" => "120000.0", "SPACEAGORA_EFFECTOR_COST_MIN_SAMPLES" => "999", "SPACEAGORA_EFFECTOR_WORK_NS_PER_WORKER_THRESHOLD" => "1000.0", "SPACEAGORA_EFFECTOR_MAX_THREADS" => string(Threads.nthreads()); adaptive=false, effector=:auto, outer_active=false) do
         decision_constellation = _dynamic_effector_thread_decision(
             args_eff_constellation,
             p_eff_constellation,
@@ -236,17 +201,10 @@
     p_flat_rhs = ODEParams(n_sats=4, args=args_flat_rhs)
     _initialize_heat_rate_buffers!(p_serial_rhs)
     _initialize_heat_rate_buffers!(p_flat_rhs)
-    withenv(
-        "SPACEAGORA_RHS_EXECUTION_MODE" => "serial",
-        "SPACEAGORA_EFFECTOR_PARALLEL" => "off"
-    ) do
+    SpaceAGORA.ParallelProfiles.with_forced_plan(; rhs_mode=:serial, effector=:off) do
         spacecraft_dynamics!(du_serial_rhs, u_flat_rhs, p_serial_rhs, 0.0)
     end
-    withenv(
-        "SPACEAGORA_RHS_EXECUTION_MODE" => "flat",
-        "SPACEAGORA_EFFECTOR_PARALLEL" => "off",
-        "SPACEAGORA_INNER_THREAD_BUDGET" => string(max(1, Threads.nthreads()))
-    ) do
+    withenv_plan("SPACEAGORA_INNER_THREAD_BUDGET" => string(max(1, Threads.nthreads())); rhs_mode=:flat_constellation_effector_queue, effector=:off) do
         plan_flat_rhs = _rhs_execution_plan(
             args_flat_rhs,
             p_flat_rhs,
@@ -291,18 +249,10 @@
     _initialize_heat_rate_buffers!(p_harmonics_flat)
     _initialize_harmonics_workspace_buffers!(p_harmonics_serial)
     _initialize_harmonics_workspace_buffers!(p_harmonics_flat)
-    withenv(
-        "SPACEAGORA_RHS_EXECUTION_MODE" => "serial",
-        "SPACEAGORA_EFFECTOR_PARALLEL" => "off"
-    ) do
+    SpaceAGORA.ParallelProfiles.with_forced_plan(; rhs_mode=:serial, effector=:off) do
         spacecraft_dynamics!(du_harmonics_serial, u_harmonics_flat, p_harmonics_serial, 0.0)
     end
-    withenv(
-        "SPACEAGORA_RHS_EXECUTION_MODE" => "flat",
-        "SPACEAGORA_EFFECTOR_PARALLEL" => "off",
-        "SPACEAGORA_HARMONICS_BATCH_ENABLED" => "1",
-        "SPACEAGORA_INNER_THREAD_BUDGET" => string(max(1, Threads.nthreads()))
-    ) do
+    withenv_plan("SPACEAGORA_HARMONICS_BATCH_ENABLED" => "1", "SPACEAGORA_INNER_THREAD_BUDGET" => string(max(1, Threads.nthreads())); rhs_mode=:flat_constellation_effector_queue, effector=:off) do
         plan_harmonics_flat = _rhs_execution_plan(
             args_harmonics_flat,
             p_harmonics_flat,
@@ -2178,11 +2128,7 @@ end
     p_mixed.shared_buffers.in_atmosphere_sample_t .= -1.0
     @test !SimulationEngine._all_active_spacecraft_outside_atmosphere(u0_mixed.sc, p_mixed, 0.0)
 
-    withenv(
-        "SPACEAGORA_RHS_EXECUTION_MODE" => "flat",
-        "SPACEAGORA_EFFECTOR_PARALLEL" => "off",
-        "SPACEAGORA_INNER_THREAD_BUDGET" => string(max(1, Threads.nthreads()))
-    ) do
+    withenv_plan("SPACEAGORA_INNER_THREAD_BUDGET" => string(max(1, Threads.nthreads())); rhs_mode=:flat_constellation_effector_queue, effector=:off) do
         spacecraft_dynamics_implicit_atmosphere!(du_mixed, u0_mixed, p_mixed, 0.0)
     end
     @test norm(SVector{3, Float64}(du_mixed.sc[1].vel)) > 0.0

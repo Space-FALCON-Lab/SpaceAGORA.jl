@@ -180,7 +180,7 @@ function main()
     flush(stdout)
 
     for case in (AB_AERO_CASE, AB_VACUUM_CASE)
-        withenv(envpairs...) do
+        ppc_with_envpairs(mode, envpairs) do
             ab_solve(case, "test")
         end
     end
@@ -188,7 +188,7 @@ function main()
 
     rows = Dict{String, Vector{NamedTuple}}()
     for rep in 1:AB_REPEATS, case in (AB_AERO_CASE, AB_VACUUM_CASE)
-        r = withenv(envpairs...) do
+        r = ppc_with_envpairs(mode, envpairs) do
             ab_solve(case, "full")
         end
         push!(get!(rows, case, NamedTuple[]), r)
@@ -220,7 +220,7 @@ function main()
     # derivative evaluations and the buckets below are small.
     Profile.clear()
     Profile.init(n = 40_000_000, delay = 0.0005)
-    withenv(envpairs...) do
+    ppc_with_envpairs(mode, envpairs) do
         @profile ab_solve(AB_AERO_CASE, "full")
     end
     data = Profile.fetch(include_meta = false)
@@ -241,7 +241,7 @@ function main()
         # overhead from dominating a solve that allocates tens of GiB; the
         # per-site SHARES are what this is read for, not the absolute bytes.
         Profile.Allocs.clear()
-        withenv(envpairs...) do
+        ppc_with_envpairs(mode, envpairs) do
             Profile.Allocs.@profile sample_rate = 0.0005 ab_solve(AB_AERO_CASE, "full")
         end
         allocs = Profile.Allocs.fetch()

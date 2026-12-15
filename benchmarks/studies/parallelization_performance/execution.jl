@@ -192,7 +192,7 @@ function ppc_process_sample_task(case_name::String, cfg::PPCConfig, mode_name::S
     # No outer_tasks override: on a Distributed worker the outer split really is
     # active (this process is one of cfg.process_workers running concurrently),
     # which is exactly what the flag is supposed to say.
-    withenv(ppc_mode_env_pairs(mode, cfg)...) do
+    ppc_with_mode(mode, cfg) do
         return ppc_run_sample_once(case_name, cfg, sample_idx, sample_seed)
     end
 end
@@ -315,7 +315,7 @@ function ppc_resolve_outer_backend(
     # its profile declared, and a paired R6-vs-R5 campaign probe measured two
     # copies of the same route. The shipped R4/R5 defaults read nothing from
     # ENV on the cold path, so their routing is unchanged by this.
-    route = try withenv(ppc_mode_env_pairs(mode, cfg; outer_tasks=sample_count)...) do
+    route = try ppc_with_mode(mode, cfg; outer_tasks=sample_count) do
         probe = ppc_single_config(case.name, cfg; seed=cfg.worker_seed, mc_index=1)
         features = SpaceAGORA.SimulationCampaigns.campaign_route_features(
             probe; samples=sample_count
@@ -355,7 +355,7 @@ end
 # the pinned modes (policy_adaptive=false) are shortened:
 #   * the first warm-up stays full length, so every path the timed run reaches
 #     (atmosphere entry, events, drag passes) is compiled before the clock as now;
-#   * pinned modes run with SPACEAGORA_RHS_CALIBRATE=off and their profiles
+#   * pinned modes run with the RHS trial forced off and their profiles
 #     (R0-R3) persist no policy state, so their warm-ups feed nothing the timed
 #     repeats read except compiled code and the heap;
 #   * adaptive modes keep full-length warm-ups: their warm-ups record solve times,
@@ -397,7 +397,7 @@ function ppc_run_sample_batch(case::PPCCaseSpec, cfg::PPCConfig, mode::PPCModeSp
     end
     warmup_wall = 0.0
     warmup_snaps = Any[]
-    withenv(ppc_mode_env_pairs(mode, cfg; outer_tasks=outer_tasks)...) do
+    ppc_with_mode(mode, cfg; outer_tasks=outer_tasks) do
         for warmup_idx in 1:cfg.warmup
             # Short warm-ups (SPACEAGORA_PPB_WARMUP_SPAN): see _ppc_warmup_span.
             span = (warmup_idx > 1 && !mode.policy_adaptive) ? _ppc_warmup_span() : 1.0
@@ -458,7 +458,7 @@ function ppc_run_sample_batch(case::PPCCaseSpec, cfg::PPCConfig, mode::PPCModeSp
     if sample_count > 1 && mode.backend == "threads" && Threads.nthreads() > 1
         actual_backend = "threads"
         execution_scope = "outer_thread_sample_batch"
-        withenv(ppc_mode_env_pairs(mode, cfg; outer_tasks=outer_tasks)...) do
+        ppc_with_mode(mode, cfg; outer_tasks=outer_tasks) do
             Threads.@threads for i in eachindex(sample_indices)
                 results[i] = ppc_run_sample_once(case.name, cfg, sample_indices[i], sample_seeds[i])
             end
@@ -470,7 +470,7 @@ function ppc_run_sample_batch(case::PPCCaseSpec, cfg::PPCConfig, mode::PPCModeSp
         if isempty(worker_ids)
             actual_backend = "serial"
             execution_scope = "serial_sample_batch_process_unavailable"
-            withenv(ppc_mode_env_pairs(mode, cfg; outer_tasks=outer_tasks)...) do
+            ppc_with_mode(mode, cfg; outer_tasks=outer_tasks) do
                 for i in eachindex(sample_indices)
                     results[i] = ppc_run_sample_once(case.name, cfg, sample_indices[i], sample_seeds[i])
                 end
@@ -491,7 +491,7 @@ function ppc_run_sample_batch(case::PPCCaseSpec, cfg::PPCConfig, mode::PPCModeSp
             SpaceAGORA.SimulationCampaigns._collect_on_workers(worker_ids)
         end
     else
-        withenv(ppc_mode_env_pairs(mode, cfg; outer_tasks=outer_tasks)...) do
+        ppc_with_mode(mode, cfg; outer_tasks=outer_tasks) do
             for i in eachindex(sample_indices)
                 results[i] = ppc_run_sample_once(case.name, cfg, sample_indices[i], sample_seeds[i])
             end
@@ -611,7 +611,7 @@ function ppc_run_adaptive_batch(
     PP = SpaceAGORA.ParallelProfiles
     # Warm-ups as on the pinned path; the timed samples will see an active
     # outer split, and so should these.
-    withenv(ppc_mode_env_pairs(mode, cfg; outer_tasks=sample_count)...) do
+    ppc_with_mode(mode, cfg; outer_tasks=sample_count) do
         for warmup_idx in 1:cfg.warmup
             warmup_args = ppc_single_config(case.name, cfg; seed=cfg.worker_seed - warmup_idx, mc_index=warmup_idx)
             try
@@ -647,7 +647,7 @@ function ppc_run_adaptive_batch(
     end
     # The probe config and route features are the route DECISION's inputs; the
     # pinned path resolves its route before the clock, so this does too.
-    features = withenv(ppc_mode_env_pairs(mode, cfg; outer_tasks=1)...) do
+    features = ppc_with_mode(mode, cfg; outer_tasks=1) do
         probe = ppc_single_config(case_name, cfg; seed=worker_seed, mc_index=1)
         SCamp.campaign_route_features(probe; samples=sample_count)
     end
@@ -663,7 +663,7 @@ function ppc_run_adaptive_batch(
     # runs one untimed campaign through the runner, exactly as the timed
     # repeat will.
     for _ in 1:cfg.warmup
-        withenv(ppc_mode_env_pairs(mode, cfg; outer_tasks=1)...) do
+        ppc_with_mode(mode, cfg; outer_tasks=1) do
             try
                 SCamp.run_monte_carlo(sample_fn, sample_jobs; threads=:auto,
                                       route_features=features)
@@ -674,7 +674,7 @@ function ppc_run_adaptive_batch(
     GC.gc()
     ppc_startup_trace("timed_start")
     batch_started = time()
-    r = withenv(ppc_mode_env_pairs(mode, cfg; outer_tasks=1)...) do
+    r = ppc_with_mode(mode, cfg; outer_tasks=1) do
         SCamp.run_monte_carlo(sample_fn, sample_jobs; threads=:auto,
                               route_features=features)
     end
@@ -947,7 +947,7 @@ function ppc_run_worker_parity(cfg::PPCConfig)
     ref_reason = ""
     cmp_reason = ""
 
-    withenv(ppc_mode_env_pairs(serial, cfg; outer_tasks=1)...) do
+    ppc_with_mode(serial, cfg; outer_tasks=1) do
         try
             ref_result = ppc_solve_once(args_ref, cfg)
             ref_ok = ppc_solve_success(ref_result.solution)
@@ -956,7 +956,7 @@ function ppc_run_worker_parity(cfg::PPCConfig)
             ref_reason = string(typeof(err), ": ", sprint(showerror, err))
         end
     end
-    withenv(ppc_mode_env_pairs(mode, cfg; outer_tasks=1)...) do
+    ppc_with_mode(mode, cfg; outer_tasks=1) do
         try
             cmp_result = ppc_solve_once(args_cmp, cfg)
             cmp_ok = ppc_solve_success(cmp_result.solution)

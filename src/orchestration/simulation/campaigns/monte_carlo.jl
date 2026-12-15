@@ -430,7 +430,7 @@ Pool workers are `--threads=1`, so with W workers on a T-thread coordinator a
 process-only campaign uses W cores and leaves T idle; the local slots are how
 the process route fills them (see `ParallelProfiles.mixed_local_slots` for
 how many). The caller sets the local samples' inner budget with
-`outer_split_env_pairs(local_slots)` around this call; the workers' own pool
+`with_outer_split_share(split_share(local_slots), ...)` around this call; the workers' own pool
 is their share. `local_slots = 0` is the process-only dispatch.
 """
 function _run_monte_carlo_mixed(
@@ -528,33 +528,27 @@ function _run_monte_carlo_process(f, seeds::Vector, spec::MonteCarloSpec, worker
 end
 
 """
-    outer_split_env_pairs(worker_count) -> Vector{Pair{String,String}}
+    with_outer_split_share(f, share)
 
-Environment a threaded outer split must run its samples under: the split is
-declared active, and each sample's inner thread budget is at most its share of
-the pool, `fld(Threads.nthreads(), worker_count)`.
+Run `f` as the samples of a threaded outer split: the split is declared active,
+and each sample's inner thread budget is at most `share`, its slice of the
+thread pool (callers pass `fld(Threads.nthreads(), workers)`).
 
 Without the budget a sample resolves `effective_inner_thread_budget()` to the
 whole pool. The V2 static width rule takes
 `min(items, budget)` and holds it, so every concurrent sample threads its
 callbacks at full pool width. Measured on B15 mcgrid_16sat_8mc at 12 threads,
 8 concurrent samples: 10.33 s per sample with the pool advertised, 3.07 s with
-the share advertised, 4.56 s for R5 under the same overstatement.
+the share advertised.
 
-The adaptive campaign runner already did this for the `threads=:auto` path
-(adaptive_routing.jl); `run_monte_carlo(f, seeds; threads=N)` did not, so the
-integer-threads API paid the full cost.
-
-An inherited budget is a CEILING the split may lower, not one it must honor.
-
-It used to outrank the share outright -- "an explicit user budget always
-wins" -- and that is the wrong way round whenever the inherited value is the
-wider of the two. Whoever set it did not know how many samples would run
-beside each other; this function is the only place that does. Honoring a
-whole-pool budget under a W-wide split hands every one of W concurrent
-samples the whole pool, which is the overstatement the measurement above
-prices, and nothing downstream can detect it: the width and the route are
-both still correct, so the campaign looks healthy from the outside.
+An inherited budget is a CEILING the split may lower, not one it must honor
+(see `capped_inner_thread_budget`). It used to outrank the share outright, and
+that is the wrong way round whenever the inherited value is the wider of the
+two. Whoever set it did not know how many samples would run beside each other;
+this is the only place that does. Honoring a whole-pool budget under a W-wide
+split hands every one of W concurrent samples the whole pool, and nothing
+downstream can detect it: the width and the route are both still correct, so
+the campaign looks healthy from the outside.
 
 Measured on this repo's 24-logical-core workstation, mcgrid_8sat_16mc at
 32 threads, 16 samples over a warm store, R6, idle box: 1.57 s per campaign
@@ -565,14 +559,15 @@ cleanly (0 against 874), which is what makes the overstatement identifiable
 in a row after the fact.
 
 A narrower explicit budget still wins, since it can only reduce concurrency.
+The split is scoped to the samples `f` spawns, not written to the process
+environment, so a concurrent run never sees it.
 """
-function outer_split_env_pairs(worker_count::Int)::Vector{Pair{String, String}}
-    pairs = Pair{String, String}["SPACEAGORA_OUTER_PARALLEL_ACTIVE" => "1"]
-    share = max(1, fld(Base.Threads.nthreads(), max(1, worker_count)))
-    budget = capped_inner_thread_budget(share)
-    budget === nothing || push!(pairs, "SPACEAGORA_INNER_THREAD_BUDGET" => string(budget))
-    return pairs
+function with_outer_split_share(f, share::Int)
+    return ParallelProfiles.with_outer_split(f, capped_inner_thread_budget(share))
 end
+
+# A split of `worker_count` concurrent samples gives each an equal slice of the pool.
+split_share(worker_count::Int)::Int = max(1, fld(Base.Threads.nthreads(), max(1, worker_count)))
 
 """
     capped_inner_thread_budget(share) -> Union{Nothing, Int}
@@ -586,12 +581,17 @@ inherited value is already at or below `share`, or it is unparseable, in
 which case the split declines to rewrite a setting it cannot read rather than
 silently discarding it. Anything else is the value to declare -- `share` when
 nothing was inherited, and `share` again when the inherited budget is wider
-than the split can afford. See `outer_split_env_pairs` for why a wider
+than the split can afford. See `with_outer_split_share` for why a wider
 inherited budget does not win.
 """
 function capped_inner_thread_budget(share::Int)::Union{Nothing, Int}
     floor_share = max(1, share)
-    raw = strip(get(ENV, "SPACEAGORA_INNER_THREAD_BUDGET", ""))
+    enclosing = ParallelProfiles.outer_split()
+    raw = if enclosing !== nothing && enclosing.inner_thread_budget !== nothing
+        string(enclosing.inner_thread_budget)
+    else
+        strip(get(ENV, "SPACEAGORA_INNER_THREAD_BUDGET", ""))
+    end
     isempty(raw) && return floor_share
     inherited = tryparse(Int, raw)
     inherited === nothing && return nothing
@@ -639,10 +639,10 @@ The runner records per-sample exceptions instead of throwing by default, so a
 long campaign can finish and report all failures. Set `fail_fast=true` to throw
 on the first failed sample.
 
-While more than one threaded worker is active the runner sets
-`SPACEAGORA_OUTER_PARALLEL_ACTIVE=1` and an `SPACEAGORA_INNER_THREAD_BUDGET` of
-at most `nthreads() ÷ workers`, so inner and outer parallelism split the thread
-pool instead of oversubscribing it. A campaign started inside another
+While more than one threaded worker is active the runner declares an outer
+split and an inner thread budget of at most `nthreads() ÷ workers` to its
+samples, so inner and outer parallelism split the thread pool instead of
+oversubscribing it. A campaign started inside another
 campaign's worker yields to the enclosing split and runs serially.
 
 `threads=:auto`, `route_features` and `route_tuning` drive the
@@ -662,10 +662,10 @@ function run_monte_carlo(f, spec::MonteCarloSpec)
         _run_monte_carlo_serial(f, seeds, spec)
     else
         # Every sample that runs beside others must be told its share of the
-        # pool. See outer_split_env_pairs: without this each of the concurrent
+        # pool. See with_outer_split_share: without this each of the concurrent
         # solves believes it owns every thread, and under the V2 static width
         # rule that belief is acted on for the whole solve.
-        withenv(outer_split_env_pairs(worker_count)...) do
+        with_outer_split_share(split_share(worker_count)) do
             _run_monte_carlo_threaded(f, seeds, spec, worker_count)
         end
     end

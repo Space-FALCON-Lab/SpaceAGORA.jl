@@ -27,78 +27,27 @@ const PP = ParallelProfiles
 const TV = TelemetryVerification
 
 @testset "ParallelProfiles Coverage Probes" begin
-    names_expected = Dict(
-        PP.R0 => "R0",
-        PP.R1_a => "R1_a",
-        PP.R1_b => "R1_b",
-        PP.R2 => "R2",
-        PP.R3 => "R3",
-        PP.R7 => "R7"
-    )
-    for (profile, name_expected) in names_expected
-        @test PP.parallel_profile_name(profile) == name_expected
-        @test PP.parse_parallel_profile(name_expected) == profile
+    # The run context: a campaign's split and the flag's policy are scoped values.
+    @test PP.outer_split() === nothing
+    @test !PP.flag_policy_active()
+    PP.with_outer_split(3) do
+        @test PP.outer_split() == PP.OuterSplit(3)
+        # A split declaring nothing keeps the enclosing split's budget.
+        PP.with_outer_split(nothing) do
+            @test PP.outer_split().inner_thread_budget == 3
+        end
     end
-
-    @test PP.parse_parallel_profile("outer_only_threads") == PP.R1_a
-    @test PP.parse_parallel_profile("process_outer") == PP.R1_b
-    @test PP.parse_parallel_profile("inner_only") == PP.R2
-    @test PP.parse_parallel_profile("outer_inner_static") == PP.R3
-    @test PP.parse_parallel_profile("predictive") == PP.R7
-    @test_throws ArgumentError PP.parse_parallel_profile("R5")
-    @test PP.parse_parallel_profile(:R0) == PP.R0
-    @test PP.parse_parallel_profile(PP.R3) == PP.R3
-    @test_throws ArgumentError PP.parse_parallel_profile("not_a_profile")
-
-    cfg_r0 = PP.profile_config("R0")
-    cfg_r3 = PP.profile_config("R3")
-    cfg_full = PP.profile_config("R7")
-    @test cfg_r0.outer_backend == :none
-    @test cfg_r3.outer_backend == :auto
-    @test cfg_full.inner_adaptive == true
-    @test cfg_full.policy_v2 == true
-    @test cfg_full.label == "r7_predictive"
-    # Both of these track measured reversals in profile_definitions.jl.
-    # inner_scheduler went dynamic -> static in 622ae2a0 (the sweep now measures
-    # the scheduler, so a profile constant must not pre-empt it) and this probe
-    # was not updated with it. thermal_mode went on -> auto for the same reason:
-    # an earlier adaptive profile was the only one forcing it, and "on" was never measured to beat
-    # "auto" on any workload.
-    @test cfg_full.thermal_mode == "auto"
-    @test cfg_full.inner_scheduler == "static"
-
-    withenv("SPACEAGORA_PARALLEL_PROFILE" => "existing_profile") do
-        env_pairs = PP.profile_env_pairs("R1_b"; preserve_existing=true, outer_parallel_active=true)
-        env_map = Dict(env_pairs)
-        @test env_map["SPACEAGORA_PARALLEL_PROFILE"] == "existing_profile"
-        @test env_map["SPACEAGORA_OUTER_PARALLEL_ACTIVE"] == "1"
-        @test env_map["SPACEAGORA_PERF_PARALLEL_BACKEND"] == "process"
+    PP.with_outer_split(nothing) do
+        @test PP.outer_split().inner_thread_budget === nothing
+        @test PP.parallel_flag_nested()
     end
-    env_pairs_override = PP.profile_env_pairs("R2"; preserve_existing=false, outer_parallel_active=false)
-    env_map_override = Dict(env_pairs_override)
-    @test env_map_override["SPACEAGORA_PARALLEL_PROFILE"] == "R2"
-    @test env_map_override["SPACEAGORA_OUTER_PARALLEL_ACTIVE"] == "0"
-    @test env_map_override["SPACEAGORA_PERF_PARALLEL_BACKEND"] == "none"
-    @test env_map_override["SPACEAGORA_RHS_BATCH_PARALLEL"] == "auto"
-    env_pairs_auto = PP.profile_env_pairs("R7"; preserve_existing=false, outer_parallel_active=false)
-    env_map_auto = Dict(env_pairs_auto)
-    @test env_map_auto["SPACEAGORA_PERF_PARALLEL_BACKEND"] == "auto"
-    @test env_map_auto["SPACEAGORA_THERMAL_CALLBACK_PARALLEL"] == "auto"
-    @test env_map_auto["SPACEAGORA_PARALLEL_POLICY_INNER_SCHEDULER"] == "static"
-    @test env_map_auto["SPACEAGORA_RHS_BATCH_PARALLEL"] == "auto"
-
-    withenv("SPACEAGORA_RHS_BATCH_PARALLEL" => "on") do
-        env_r0 = Dict(PP.profile_env_pairs("R0"; preserve_existing=true, outer_parallel_active=false))
-        # R0 is forced true-serial and must not preserve a pre-existing RHS batch override.
-        @test env_r0["SPACEAGORA_RHS_BATCH_PARALLEL"] == "off"
+    @test !PP.parallel_flag_nested()
+    withenv("SPACEAGORA_OUTER_PARALLEL_ACTIVE" => "1") do
+        @test PP.parallel_flag_nested()
     end
-
-    value_a = PP.with_parallel_profile("R1_a"; preserve_existing=false, outer_parallel_active=true) do
-        (ENV["SPACEAGORA_PARALLEL_PROFILE"], ENV["SPACEAGORA_OUTER_PARALLEL_ACTIVE"])
+    PP.with_flag_policy() do
+        @test PP.flag_policy_active()
     end
-    @test value_a == ("R1_a", "1")
-    value_b = PP.with_parallel_profile("R1_b", () -> ENV["SPACEAGORA_PERF_PARALLEL_BACKEND"]; preserve_existing=false)
-    @test value_b == "process"
 
     f_light = PP.OuterRouteFeatures(category="deterministic", n_sats=1, n_links=1, mission_time_s=500.0)
     f_const = PP.OuterRouteFeatures(category="satellite_scaling", n_sats=6, n_links=8, mission_time_s=3_600.0, has_srp=true)
@@ -213,7 +162,6 @@ const TV = TelemetryVerification
     )
     @test PP.default_outer_route(f_variant; tuning=tune, machine_class=:small, threads_available=true, parallel_enabled=true) == :process
     # Drive unhit route-bucket branches.
-    @test_throws ArgumentError PP._profile_outer_backend_token(:unsupported_backend)
     @test PP._route_max_link_bucket(2) == "2"
     @test PP._route_max_link_bucket(6) == "5_8"
     @test PP._route_harmonics_bucket(5) == "1_10"

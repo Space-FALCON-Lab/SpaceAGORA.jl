@@ -142,7 +142,7 @@ function main()
     flush(stdout)
 
     for v in TBC_VARIANTS
-        withenv(envpairs...) do
+        ppc_with_envpairs(mode, envpairs) do
             tbc_solve(v, 10.0)
         end
     end
@@ -150,7 +150,7 @@ function main()
 
     rows = Dict{String, Vector{NamedTuple}}()
     for rep in 1:TBC_REPEATS, v in TBC_VARIANTS
-        r = withenv(envpairs...) do
+        r = ppc_with_envpairs(mode, envpairs) do
             tbc_solve(v, TBC_MISSION)
         end
         if !isempty(TBC_DUMP)
@@ -193,7 +193,7 @@ function main()
         for v in TBC_VARIANTS
             Profile.clear()
             Profile.init(n = 20_000_000, delay = 0.0005)
-            withenv(envpairs...) do
+            ppc_with_envpairs(mode, envpairs) do
                 @profile tbc_solve(v, TBC_MISSION)
             end
             tag = "$(v)_$(TBC_N)sat_$(round(Int, TBC_MISSION))s_$(TBC_SOLVER)_$(TBC_RHS)"

@@ -9,7 +9,7 @@ using SpaceAGORA
 # written by something that did not know how many samples would run beside
 # each other, and the split is the only thing that does. Honoring a whole-pool
 # budget under a W-wide split hands each of W concurrent samples the whole
-# pool -- the overstatement `outer_split_env_pairs` is documented to prevent --
+# pool -- the overstatement `with_outer_split_share` is documented to prevent --
 # and nothing downstream can see it, because the route and the width are both
 # still right.
 #
@@ -52,15 +52,27 @@ const PPolCap = SpaceAGORA.SimulationModel.ParallelPolicy
     end
 end
 
-@testset "outer_split_env_pairs caps a wider inherited budget" begin
+@testset "an outer split caps a wider inherited budget" begin
     n = Base.Threads.nthreads()
-    withenv("SPACEAGORA_INNER_THREAD_BUDGET" => string(max(2, 4 * n))) do
-        pairs = Dict(SCampCap.outer_split_env_pairs(8))
-        @test pairs["SPACEAGORA_OUTER_PARALLEL_ACTIVE"] == "1"
-        # Pre-fix this key was absent, leaving every concurrent sample on the
-        # inherited whole-pool budget.
-        @test haskey(pairs, "SPACEAGORA_INNER_THREAD_BUDGET")
-        @test pairs["SPACEAGORA_INNER_THREAD_BUDGET"] == string(max(1, fld(n, 8)))
+    withenv("SPACEAGORA_INNER_THREAD_BUDGET" => string(max(2, 4 * n)),
+            "SPACEAGORA_OUTER_PARALLEL_ACTIVE" => nothing) do
+        view = SCampCap.with_outer_split_share(SCampCap.split_share(8)) do
+            (outer = PPolCap.outer_parallel_active(), budget = PPolCap.effective_inner_thread_budget())
+        end
+        @test view.outer
+        # Pre-fix every concurrent sample stayed on the inherited whole-pool budget.
+        @test view.budget == max(1, fld(n, 8))
+    end
+end
+
+@testset "a nested split keeps the narrower budget of the splits around it" begin
+    withenv("SPACEAGORA_INNER_THREAD_BUDGET" => nothing) do
+        budget = SCampCap.with_outer_split_share(2) do
+            SCampCap.with_outer_split_share(8) do
+                PPolCap.effective_inner_thread_budget()
+            end
+        end
+        @test budget == min(2, Base.Threads.nthreads())
     end
 end
 

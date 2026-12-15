@@ -51,6 +51,7 @@ end
 end
 
 @inline function inner_scheduler_mode()::Symbol
+    flag_policy_active() && return :static
     mode = lowercase(strip(get(ENV, "SPACEAGORA_PARALLEL_POLICY_INNER_SCHEDULER", "static")))
     if mode in ("static", "strided")
         return :static
@@ -70,7 +71,11 @@ end
     return isempty(token) ? "default" : token
 end
 
-@inline outer_parallel_active()::Bool = parse_bool_env("SPACEAGORA_OUTER_PARALLEL_ACTIVE", false)
+# A campaign's split is scoped to its samples; the variable is the harness's and
+# a user's way of saying the same for a run no campaign wraps.
+@inline outer_parallel_active()::Bool =
+    ParallelProfiles.outer_split() !== nothing ||
+    (!flag_policy_active() && parse_bool_env("SPACEAGORA_OUTER_PARALLEL_ACTIVE", false))
 
 @inline function _default_thread_pool_size()::Int
     try
@@ -83,10 +88,25 @@ end
 # Engine and callback code reaches the forced plan through this module, which
 # both already depend on.
 @inline forced_plan() = ParallelProfiles.forced_plan()
+@inline flag_policy_active() = ParallelProfiles.flag_policy_active()
+
+# The mode of one inner-parallelism surface. Under `SolverConfig(parallel=true)`
+# every surface is on auto whatever the shell exported; otherwise the variable.
+@inline function policy_mode_env(name::String; default::String="auto")::Symbol
+    flag_policy_active() && return :auto
+    return parse_parallel_mode_env(name; default=default)
+end
 
 @inline function effective_inner_thread_budget()::Int
     forced = forced_plan().rhs_width
-    raw = forced === nothing ? strip(get(ENV, "SPACEAGORA_INNER_THREAD_BUDGET", "0")) : string(forced)
+    split = ParallelProfiles.outer_split()
+    raw = if forced !== nothing
+        string(forced)
+    elseif split !== nothing && split.inner_thread_budget !== nothing
+        string(split.inner_thread_budget)
+    else
+        strip(get(ENV, "SPACEAGORA_INNER_THREAD_BUDGET", "0"))
+    end
     budget = try
         parse(Int, raw)
     catch
@@ -180,11 +200,13 @@ end
     return env.auto_min_budget_default
 end
 
-@inline adaptive_policy_enabled()::Bool = parse_bool_env("SPACEAGORA_PARALLEL_POLICY_ADAPTIVE", false)
+@inline adaptive_policy_enabled()::Bool =
+    flag_policy_active() || parse_bool_env("SPACEAGORA_PARALLEL_POLICY_ADAPTIVE", false)
 
 # SPACEAGORA_PARALLEL_POLICY_V2: the switch for the revised policy behaviours,
-# set by R7. Without it the nested-inner
+# on under `SolverConfig(parallel=true)`. Without it the nested-inner
 # gate (`_nested_inner_split_pays`), the core-budget Monte Carlo default, the
 # memory-aware process pool and the callback width sweep keep their shipped
 # behaviour.
-@inline policy_v2_enabled()::Bool = parse_bool_env("SPACEAGORA_PARALLEL_POLICY_V2", false)
+@inline policy_v2_enabled()::Bool =
+    flag_policy_active() || parse_bool_env("SPACEAGORA_PARALLEL_POLICY_V2", false)

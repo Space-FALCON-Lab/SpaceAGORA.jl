@@ -1,12 +1,11 @@
 # Parallel runtime internals
 
 This page documents the machinery that `SolverConfig(parallel=true)` drives:
-the routing and policy settings, the named profiles and the environment
-variables behind them. They are kept for the paper benchmark harness, which
-needs fixed routes and older profiles to reproduce its measurements, and for
-diagnosing performance. None of it is a supported interface, and it may
+the routing and policy settings and the environment variables behind them.
+They are kept for the paper benchmark harness, which needs fixed routes to
+reproduce its measurements, and for diagnosing performance. None of it is a supported interface, and it may
 change without notice; users should start from
-[Parallel Execution](../src/user/parallel_execution.md). The profile functions
+[Parallel Execution](../src/user/parallel_execution.md). The routing functions
 are not exported; reach them as `SpaceAGORA.ParallelProfiles.<name>`.
 
 ## Runtime controls
@@ -22,8 +21,7 @@ The parallel runtime is controlled along these axes:
 | Adaptive policy | `0`, `1` | `SPACEAGORA_PARALLEL_POLICY_ADAPTIVE` | Lets measured run times adjust worker counts and route choices |
 
 `SPACEAGORA_PERF_PARALLEL_BACKEND` is read only by the benchmark harness
-(`benchmarks/studies/performance_runtime_analysis/`); a profile sets it for
-it. The package itself takes the outer route from the campaign runners'
+(`benchmarks/studies/performance_runtime_analysis/`). The package itself takes the outer route from the campaign runners'
 keywords.
 
 On a machine with many cores running a multi-satellite campaign, start with
@@ -31,32 +29,37 @@ On a machine with many cores running a multi-satellite campaign, start with
 mode. Check the results against a forced serial run before using them in a
 performance study.
 
-## Parallel profiles
+## How a run is told what to do
 
-A profile is a named bundle of the settings above, defined in
-`src/orchestration/parallel/routing/profile_definitions.jl`.
-`SolverConfig(parallel=true)` runs under `R7`. Apply a profile explicitly with
-`SpaceAGORA.ParallelProfiles.with_parallel_profile(f, "R7")`, or with
-`ParallelConfig(profile="R7")` in a `SimulationEngineConfig`; both expand the
-whole bundle. Setting `SPACEAGORA_PARALLEL_PROFILE` on its own does not apply
-a profile. Alone it only names the profile in the telemetry and, for `R0`,
-forces a serial right-hand side.
+Parallelism decisions travel in the run, not in the process environment:
 
-| Profile | Outer route | Inner modes | What it adds |
-|---|---|---|---|
-| `R0` | serial | off | The true serial baseline: nothing is threaded, at any thread count |
-| `R1_a` | threads | off | Outer parallelism only, on Julia threads |
-| `R1_b` | process | off | Outer parallelism only, on worker processes |
-| `R2` | serial | auto | Inner parallelism only |
-| `R3` | auto | auto | Heuristic outer route with static inner widths |
-| `R7` | auto, adaptive | auto | Campaigns start on threads and a process pool only when it earns its startup (see below), and `SPACEAGORA_PARALLEL_POLICY_V2` |
+- `SolverConfig(parallel=true)` sets a scoped policy
+  (`ParallelProfiles.with_flag_policy`) around one run or campaign. Under it
+  every inner mode is `auto`, the adaptive policy and
+  `SPACEAGORA_PARALLEL_POLICY_V2` are on, the inner scheduler is `static` and
+  no outer split is assumed, whatever the shell exported. The policy is
+  inherited by the tasks the run spawns and is gone when the run returns.
+- A campaign that runs samples side by side declares an outer split to them
+  (`ParallelProfiles.with_outer_split`): each sample sees an active split and
+  an inner thread budget of at most its share of the thread pool.
+- The benchmark harness and tests force a plan with
+  `ParallelProfiles.with_forced_plan` (campaign route and width, RHS mode and
+  width, GRAM route, the pre-solve trial on or off, a pretend machine). The
+  harness's static baselines (`outer_threads`, `outer_process`, `inner_only`,
+  `outer_inner_static`) run the default RHS plan with the trial forced off.
+
+Outside those scopes the `SPACEAGORA_*` variables in the tables above are read
+as before. Setting `SPACEAGORA_PARALLEL_PROFILE=R0` forces a serial
+right-hand side; any other value only names the run in the telemetry.
 
 `R4`, `R5` and `R6`, the earlier adaptive generations (the outer-route bandit,
 persistent hints with a measured-reward width chooser, and the V2 switch on
-top of them), were removed together with those layers. Measurements recorded
-under them stay valid as history but cannot be reproduced from this source.
+top of them), were removed together with those layers, and the named profiles
+`R1` to `R3` with the environment overlay that carried them. Measurements
+recorded under them stay valid as history but cannot be reproduced from this
+source.
 
-Pre-solve RHS plan calibration is not part of any profile. It runs, unless
+Pre-solve RHS plan calibration runs, unless
 `SPACEAGORA_RHS_CALIBRATE=off`, on every run with more than one inner thread,
 some dynamic effectors and at least two active spacecraft
 (`_calibrate_rhs_plan_if_needed!` in `engine/rhs_calibration.jl`), and reuses
@@ -64,8 +67,9 @@ a cached result when one exists.
 
 ### The V2 switch
 
-`R7` sets `SPACEAGORA_PARALLEL_POLICY_V2`; the static profiles leave it off, so
-a paired comparison of `R3` against `R7` includes the switch. Under it:
+`SolverConfig(parallel=true)` turns on `SPACEAGORA_PARALLEL_POLICY_V2`; the
+harness's static modes leave it off, so a paired comparison of
+`outer_inner_static` against `predictive` includes the switch. Under it:
 
 - A Monte Carlo campaign defaults to the outer route that finishes it in fewer
   rounds of concurrent samples. The process route counts its affordable
@@ -99,7 +103,7 @@ a paired comparison of `R3` against `R7` includes the switch. Under it:
   threaded campaign's heap does not stall the next campaign's process
   dispatch.
 
-Whether these are faster than the static profiles depends on the workload, the
+Whether these are faster than the static modes depend on the workload, the
 launch configuration and the machine; the lab's recorded comparisons include
 slower cases as well as faster ones. Compare the routes for your workload and
 machine with `scripts/calibration/paired_profile_probe.jl` and
@@ -108,9 +112,9 @@ and keep the source revision, configuration, calibration state, the cold or
 warm distinction and the run records with any timing you report. Use paired
 measurements and their observed spread rather than a single number.
 
-### R7: threads first, a process pool when it earns its startup
+### Threads first, a process pool when it earns its startup
 
-`R7` runs a campaign's first wave of samples on this process's threads, one
+A parallel campaign runs a campaign's first wave of samples on this process's threads, one
 sample per thread. From that wave's rate it prices the rest of the campaign on
 threads. If that time is at least three times what starting the process pool
 costs, the pool starts in the background and its workers join the same queue.
@@ -199,9 +203,9 @@ and thermal samples, quaternion projection) add no saves of their own.
 
 ## Adaptive campaign routing (`threads=:auto`)
 
-`parallel=true` passes `threads=:auto` to the campaign runners under `R7`.
+`parallel=true` passes `threads=:auto` to the campaign runners.
 Passed directly, without the flag, `threads=:auto` uses the same dispatcher
-(see the R7 section above). In the fragment below,
+(see the section above). In the fragment below,
 `make_config_for_seed` and `args` stand for your own configuration code:
 
 ```julia
@@ -225,13 +229,14 @@ from the configuration. What the dispatcher does depends on the workload
 and the machine; nothing guarantees it picks the fastest route. These
 names are internal: they are not exported and may change without notice.
 
-While the adaptive route runs threaded workers, the runner sets
-`SPACEAGORA_OUTER_PARALLEL_ACTIVE=1` and, unless you exported one yourself, an
-`SPACEAGORA_INNER_THREAD_BUDGET` of `nthreads() ÷ workers`, so per-sample inner
-threading and the outer campaign split the thread pool instead of
-oversubscribing it. A nested adaptive campaign (an `:auto` campaign running
-inside another campaign's worker, where `SPACEAGORA_OUTER_PARALLEL_ACTIVE` is
-already set) yields to the enclosing split: it runs serially.
+While the adaptive route runs threaded workers, the runner declares an outer
+split to its samples with an inner thread budget of `nthreads() ÷ workers`
+(or the budget you exported in `SPACEAGORA_INNER_THREAD_BUDGET`, if narrower), so
+per-sample inner threading and the outer campaign split the thread pool instead of
+oversubscribing it. The split is a scoped value, not an environment variable: only
+the samples of that campaign see it. A nested adaptive campaign (an `:auto` campaign
+running inside another campaign's worker, or under
+`SPACEAGORA_OUTER_PARALLEL_ACTIVE=1`) yields to the enclosing split: it runs serially.
 
 The spherical-harmonics gravity SIMD batch runs on every right-hand-side
 evaluation rather than once per sample, and its own nested worker batch

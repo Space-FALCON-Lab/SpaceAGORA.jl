@@ -282,7 +282,7 @@ function _run_campaign_with_route_env(f, spec::MonteCarloSpec, plan;
         trace && println("[dispatch-trace] ensure_process_workers=$(round((start_ns - t_ensure) / 1e9; digits=3))s " *
             "workers=$(length(active_workers)) local_slots=$(local_slots) pool_size=$(length(worker_ids))")
         samples = if local_slots > 0
-            withenv(outer_split_env_pairs(local_slots)...) do
+            with_outer_split_share(split_share(local_slots)) do
                 _run_monte_carlo_mixed(f, spec.seeds, spec, active_workers, local_slots;
                                        class_sink=classes, take_sink=takes,
                                        ordinal_sink=ordinals,
@@ -325,15 +325,12 @@ function _run_campaign_with_route_env(f, spec::MonteCarloSpec, plan;
         return MonteCarloResult(samples, elapsed_s, length(active_workers) + local_slots;
                                 route=:process, local_slots=local_slots)
     end
-    env_pairs = Pair{String, String}["SPACEAGORA_OUTER_PARALLEL_ACTIVE" => "1"]
     # Split the thread pool between the outer workers and each sample's inner
     # parallelism instead of oversubscribing. An inherited budget is a ceiling
     # this split may lower, never one that outranks it: whoever set it did not
     # know how many samples would run beside each other. See
     # `capped_inner_thread_budget`.
     declared = capped_inner_thread_budget(plan.inner_thread_budget)
-    declared === nothing ||
-        push!(env_pairs, "SPACEAGORA_INNER_THREAD_BUDGET" => string(declared))
     # The budget each sample will actually resolve, traced beside the width.
     # A campaign that overstates it looks healthy in every other column --
     # same route, same width, same plan -- so without this the only symptom
@@ -342,7 +339,7 @@ function _run_campaign_with_route_env(f, spec::MonteCarloSpec, plan;
         "[dispatch-trace] threads dispatch workers=$(worker_count) " *
         "plan_budget=$(plan.inner_thread_budget) declared=$(declared === nothing ? "inherited" : string(declared)) " *
         "env_budget=$(get(ENV, "SPACEAGORA_INNER_THREAD_BUDGET", "<unset>"))")
-    result = withenv(env_pairs...) do
+    result = ParallelProfiles.with_outer_split(declared) do
         run_monte_carlo(f, spec)
     end
     worker_count > 1 && (_GC_DEBT[] = true)

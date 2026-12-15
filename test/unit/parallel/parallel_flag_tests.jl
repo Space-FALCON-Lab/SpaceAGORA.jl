@@ -4,22 +4,45 @@ using SpaceAGORA.SimulationModel
 
 # SolverConfig(parallel=true): the single user-facing switch for parallel
 # execution. It must (1) change nothing when off, (2) run a single simulation
-# and a campaign under the R7 profile scoped to the call, and (3) leave nested runs
-# inside an enclosing outer split alone.
+# and a campaign under the flag's policy, scoped to the call and never written
+# to the environment, and (3) leave nested runs inside an enclosing outer split
+# alone.
 
 const PF_SM = SpaceAGORA.SimulationModel
 const PF_SE = SpaceAGORA.SimulationEngine
 const PF_SC = SpaceAGORA.SimulationCampaigns
 const PF_PR = SpaceAGORA.ParallelProfiles
+const PF_POL = SpaceAGORA.SimulationModel.ParallelPolicy
 const PF_DiscreteCallback = SpaceAGORA.SimulationEngine.DiffEqBase.DiscreteCallback
 
-# Everything a parallel profile writes, plus the two outer-split variables.
-const PF_WATCHED_KEYS = sort!(unique!(vcat(
-    first.(PF_PR.profile_env_pairs(PF_PR.R7; preserve_existing = false)),
-    ["SPACEAGORA_INNER_THREAD_BUDGET"],
-)))
+# Every variable a parallel profile used to write, plus the outer-split budget:
+# the flag must leave all of them alone.
+const PF_WATCHED_KEYS = sort!([
+    "SPACEAGORA_PARALLEL_PROFILE", "SPACEAGORA_PERF_PARALLEL_BACKEND",
+    "SPACEAGORA_OUTER_PARALLEL_ACTIVE", "SPACEAGORA_PARALLEL_POLICY_ADAPTIVE",
+    "SPACEAGORA_DENSITY_CALLBACK_PARALLEL", "SPACEAGORA_CONTROL_CALLBACK_PARALLEL",
+    "SPACEAGORA_THERMAL_CALLBACK_PARALLEL", "SPACEAGORA_MULTIBODY_PARALLEL",
+    "SPACEAGORA_EFFECTOR_PARALLEL", "SPACEAGORA_RHS_BATCH_PARALLEL",
+    "SPACEAGORA_PARALLEL_POLICY_INNER_SCHEDULER", "SPACEAGORA_PARALLEL_POLICY_V2",
+    "SPACEAGORA_INNER_THREAD_BUDGET",
+])
 
 pf_env_snapshot() = Dict(k => get(ENV, k, nothing) for k in PF_WATCHED_KEYS)
+
+# What the policy layer resolves for the calling task: the settings the flag pins.
+pf_policy_view() = (
+    v2 = PF_POL.policy_v2_enabled(),
+    adaptive = PF_POL.adaptive_policy_enabled(),
+    outer = PF_POL.outer_parallel_active(),
+    scheduler = PF_POL.inner_scheduler_mode(),
+    modes = Tuple(PF_POL.policy_mode_env(name) for name in (
+        "SPACEAGORA_EFFECTOR_PARALLEL", "SPACEAGORA_RHS_BATCH_PARALLEL",
+        "SPACEAGORA_DENSITY_CALLBACK_PARALLEL", "SPACEAGORA_CONTROL_CALLBACK_PARALLEL",
+        "SPACEAGORA_MULTIBODY_PARALLEL")),
+    forces_serial = PF_SE._profile_forces_serial_rhs(),
+)
+const PF_FLAG_VIEW = (v2 = true, adaptive = true, outer = false, scheduler = :static,
+                      modes = ntuple(_ -> :auto, 5), forces_serial = false)
 
 function pf_config(; solver_config = nothing, n_sats::Int = 1, mission_s::Float64 = 30.0)
     planet = PF_SM.Earth()
@@ -57,15 +80,15 @@ function pf_config(; solver_config = nothing, n_sats::Int = 1, mission_s::Float6
     )
 end
 
-# A callback that records the environment the solve actually ran under, on its
-# first step. `sink` collects one snapshot per solve (a campaign has several).
+# A callback that records the policy the solve actually ran under, on its
+# first step. `sink` collects one view per solve (a campaign has several).
 function pf_env_probe(sink::Vector, lock_ = ReentrantLock())
     seen = Ref(false)
     condition = (u, t, integrator) -> !seen[]
     affect! = integrator -> begin
         seen[] = true
         lock(lock_) do
-            push!(sink, pf_env_snapshot())
+            push!(sink, pf_policy_view())
         end
         return nothing
     end
@@ -93,17 +116,12 @@ withenv(PF_ISOLATION...) do
     @test PF_SM.SolverConfig().parallel === false
     @test PF_SM.SolverConfig(parallel = true).parallel === true
     @test SpaceAGORA.SolverConfig === PF_SM.SolverConfig
-    # The flag's profile is R7, applied with preserve_existing=false.
-    @test PF_PR.PARALLEL_FLAG_PROFILE === PF_PR.R7
-    withenv("SPACEAGORA_PARALLEL_POLICY_V2" => "0") do
-        @test Dict(PF_PR.parallel_flag_env_pairs()) ==
-              Dict(PF_PR.profile_env_pairs(PF_PR.R7; preserve_existing = false))
-    end
+    @test !PF_PR.flag_policy_active()
 end
 
-@testset "parallel=false is the default path: same environment, bit-identical trajectory" begin
+@testset "parallel=false is the default path: same policy, bit-identical trajectory" begin
     let
-        before = pf_env_snapshot()
+        before = pf_policy_view()
         seen_nothing = Any[]
         seen_false = Any[]
         sol_nothing = run_simulation(pf_config(); return_solution = true,
@@ -114,39 +132,39 @@ end
         @test sol_nothing.t == sol_false.t
         @test sol_nothing.u == sol_false.u
         @test only(seen_nothing) == only(seen_false) == before
-        @test pf_env_snapshot() == before
+        @test before != PF_FLAG_VIEW
     end
 end
 
-@testset "parallel=true runs one simulation under R7 and restores the environment" begin
-    # Stale shell values the flag must override for the run and restore after.
+@testset "parallel=true runs one simulation under the flag's policy without touching ENV" begin
+    # Stale shell values the flag must override for the run.
     withenv("SPACEAGORA_PARALLEL_POLICY_V2" => "0",
+            "SPACEAGORA_PARALLEL_POLICY_INNER_SCHEDULER" => "dynamic",
+            "SPACEAGORA_EFFECTOR_PARALLEL" => "off",
+            "SPACEAGORA_PARALLEL_PROFILE" => "R0",
             "SPACEAGORA_OUTER_PARALLEL_ACTIVE" => nothing) do
         before = pf_env_snapshot()
         seen = Any[]
         sol_off = run_simulation(pf_config(); return_solution = true)
         sol_on = run_simulation(pf_config(solver_config = PF_SM.SolverConfig(parallel = true));
                                 return_solution = true, extra_callbacks = (pf_env_probe(seen),))
-        inside = only(seen)
-        expected = Dict(PF_PR.profile_env_pairs(PF_PR.R7; preserve_existing = false))
-        for (k, v) in expected
-            @test inside[k] == v
-        end
-        @test inside["SPACEAGORA_PARALLEL_POLICY_V2"] == "1"
+        @test only(seen) == PF_FLAG_VIEW
+        @test pf_policy_view() != PF_FLAG_VIEW
         @test pf_env_snapshot() == before
         # Same physics; the flag changes scheduling only (a one-satellite,
         # vacuum run threads nothing, so the answer is the same bits).
         @test sol_on.u[end] ≈ sol_off.u[end] rtol = 1e-9
 
-        # An exception inside the run still restores everything.
+        # An exception inside the run leaves no policy behind.
         @test_throws Exception run_simulation(
             pf_config(solver_config = PF_SM.SolverConfig(parallel = true));
             extra_callbacks = (pf_throwing_probe(),))
-        @test pf_env_snapshot() == before
+        @test !PF_PR.flag_policy_active()
         @test_throws ErrorException PF_SE._with_parallel_flag(true) do
-            @test ENV["SPACEAGORA_PARALLEL_POLICY_V2"] == "1"
+            @test pf_policy_view() == PF_FLAG_VIEW
             error("inside the flag scope")
         end
+        @test !PF_PR.flag_policy_active()
         @test pf_env_snapshot() == before
     end
 end
@@ -158,7 +176,7 @@ end
 
         seen = Any[]
         run_simulation(engine_on, pf_config(); extra_callbacks = (pf_env_probe(seen),))
-        @test only(seen)["SPACEAGORA_PARALLEL_POLICY_V2"] == "1"
+        @test only(seen) == PF_FLAG_VIEW
         @test pf_env_snapshot() == before
 
         # An explicit args.solver_config wins over the engine config, as it does
@@ -166,67 +184,32 @@ end
         seen_off = Any[]
         run_simulation(engine_on, pf_config(solver_config = PF_SM.SolverConfig(parallel = false));
                        extra_callbacks = (pf_env_probe(seen_off),))
-        @test only(seen_off)["SPACEAGORA_PARALLEL_POLICY_V2"] === nothing
+        @test !only(seen_off).v2
         seen_on = Any[]
         run_simulation(PF_SE.SimulationEngineConfig(),
                        pf_config(solver_config = PF_SM.SolverConfig(parallel = true));
                        extra_callbacks = (pf_env_probe(seen_on),))
-        @test only(seen_on)["SPACEAGORA_PARALLEL_POLICY_V2"] == "1"
-        @test pf_env_snapshot() == before
-
-        # The flag and a different explicit profile contradict each other.
-        conflicting = PF_SE.SimulationEngineConfig(parallel = PF_SE.ParallelConfig(profile = "R2"),
-                                                   solver = PF_SM.SolverConfig(parallel = true))
-        @test_throws ArgumentError run_simulation(conflicting, pf_config())
+        @test only(seen_on) == PF_FLAG_VIEW
         @test pf_env_snapshot() == before
     end
 end
 
-@testset "a nested parallel run keeps the enclosing split's environment" begin
+@testset "a nested parallel run keeps the enclosing split's settings" begin
     withenv("SPACEAGORA_OUTER_PARALLEL_ACTIVE" => "1",
             "SPACEAGORA_INNER_THREAD_BUDGET" => "2",
             "SPACEAGORA_PARALLEL_POLICY_V2" => nothing) do
-        before = pf_env_snapshot()
+        before = pf_policy_view()
         seen = Any[]
         run_simulation(pf_config(solver_config = PF_SM.SolverConfig(parallel = true));
                        extra_callbacks = (pf_env_probe(seen),))
         @test only(seen) == before
+        @test before.outer && !before.v2
         @test !PF_SE._parallel_flag_applies(true)
+        # The same holds inside a campaign's own split.
+        PF_PR.with_outer_split(1) do
+            @test !PF_SE._parallel_flag_applies(true)
+        end
     end
-end
-
-@testset "ParallelConfig(profile=...) expands the whole profile" begin
-    cfg_r7 = PF_SE.SimulationEngineConfig(parallel = PF_SE.ParallelConfig(profile = "R7"))
-    overrides = PF_SE._engine_env_overrides(cfg_r7)
-    for (k, v) in PF_PR.profile_env_pairs(PF_PR.R7; preserve_existing = false)
-        @test overrides[k] == v
-    end
-    @test overrides["SPACEAGORA_PARALLEL_POLICY_ADAPTIVE"] == "1"
-
-    # An explicit non-default field still overrides its profile value.
-    cfg_override = PF_SE.SimulationEngineConfig(parallel = PF_SE.ParallelConfig(
-        profile = "R7", density_callback_parallel_mode = "off", outer_parallel_active = true))
-    overrides = PF_SE._engine_env_overrides(cfg_override)
-    @test overrides["SPACEAGORA_DENSITY_CALLBACK_PARALLEL"] == "off"
-    @test overrides["SPACEAGORA_OUTER_PARALLEL_ACTIVE"] == "1"
-    @test overrides["SPACEAGORA_CONTROL_CALLBACK_PARALLEL"] == PF_PR.profile_config(PF_PR.R7).control_mode
-    @test overrides["SPACEAGORA_PARALLEL_POLICY_V2"] == "1"
-
-    # No profile: exactly the fixed set it always wrote.
-    overrides = PF_SE._engine_env_overrides(PF_SE.SimulationEngineConfig())
-    @test !haskey(overrides, "SPACEAGORA_PARALLEL_PROFILE")
-    @test !haskey(overrides, "SPACEAGORA_PARALLEL_POLICY_V2")
-    @test overrides["SPACEAGORA_OUTER_PARALLEL_ACTIVE"] == "0"
-    @test overrides["SPACEAGORA_PARALLEL_POLICY_ADAPTIVE"] == "0"
-    for key in ("SPACEAGORA_EFFECTOR_PARALLEL", "SPACEAGORA_RHS_BATCH_PARALLEL",
-                "SPACEAGORA_DENSITY_CALLBACK_PARALLEL", "SPACEAGORA_CONTROL_CALLBACK_PARALLEL",
-                "SPACEAGORA_THERMAL_CALLBACK_PARALLEL")
-        @test overrides[key] == "auto"
-    end
-
-    # An unknown profile is an error rather than a silently ignored string.
-    @test_throws ArgumentError PF_SE._engine_env_overrides(
-        PF_SE.SimulationEngineConfig(parallel = PF_SE.ParallelConfig(profile = "R9")))
 end
 
 @testset "campaigns take the flag" begin
@@ -239,17 +222,17 @@ end
 
         # run_monte_carlo: the keyword.
         result = run_monte_carlo(1:3; parallel = true, route_tuning = no_pool) do seed
-            (seed, get(ENV, "SPACEAGORA_PARALLEL_POLICY_V2", ""))
+            (seed, PF_POL.policy_v2_enabled(), PF_POL.adaptive_policy_enabled())
         end
         @test length(result.successful) == 3
-        @test all(s -> s.value[2] == "1", result.successful)
+        @test all(s -> s.value[2] && s.value[3], result.successful)
         @test pf_env_snapshot() == before
         # Without it, nothing changes: serial, no flag environment.
         result = run_monte_carlo(1:2) do seed
-            get(ENV, "SPACEAGORA_PARALLEL_POLICY_V2", nothing)
+            PF_POL.policy_v2_enabled()
         end
         @test result.threads == 1
-        @test all(s -> s.value === nothing, result.successful)
+        @test all(s -> s.value === false, result.successful)
         @test_throws ArgumentError run_monte_carlo(identity, 1:2; parallel = true, threads = 2)
         @test_throws ArgumentError run_monte_carlo(identity, 1:2; parallel = true, threads = 1)
         @test run_monte_carlo(identity, 1:2; threads = 1).threads == 1
@@ -262,7 +245,7 @@ end
                                             extra_callbacks = (probe,))
         @test length(result.successful) == 2
         @test !isempty(seen)
-        @test all(s -> s["SPACEAGORA_PARALLEL_POLICY_V2"] == "1", seen)
+        @test all(s -> s.v2 && s.adaptive, seen)
         @test pf_env_snapshot() == before
         @test_throws ArgumentError run_constellation_ensemble(args_on; threads = 2)
 
@@ -270,7 +253,7 @@ end
         seen_off = Any[]
         result = run_constellation_ensemble(args_off; extra_callbacks = (pf_env_probe(seen_off),))
         @test result.threads == 1
-        @test all(s -> s["SPACEAGORA_PARALLEL_POLICY_V2"] === nothing, seen_off)
+        @test all(s -> !s.v2, seen_off)
 
         # Members that disagree are an error.
         @test PF_SC._campaign_parallel_flag([args_on, args_on]) === true
@@ -279,15 +262,14 @@ end
     end
 end
 
-@testset "the profile machinery is internal, not exported" begin
+@testset "the routing machinery is internal, not exported" begin
     exported = Set(names(SpaceAGORA))
-    for sym in (:ParallelProfile, :ParallelProfileConfig, :parse_parallel_profile,
-                :parallel_profile_name, :profile_config, :profile_env_pairs, :with_parallel_profile,
-                :OuterRouteFeatures, :OuterRouteTuning,
-                :campaign_route_features)
+    for sym in (:ParallelProfile, :profile_env_pairs, :with_parallel_profile, :ParallelConfig,
+                :OuterRouteFeatures, :OuterRouteTuning, :campaign_route_features)
         @test !(sym in exported)
     end
-    @test isdefined(SpaceAGORA.ParallelProfiles, :with_parallel_profile)
+    @test isdefined(SpaceAGORA.ParallelProfiles, :with_flag_policy)
+    @test !isdefined(SpaceAGORA.ParallelProfiles, :profile_env_pairs)
     @test :SolverConfig in exported
 end
 

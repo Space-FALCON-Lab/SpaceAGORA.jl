@@ -52,12 +52,12 @@ function main()
     # Warm-up: JIT the RHS/solver stack on a throwaway short solve of the same
     # case before the timed/dumped solve, same reasoning as the harness's own
     # warm-up requirement (see paper_parallelization_benchmarks/CASES.md).
-    withenv(envpairs...) do
+    ppc_with_envpairs(mode, envpairs) do
         SimulationEngine.run_simulation(args; isolate_state=true, return_solution=true)
     end
     println("warmed"); flush(stdout)
 
-    timed = withenv(envpairs...) do
+    timed = ppc_with_envpairs(mode, envpairs) do
         @timed SimulationEngine.run_simulation(
             args; isolate_state=false, return_solution=true, return_solver_metadata=true
         )

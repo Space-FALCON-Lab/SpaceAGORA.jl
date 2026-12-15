@@ -2242,27 +2242,28 @@ end
     withenv("SPACEAGORA_INNER_THREAD_BUDGET" => nothing, "SPACEAGORA_OUTER_PARALLEL_ACTIVE" => nothing) do
         # ── threads=:auto Monte Carlo: route selection and env split ──────────
         n_seeds = 6
-        inner_budget_seen = Vector{String}(undef, n_seeds)
-        outer_active_seen = Vector{String}(undef, n_seeds)
+        inner_budget_seen = Vector{Int}(undef, n_seeds)
+        outer_active_seen = Vector{Bool}(undef, n_seeds)
         runner = seed -> begin
-            inner_budget_seen[seed] = get(ENV, "SPACEAGORA_INNER_THREAD_BUDGET", "")
-            outer_active_seen[seed] = get(ENV, "SPACEAGORA_OUTER_PARALLEL_ACTIVE", "")
+            inner_budget_seen[seed] = SimulationModel.ParallelPolicy.effective_inner_thread_budget()
+            outer_active_seen[seed] = SimulationModel.ParallelPolicy.outer_parallel_active()
             seed * 10
         end
         res1 = SimulationCampaigns.run_monte_carlo(runner, 1:n_seeds; threads=:auto)
         @test res1 isa SimulationCampaigns.MonteCarloResult
         @test length(res1.successful) == n_seeds
         @test [s.value for s in res1.samples] == [10, 20, 30, 40, 50, 60]
-        # The campaign's env overrides are scoped to the campaign run.
+        # The campaign's split is scoped to the campaign run.
         @test isempty(get(ENV, "SPACEAGORA_INNER_THREAD_BUDGET", ""))
+        @test !SimulationModel.ParallelPolicy.outer_parallel_active()
 
         expected_workers = Threads.nthreads() > 1 ? min(n_seeds, Threads.nthreads()) : 1
         @test res1.threads == expected_workers
         if Threads.nthreads() > 1
             # The planner declares each sample at most its share of the pool.
             share = max(1, fld(Threads.nthreads(), expected_workers))
-            @test all(b -> 1 <= parse(Int, b) <= share, inner_budget_seen)
-            @test all(==("1"), outer_active_seen)
+            @test all(b -> 1 <= b <= share, inner_budget_seen)
+            @test all(outer_active_seen)
         end
 
         # Caller-provided route features are patched with the actual sample count.

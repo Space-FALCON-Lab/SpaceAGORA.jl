@@ -18,22 +18,62 @@ The settings are read in
 
 | Setting | Default | Meaning |
 |---|---|---|
-| `SPACEAGORA_GRAM_ISOLATED_POOL` | `auto` | `auto` uses the pool only when the batch size, pool width and wind-history checks allow it and Julia has more than one thread. `off` keeps the locked route. `on` accepts independent instance histories. |
-| `SPACEAGORA_GRAM_ISOLATED_POOL_THRESHOLD` | `1024` | Minimum number of items in one callback batch that actually reach native GRAM before `auto` pools them. |
-| `SPACEAGORA_GRAM_ISOLATED_POOL_MAX_WORKERS` | `min(4, Threads.nthreads())` | Maximum number of worker instances; the pool needs at least two. |
+| `SPACEAGORA_GRAM_ISOLATED_POOL` | `auto` | `auto` times the pool against the locked route in the run (below) when the batch has at least two native items, the wind-history checks allow it and Julia has more than one thread. `off` keeps the locked route. `on` always pools and accepts independent instance histories. |
 
-These defaults came from a nominal-wind study and do not promise a speedup
-elsewhere; each extra instance also holds its own native memory. The threshold
-counts native calls, not configured spacecraft: items that return vacuum or use
-the above-interface density approximation do not justify building a native
-pool. The pooled native call applies the same `-30.0` m altitude floor as the
-locked scalar path.
+Under `auto` the callback keeps one `ParallelPolicy.TimedChoice` per
+power-of-two bucket of native items. The sample for a route is the whole step:
+the wall time from one callback entry to the next, so costs outside the batch
+(clone construction, memory pressure) count. The first two samples after each
+route switch are discarded (first calls on cold clones), then it takes five of
+the locked route and five of the pool. The pool is kept only if its median is at
+least 10% faster and the saving over the projected remaining steps repays three
+times the pool's build time (measured when the pool is built; before that,
+0.05 s per clone, measured on trx50). Before building the pool at all, the
+trial requires the locked route's projected remaining time to be at least three
+estimated builds; a run that cannot be projected (no end time) stays locked.
+The projection is the mission-time rate so far extended to the end of the
+integration span. Switching routes between steps changes no result: with
+nominal winds and no history dependence the clones and the shared instance
+return bit-identical values. The trial is not repeated after the decision, and a
+run whose batch size crosses a bucket edge alternates between two verdicts. Each
+extra instance holds its own native memory. Native items are counted, not
+configured spacecraft: items that return vacuum or use the above-interface
+density approximation do not justify building a native pool. The pooled native
+call applies the same `-30.0` m altitude floor as the locked scalar path. The
+look-ahead refresh path does not run the trial and keeps the locked route under
+`auto`.
+
+### Earned start of the process service
+
+`SPACEAGORA_GRAM_PROCESS_POOL` defaults to `auto`. Once a bucket's trial has
+decided, the callback projects the run's remaining GRAM time: the decided
+route's median step time times the remaining batches, where remaining batches
+are `(t_end - t) / (t - t_start)` times the batches so far in mission time. It
+starts the process service in the background when that is at least 3 times the
+estimated startup, and never waits for it. The estimate is 0 if the pool
+already has the configured number of workers with this model installed, else
+the last startup measured in the process for that width, else
+`9.0 + 1.15 W` seconds, measured on trx50
+(`data/raw/gram_pool_cold_start_20261211` in the paper repository; install is
+sequential at about 1 s per worker). The width `W` is
+`SPACEAGORA_GRAM_PROCESS_POOL_WORKERS`, capped by the memory model. When the
+workers are ready the bucket's trial restarts with the decided route and
+`:process`, timed on the same whole-step metric, and keeps the process service only if it is at least 10% faster.
+Workers that lose stay up until exit. A short run never starts a pool. Values
+are bit-identical on every route. `on`, `off` and a forced plan keep their
+meaning; the per-stage RHS prefill follows the route of the step's trial (see
+"Per-stage sampling").
+
+Mars needs a libGRAM whose instances are safe to run concurrently. The library
+proves it by exporting `gram_thread_safe_instances` returning 1;
+`SPACEAGORA_GRAM_MARS_THREAD_SAFE_LIB=1` asserts it for a library that does
+not. Other planets need nothing.
 
 The density callback asks for the pool's width with `lock_free=true`. That
 skips the 16-thread minimum budget the shared-lock path uses for native GRAM
 (`SPACEAGORA_DENSITY_CALLBACK_AUTO_THREAD_MIN_BUDGET`), so the pool is
 reachable with fewer than 16 threads. It is still bounded by the available
-thread budget, the worker cap and its other eligibility checks.
+thread budget and its other eligibility checks.
 
 ## Wind history and identity
 
@@ -65,7 +105,8 @@ byte comparison.
 | Density callback batch (`density_callbacks/runtime.jl`) | Evaluates eligible batches through the isolated pool, falling back to the locked route. |
 | Vacuum-predicted look-ahead cache (`SPACEAGORA_VACUUM_GRAM_CACHE`) | Builds its own knots with scalar calls on the shared model. The callback's staged density batch is a separate operation. |
 | GRAM track cache (`SPACEAGORA_GRAM_TRACK_CACHE`) | Its fallback can use the pool when the GRAM driver lacks a native `generate_trajectory`; the native trajectory path is a locked call. |
-| Constellation RHS aerodynamic sampling | Uses the model chosen by `_density_model_for_sat`, not this pool. |
+| Per-stage RHS prefill (`SPACEAGORA_DENSITY_FREEZE_PER_STEP=off`) | Batches every spacecraft's stage query and evaluates it on the route of the current step's trial: pool, process service, or serial. See "Per-stage sampling". |
+| Constellation RHS aerodynamic sampling without a prefill | Uses the model chosen by `_density_model_for_sat`, not this pool. |
 
 Two other instance-isolation controls serve different callers:
 
@@ -78,6 +119,33 @@ Two other instance-isolation controls serve different callers:
 
 Model-scoped scalar locks are not counted in the shared native-lock counters,
 so a small shared-lock total does not by itself show a speedup.
+
+## Per-stage sampling
+
+With `SPACEAGORA_DENSITY_FREEZE_PER_STEP=off` every RHS evaluation queries
+GRAM. The density callback still fires at each accepted step in this mode, so
+its trial keeps running; it hands the step a route (`serial`, `pool`,
+`process`) and its sample is the whole step, stages included. The RHS prefill
+(`_rhs_gram_prefill_route`) reads that route, batches all spacecraft's stage
+queries and evaluates them through the same entry
+(`_gram_isolated_pool_batch_eval!` or the process service). On `serial`, or
+when the pool is ineligible (history-dependent mean or winds, a library whose
+instances are not concurrency-safe, per-satellite instances, track or vacuum
+cache), each spacecraft queries GRAM from its own RHS as before. Results are
+bit-identical across the routes.
+
+Arms for the per-stage benchmark gate (all with
+`SPACEAGORA_DENSITY_FREEZE_PER_STEP=off`):
+
+| Arm | Settings |
+|---|---|
+| default | none (the trial chooses) |
+| serial | `SPACEAGORA_GRAM_ISOLATED_POOL=off` and `SPACEAGORA_GRAM_PROCESS_POOL=off` |
+| persat | `SPACEAGORA_GRAM_PER_SAT_INSTANCES=1`, `SPACEAGORA_GRAM_LOCK_SCOPE=model`, pools off as above |
+| prefill pool | `SPACEAGORA_GRAM_ISOLATED_POOL=on`, `SPACEAGORA_GRAM_PROCESS_POOL=off` |
+
+The per-satellite instances and `GRAM_LOCK_SCOPE` stay until the prefill pool
+is shown to match persat on Mars at 64, 256 and 1024 spacecraft.
 
 ## Benchmark configuration and interpretation
 

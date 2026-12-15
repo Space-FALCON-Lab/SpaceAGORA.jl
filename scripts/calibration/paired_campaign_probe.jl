@@ -3,7 +3,7 @@
 # Paired in-process A/B between two routing profiles on a MONTE CARLO CAMPAIGN.
 #
 #   julia --project=. --threads=12 scripts/calibration/paired_campaign_probe.jl \
-#       --cases=montecarlo_mars_aerobraking --a=full_smart --b=outer_inner_static \
+#       --cases=montecarlo_mars_aerobraking --a=predictive --b=outer_inner_static \
 #       --mc-samples=64 --pairs=15
 #
 # scripts/calibration/paired_profile_probe.jl compares single simulations. This probe runs
@@ -37,7 +37,7 @@ using Distributed
 
 # ── CLI ───────────────────────────────────────────────────────────────────────
 cases      = ["montecarlo_mars_aerobraking"]
-a_name     = "full_smart"
+a_name     = "predictive"
 b_name     = "outer_inner_static"
 pairs      = 15
 mc_samples = 64
@@ -55,13 +55,12 @@ profile    = "smoke"
 # assess settling before interpreting the timed pairs as steady-state routing.
 warm_campaigns = 1
 # --src-runner dispatches each campaign through the SHIPPED campaign runner,
-# SimulationCampaigns.run_monte_carlo(threads=:auto), instead of the harness's
+# SimulationCampaigns.run_monte_carlo, instead of the harness's
 # own batch dispatcher. The harness resolves a route and then runs the batch
-# itself, so it never exercises the runner's split selector, its in-campaign
-# split race, or its process pool. Adaptive modes only. Each arm keeps its own
-# OuterRouteState, passed explicitly, so no swapping is needed.
+# itself, so it never exercises the runner's campaign planner or its
+# process pool. Adaptive modes only.
 src_runner = false
-# --trace-route: with --src-runner, print the route and split width the
+# --trace-route: with --src-runner, print the plan the
 # shipped runner chose for every campaign (OuterRouteTuning(trace=true)).
 trace_route = false
 cold_calib = false
@@ -117,38 +116,8 @@ end
 
 # Per-arm outer-route history.
 #
-# Both arms run in one process and the campaign router keeps ONE bandit state
-# (SimulationCampaigns._CAMPAIGN_OUTER_ROUTE_STATE) keyed by a signature that
-# carries no profile token. Left shared, arm A's route observations become arm
-# B's history and the reverse: an R6 process campaign would tell R5's selector
-# that process beats threads, and R5's threads campaigns would feed R6. Each arm
-# gets its own history, swapped into the global state around its campaign and
-# copied back out afterwards, so a pair compares two policies each learning
-# from its own campaigns only -- which is what repeated real campaigns do.
-const _ARM_ROUTE_HISTORY = Dict{String, Dict{String, Dict{Symbol, SpaceAGORA.ParallelProfiles.OuterRouteStats}}}()
-
-function _with_arm_route_state(f, arm::String)
-    st = SpaceAGORA.SimulationCampaigns._CAMPAIGN_OUTER_ROUTE_STATE
-    mine = get!(_ARM_ROUTE_HISTORY, arm) do
-        Dict{String, Dict{Symbol, SpaceAGORA.ParallelProfiles.OuterRouteStats}}()
-    end
-    lock(st.lock) do
-        empty!(st.history)
-        merge!(st.history, mine)
-    end
-    try
-        return f()
-    finally
-        lock(st.lock) do
-            empty!(mine)
-            merge!(mine, st.history)
-        end
-    end
-end
-
 # ── Production-path runner (--src-runner) ─────────────────────────────────────
 
-const _ARM_ROUTE_STATE = Dict{String, SpaceAGORA.ParallelProfiles.OuterRouteState}()
 const _SRC_WORKERS_READY = Set{Int}()
 const _PPC_FILES = ("cli.jl", "modes.jl", "cases.jl", "trajectory_parity.jl",
                     "reporting.jl", "execution.jl")
@@ -181,13 +150,10 @@ function run_campaign_src(case_name::String, mode_name::String,
     cold_calib && _drop_calibration_memo!()
     seeds = [cfg.worker_seed + i - 1 for i in 1:mc_samples]
     base_seed = cfg.worker_seed
-    # outer_tasks=1: the runner sets SPACEAGORA_OUTER_PARALLEL_ACTIVE itself
+    # outer_tasks=1: the runner marks the run as inside an outer split itself
     # around its threaded workers, and refuses to route at all if it finds the
     # flag already set.
     env_pairs = ppc_mode_env_pairs(mode, cfg; outer_tasks=1)
-    state = get!(_ARM_ROUTE_STATE, mode_name) do
-        SpaceAGORA.ParallelProfiles.OuterRouteState()
-    end
     # On a Distributed worker the sample applies the mode env itself (one
     # thread there, so mutating ENV is safe); on the coordinator the campaign
     # is already inside it, and per-sample withenv under Threads.@spawn is not.
@@ -209,10 +175,14 @@ function run_campaign_src(case_name::String, mode_name::String,
         trace_route && println("  [$(mode_name)] campaign start")
         SC = SpaceAGORA.SimulationCampaigns
         result = if mode.backend == "auto"
-            SC.run_monte_carlo(sample, seeds; threads=:auto, route_features=features,
-                               route_state=state, route_tuning=tuning)
+            SC.run_monte_carlo(sample, seeds; route_features=features,
+                               route_tuning=tuning)
         elseif mode.backend == "threads"
-            SC.run_monte_carlo(sample, seeds; threads=Threads.nthreads())
+            # run_monte_carlo(threads=) is ignored now; force the route instead.
+            plan = (route=:threads, threads=Threads.nthreads(), inner_thread_budget=1, record=false,
+                    split_race=false, split_candidates=Int[])
+            SC._run_campaign_with_route_env(
+                sample, SC.MonteCarloSpec(seeds=seeds, threads=Threads.nthreads(), fail_fast=false), plan)
         else
             # Pinned process route through the SHIPPED pool, at the probe's
             # worker count: the reference the adaptive arm's process choice is
@@ -247,13 +217,11 @@ function run_campaign(case_name::String, mode_name::String,
     cfg, over = make_cfg(mode_name, calib_path)
     cfg = _ppc_with(cfg; worker_case=case_name)
     cold_calib && _drop_calibration_memo!()
-    return _with_arm_route_state(mode_name) do
-        withenv((k => v for (k, v) in over)...) do
-            batch = ppc_run_sample_batch(CATALOG[case_name], cfg, SPECS[mode_name], mc_samples)
-            all(r -> r.success, batch.results) ||
-                error("campaign failed on $(case_name)/$(mode_name)")
-            return Float64(batch.batch_wall_time_s)
-        end
+    return withenv((k => v for (k, v) in over)...) do
+        batch = ppc_run_sample_batch(CATALOG[case_name], cfg, SPECS[mode_name], mc_samples)
+        all(r -> r.success, batch.results) ||
+            error("campaign failed on $(case_name)/$(mode_name)")
+        return Float64(batch.batch_wall_time_s)
     end
 end
 

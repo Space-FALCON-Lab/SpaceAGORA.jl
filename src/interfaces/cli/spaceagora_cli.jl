@@ -18,7 +18,6 @@ const CHILD_PROJECT = joinpath(REPO_ROOT, "examples")
 const EXAMPLES_DIR = joinpath(REPO_ROOT, "examples")
 const TELEMETRY_LAUNCHER = joinpath(REPO_ROOT, "benchmarks", "studies", "telemetry_orbit_accuracy_study.jl")
 const PERF_RUNTIME_LAUNCHER = joinpath(REPO_ROOT, "benchmarks", "studies", "performance_runtime_analysis.jl")
-const SMART_LADDER_LAUNCHER = joinpath(REPO_ROOT, "benchmarks", "studies", "performance_smart_parallel_ladder.jl")
 
 include(joinpath(@__DIR__, "assets.jl"))
 
@@ -54,7 +53,6 @@ function _print_usage(io::IO=stdout)
     println(io, "  spaceagora visualize --run=<results dir or bundle prefix> [--out=<html>] [--max-frames=<n>] [--frame=inertial|planet_fixed] [--texture=best|4k|8k] [--trail-orbits=<n>] [--model=<id>=<stl|obj|glb>] [--model-scale=<m per unit>] [--model-center=0|1] [--ensemble]")
     println(io, "  spaceagora telemetry [quick|full|smoke] [--output-dir=<dir>] [--enforce=0|1] [--plots=0|1] [--print-only]")
     println(io, "  spaceagora benchmark runtime-analysis [quick|full|smoke] [--output-dir=<dir>] [--print-only]")
-    println(io, "  spaceagora benchmark smart-parallel-ladder [quick|full|smoke] [--output-dir=<dir>] [--print-only]")
     println(io, "  spaceagora assets check")
     println(io, "  spaceagora assets list")
     println(io, "  spaceagora assets fetch --preset=<id> --version=<version>")
@@ -289,7 +287,7 @@ function _run_telemetry(args::Vector{String}; io::IO=stdout, errio::IO=stderr)::
 end
 
 function _run_benchmark(args::Vector{String}; io::IO=stdout, errio::IO=stderr)::Int
-    isempty(args) && throw(ArgumentError("benchmark requires a mode: runtime-analysis or smart-parallel-ladder."))
+    isempty(args) && throw(ArgumentError("benchmark requires a mode: runtime-analysis."))
     mode = first(args)
     tail = args[2:end]
     output_dir = ""
@@ -310,21 +308,8 @@ function _run_benchmark(args::Vector{String}; io::IO=stdout, errio::IO=stderr)::
             end
         end
         push!(env_pairs, "SPACEAGORA_PERF_OUTDIR" => output_dir)
-    elseif mode == "smart-parallel-ladder"
-        launcher = SMART_LADDER_LAUNCHER
-        output_dir = joinpath(REPO_ROOT, "output", "performance", "smart_parallel_ladder")
-        for arg in tail
-            if _starts_with(arg, "--output-dir=")
-                output_dir = abspath(_value_after_equals(arg, "--output-dir="))
-            elseif arg == "--print-only"
-                print_only = true
-            else
-                push!(script_args, arg)
-            end
-        end
-        push!(env_pairs, "SPACEAGORA_SMART_LADDER_OUTDIR" => output_dir)
     else
-        throw(ArgumentError("Unsupported benchmark mode '$mode'. Use runtime-analysis or smart-parallel-ladder."))
+        throw(ArgumentError("Unsupported benchmark mode '$mode'. Use runtime-analysis."))
     end
     mkpath(output_dir)
     return _run_subprocess(launcher, script_args; env_pairs=env_pairs, print_only=print_only, io=io, errio=errio)

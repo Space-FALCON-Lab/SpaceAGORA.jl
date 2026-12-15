@@ -345,6 +345,39 @@ end
     PP._destroy_persistent_foreach_scope!(PP._active_policy_scope_id())
 end
 
+# A harmonics-only stack opens exactly one region per call, the harmonics batch,
+# and the fused finish must not make the RHS share a boxed variable between
+# workers: a closure that assigned a name the unfused branch also assigns
+# (`totals`) turned the totals matrix into an untyped `Core.Box` read by every
+# worker, which measured 1.5x to 2x slower on 4096-spacecraft vacuum rows.
+@testset "Fused harmonics RHS opens one region and boxes nothing" begin
+    planet = Earth()
+    gravity_file = joinpath(normpath(joinpath(@__DIR__, "..", "..", "..")),
+        "data", "planets", "gravity", "EarthGGM05C.csv")
+    model = GravitationalHarmonicsModel(6, 6, gravity_file, planet)
+    n = 16
+    args = _rhs_direct_assembly_config(n_sats=n, effectors=(model,))
+    u = RHSDA_SE.build_initial_conditions(args)
+    plan = (
+        mode=:flat_constellation_effector_queue, allotment=max(2, Threads.nthreads()),
+        scheduler=:static, dominant_axis=:flat_effector, policy_applied=false,
+        effector_decision=(use_threads=false, allotment=1, mode=:off, policy_applied=false),
+    )
+    p = ODEParams(n_sats=n, args=args)
+    p.is_active .= true
+    p.shared_buffers.rhs_region_tuning[] = true
+    RHSDA_SE._spacecraft_dynamics_flat_constellation_effector_queue!(
+        fill!(zero(u), 99.0), u, p, 30.0, plan; rhs_kind=:full)
+    opened = collect(keys(p.shared_buffers.rhs_region_tuners))
+    @test length(opened) == 1 && only(opened) in (:rhs_harmonics_batch, :rhs_harmonics_batch_spin)
+
+    # The keyword method's body lives in a separate function.
+    body = Base.bodyfunction(only(methods(RHSDA_SE._spacecraft_dynamics_flat_constellation_effector_queue!)))
+    @test !any(ci -> any(st -> occursin("Core.Box", string(st)), ci.code), code_lowered(body))
+    SpaceAGORA.SimulationModel.ParallelPolicy._destroy_persistent_foreach_scope!(
+        SpaceAGORA.SimulationModel.ParallelPolicy._active_policy_scope_id())
+end
+
 # The same holds when the last pre-pass is not alone: drag, SRP and third-body
 # forces feed the fused harmonics region, and with no harmonics model the aero
 # pre-pass carries the finish. The reference composes the unfused pieces (both

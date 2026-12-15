@@ -2792,17 +2792,20 @@ function _spacecraft_dynamics_flat_constellation_effector_queue!(
                 debug_control, direct_stride, rhs_kind, num_sats))
             finish_slice! = (item_start, item_end, n_items) -> begin
                 c = fused[]
+                # `slice_totals`, not `totals`: the unfused branch below assigns
+                # `totals` in this scope, so the same name here would make the
+                # closure share one boxed, untyped variable across all workers.
                 work_items = c.p.shared_buffers.rhs_flat_work_items[]
-                totals = c.p.shared_buffers.rhs_flat_effector_totals[]
+                slice_totals = c.p.shared_buffers.rhs_flat_effector_totals[]
                 lo = item_start == 1 ? 1 : work_items[item_start - 1] + 1
                 hi = item_end == n_items ? c.num_sats : work_items[item_end]
                 _reduce_flat_effector_slots_range!(
-                    totals, c.p.shared_buffers.rhs_flat_effector_partials[], c.dynamic_effectors,
+                    slice_totals, c.p.shared_buffers.rhs_flat_effector_partials[], c.dynamic_effectors,
                     nothing, c.p.is_active, lo, hi,
                 )
                 for i in lo:hi
                     _assemble_flat_satellite!(
-                        c.sc_du, c.sc_state, c.du_data, c.u_data, c.p, c.t, totals, c.spacecraft,
+                        c.sc_du, c.sc_state, c.du_data, c.u_data, c.p, c.t, slice_totals, c.spacecraft,
                         c.debug_control, c.direct_stride, c.rhs_kind, i,
                     )
                 end

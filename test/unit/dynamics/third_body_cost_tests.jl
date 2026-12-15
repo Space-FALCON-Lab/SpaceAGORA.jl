@@ -152,6 +152,25 @@ end
         end
     end
 
+    @testset "body-fixed frame names are resolved once per planet" begin
+        for (name, frame) in (("Mars", "IAU_MARS"), ("Venus", "IAU_VENUS"), ("Titan", "IAU_TITAN"),
+                              ("Moon", "MOON_PA_DE421"), ("Earth", "ITRF93"),
+                              ("Vesta", "IAU_VESTA"))   # not in the table: built on demand
+            @test EM._spice_body_fixed_frame((name = name,)) == frame
+        end
+
+        frame_many(planet, n) = begin
+            last = EM._spice_body_fixed_frame(planet)
+            for _ in 2:n
+                last = EM._spice_body_fixed_frame(planet)
+            end
+            last
+        end
+        mars = (name = "Mars",)
+        frame_many(mars, 2)
+        @test @allocated(frame_many(mars, 4096)) == 0
+    end
+
     @testset "planet-frame lookup is consulted once per evaluation, not once per spacecraft" begin
         planet = Earth()
         mktempdir() do dir

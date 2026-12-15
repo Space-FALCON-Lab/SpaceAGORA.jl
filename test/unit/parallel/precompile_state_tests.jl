@@ -60,6 +60,7 @@ topology_at_load = SpaceAGORA.ParallelProfiles._TOPOLOGY_CACHE[]
 
 # The workload, exactly as the precompile block runs it, then its reset.
 SpaceAGORA._run_spaceagora_precompile_workload()
+SpaceAGORA._run_spice_precompile_workload()
 SpaceAGORA._warm_campaign_entry()
 SpaceAGORA.SimulationCampaigns._warm_campaign_dispatchers()
 filled = SpaceAGORA.ParallelProfiles._TOPOLOGY_CACHE[] !== nothing

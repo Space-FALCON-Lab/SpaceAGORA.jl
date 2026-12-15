@@ -106,7 +106,7 @@ than through `test/smoke/runtests.jl`.
     under coverage;
   - suite 02 includes `native_probe_reporting_tests.jl`, and starts
     `coverage_threaded_probes.jl` only under `--code-coverage=user`; that file
-    in turn includes the GRAM construction and density-service probes;
+    in turn includes the GRAM construction, density-service and process-route probes;
   - `gram_perturbation_walk_probes.jl` has no driver; its header says how to
     run it.
 

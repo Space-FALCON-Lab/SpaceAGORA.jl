@@ -160,7 +160,7 @@ function main()
         for i in (GW_ORDER == "reverse" ? (GW_SAMPLES:-1:1) : (1:GW_SAMPLES))
             seed = cfg.worker_seed + i
             t0 = time()
-            sol = withenv(ppc_mode_env_pairs(mode, cfg)...) do
+            sol = ppc_with_mode(mode, cfg) do
                 args = sample_config(cfg, i, seed)
                 aligned = SimulationEngine._with_density_model_epoch(args)
                 aligned.environment_model.density_model === args.environment_model.density_model ||

@@ -133,7 +133,7 @@ end
 
 @testset "R6 coverage: RHS calibration buckets, env guards and store parsing" begin
     for (n, bucket) in ((1, "1"), (3, "2_4"), (6, "5_8"), (12, "9_16"), (20, "17_32"),
-                        (40, "33_64"), (100, "65_128"), (200, "129_256"), (300, "257p"))
+                        (40, "33_64"), (100, "65_128"), (200, "129_256"), (257, "257"), (1024, "1024"), (4096, "4096"))
         @test _R6_SE._calib_sat_bucket(n) == bucket
     end
 

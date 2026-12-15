@@ -225,7 +225,10 @@ end
     n <= 64  && return "33_64"
     n <= 128 && return "65_128"
     n <= 256 && return "129_256"
-    return "257p"
+    # Exact above 256: the 1024 and 4096 spacecraft shapes hold opposite verdicts
+    # (data/raw/policy_structural_vs_timing_20261211), so an open-ended bucket
+    # replays one for the other at a measured 2.2x cost.
+    return string(n)
 end
 
 # ── Signature ─────────────────────────────────────────────────────────────────
@@ -266,16 +269,24 @@ _rhs_calib_density_token(density_model)::String = string(nameof(typeof(density_m
 # and ran 18-51% behind the plan a fresh sweep would have chosen.
 #
 # Any value never used before invalidates everything written before it; the
-# date of the change is a convenient one. `2026-09-23` post-dates every store
-# written by earlier code, including the TRX50 snapshots of 2026-09-18 and
-# 2026-09-22 and the default plan's 64-spacecraft-per-worker flat floor.
-const _RHS_CALIB_CODE_TOKEN = "2026-09-23"
+# date of the change is a convenient one. `2026-12-11` post-dates every store
+# written before the once-per-step GRAM sampling default, the sampling-mode term
+# and the exact spacecraft bucket above 256.
+const _RHS_CALIB_CODE_TOKEN = "2026-12-11"
+
+# Whether the RHS reads density frozen once per accepted step or samples it at
+# every stage. Native GRAM inside the RHS costs a lock-serialised query per
+# stage in one mode and a buffer read in the other, so a verdict measured under
+# one does not carry over to the other.
+@inline _rhs_calib_sampling_token(freeze_per_step::Bool)::String =
+    freeze_per_step ? "frozen" : "stage"
 
 # The part of a signature that identifies the WORKLOAD on this machine and
 # code, without the two terms that describe how it is being run (`budget`,
 # `outer`). Rows that share a stem are the same shape measured under different
 # thread budgets, which is what an inner-speedup curve is assembled from.
-function _rhs_calib_signature_stem_terms(active_sats::Int, dynamic_effectors, density_model)::Vector{String}
+function _rhs_calib_signature_stem_terms(active_sats::Int, dynamic_effectors, density_model,
+                                         freeze_per_step::Bool)::Vector{String}
     n_eff       = length(dynamic_effectors)
     has_harmonics = n_eff == 1 &&
         dynamic_effectors[1] isa SimulationModel.GravitationalHarmonicsModel
@@ -286,6 +297,7 @@ function _rhs_calib_signature_stem_terms(active_sats::Int, dynamic_effectors, de
         "harm=$(has_harmonics ? "1" : "0")",
         "eff=$(_rhs_calib_effector_token(dynamic_effectors))",
         "dens=$(_rhs_calib_density_token(density_model))",
+        "samp=$(_rhs_calib_sampling_token(freeze_per_step))",
         "code=$(_RHS_CALIB_CODE_TOKEN)",
     ]
 end
@@ -300,7 +312,8 @@ joined with `|`. What [`rhs_inner_speedup_curve`](@ref) matches rows on.
 function rhs_calibration_signature_stem(args)::String
     n = length(args.dynamics_model.spacecraft)
     terms = _rhs_calib_signature_stem_terms(n, args.dynamics_model.dynamic_effectors,
-                                            args.environment_model.density_model)
+                                            args.environment_model.density_model,
+                                            SimulationModel.SimulationCallbacks._snapshot_callback_env_config(args).density_freeze_per_step)
     return join(sort!(terms), "|")
 end
 
@@ -322,6 +335,7 @@ function _rhs_calib_signature(p, dynamic_effectors, density_model)::String
     # for single-simulation constellation cases, where there is no outer split
     # at all.
     outer_active = SimulationModel.ParallelPolicy.outer_parallel_active()
+    freeze_per_step = SimulationModel.SimulationCallbacks._callback_env_config(p).density_freeze_per_step
     return join([
         # v3: entries predating the no-regret floor must not be replayed.
         #
@@ -377,6 +391,7 @@ function _rhs_calib_signature(p, dynamic_effectors, density_model)::String
         "harm=$(has_harmonics ? "1" : "0")",
         "eff=$(_rhs_calib_effector_token(dynamic_effectors))",
         "dens=$(_rhs_calib_density_token(density_model))",
+        "samp=$(_rhs_calib_sampling_token(freeze_per_step))",
         "outer=$(outer_active ? "1" : "0")",
         # Last, so every term before it reads as it always has.
         "code=$(_RHS_CALIB_CODE_TOKEN)",
@@ -2086,6 +2101,10 @@ function _calibrate_rhs_plan_if_needed!(p, u0, args)
     # exactly the light shapes where that fixed cost is largest relative to the
     # solve. See `_adaptation_gated`.
     p.shared_buffers.adaptation_gated[] && return
+    # A forced mode or the serial profile now beats the plan override, so a sweep
+    # would time one plan under every candidate's name and store the noise.
+    rhs_env = _rhs_env_config(p)
+    (rhs_env.execution_mode != :auto || rhs_env.profile_forces_serial) && return
     SimulationModel.ParallelPolicy.effective_inner_thread_budget() <= 1 && return
 
     dynamic_effectors = args.dynamics_model.dynamic_effectors

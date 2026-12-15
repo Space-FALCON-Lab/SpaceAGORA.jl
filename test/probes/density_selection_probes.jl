@@ -319,14 +319,13 @@ end
             @test CB._gram_isolated_pool_batch_model_for_callback(p, 2) === cfg_gram.environment_model.density_model
         end
 
-        withenv("SPACEAGORA_GRAM_ISOLATED_POOL" => "auto",
-                "SPACEAGORA_GRAM_ISOLATED_POOL_THRESHOLD" => "4") do
+        withenv("SPACEAGORA_GRAM_ISOLATED_POOL" => "auto") do
             expected = Threads.nthreads() > 1
-            @test CB._gram_isolated_pool_enabled(4) == expected
-            @test CB._gram_isolated_pool_enabled(3) == false
+            @test CB._gram_isolated_pool_enabled(2) == expected
+            @test CB._gram_isolated_pool_enabled(1) == false
             env = CB._snapshot_callback_env_config()
-            @test CB._gram_isolated_pool_enabled(env, 4) == expected
-            @test CB._gram_isolated_pool_enabled(env, 3) == false
+            @test CB._gram_isolated_pool_enabled(env, 2) == expected
+            @test CB._gram_isolated_pool_enabled(env, 1) == false
         end
     end
 

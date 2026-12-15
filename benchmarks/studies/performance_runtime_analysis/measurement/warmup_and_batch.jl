@@ -563,8 +563,7 @@ function run_case_batch!(
 )
     resolved_plan = isnothing(plan) ? parallel_priority_plan(case, outer_route) : plan
     if apply_env
-        env_pairs = case_env_pairs(case, resolved_plan)
-        return withenv(env_pairs...) do
+        return with_priority_plan(resolved_plan, case.env_overrides) do
             _run_case_batch_core!(rows, case, spec, idx, total, resolved_plan)
         end
     end

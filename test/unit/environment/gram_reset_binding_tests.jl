@@ -17,6 +17,8 @@ struct GRAMAtmosphereModel
     instance_lock::ReentrantLock
     constructor_kwargs::Union{Nothing, Dict{Symbol, Any}}
 end
+# `_gram_call_lock` asks whether the model may run concurrently; this stand-in always may.
+_gram_concurrent_instances_safe(::Any) = true
 function reset_density_model_history! end
 end
 

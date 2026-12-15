@@ -1,6 +1,7 @@
 using Test
 using SpaceAGORA
 
+include(joinpath(@__DIR__, "..", "..", "helpers", "withenv_plan.jl"))
 # `allow_inner_with_outer` is permission, not instruction.
 #
 # Nested under an active outer split, the shipped rule threaded the inner work
@@ -9,18 +10,14 @@ using SpaceAGORA
 # 32 threads) that means 16 satellites split across `fld(32, 8) = 4` threads,
 # and the split costs more than it returns: outer_inner_static, which is that
 # flag with no adaptive routing at all, loses to outer_threads by nearly the
-# same margin R6 does. Under R6 the nested decision is now cost-aware -- it
+# same margin R7 does. Under R7 the nested decision is now cost-aware -- it
 # declines a split whose per-thread item count it cannot amortize -- while every
 # other profile, outer_inner_static included, keeps the shipped behavior so the
 # pinned baselines it is scored against do not move.
 
 const PP = SpaceAGORA.SimulationModel.ParallelPolicy
 
-_nit_env(; v2::Bool, budget::Union{Nothing, Int}) = withenv(
-    "SPACEAGORA_PARALLEL_POLICY_V2" => v2 ? "1" : nothing,
-    "SPACEAGORA_PARALLEL_POLICY_ADAPTIVE" => "1",
-    "SPACEAGORA_INNER_THREAD_BUDGET" => budget === nothing ? nothing : string(budget),
-) do
+_nit_env(; v2::Bool, budget::Union{Nothing, Int}) = withenv_plan("SPACEAGORA_INNER_THREAD_BUDGET" => budget === nothing ? nothing : string(budget); adaptive=(v2 ? nothing : false)) do
     PP.snapshot_policy_decision_env()
 end
 
@@ -69,10 +66,10 @@ end
     end
 end
 
-@testset "the gate is R6-only: the pinned hybrid baseline does not move" begin
+@testset "the gate is R7-only: the pinned hybrid baseline does not move" begin
     if Base.Threads.nthreads() >= 4
         # outer_inner_static is R3 with allow_inner_with_outer on, and it is one
-        # of the routes R6 is scored against. Its answer must be the shipped one.
+        # of the routes R7 is scored against. Its answer must be the shipped one.
         env_r5 = _nit_env(v2 = false, budget = 4)
         @test !env_r5.policy_v2
         @test _nit_decide(16, env_r5; outer_active = true).use_threads

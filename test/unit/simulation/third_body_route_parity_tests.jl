@@ -273,6 +273,41 @@ tbr_bits(v::SVector{3, Float64}) = ntuple(i -> reinterpret(UInt64, v[i]), 3)
         @test @allocated(sample_many(256)) < @allocated(reference_many(256))
     end
 
+    @testset "the n-body batch pre-pass allocates nothing per spacecraft and matches the per-spacecraft force" begin
+        planet = Earth()
+        nbody = NBodyGravityModel(
+            body_names=("Sun", "Moon"), primary_body_name="Earth", planet=planet
+        )
+        args = tbr_configuration(planet, (nbody,), 4)
+        p = SM_TBR.ODEParams(n_sats=4, args=args)
+        p.shared_buffers.nbody_ephemeris_cache[] = tbr_nbody_cache(
+            [PE_TBR._spice_query_name("Sun"), PE_TBR._spice_query_name("Moon")]
+        )
+        p.shared_buffers.et_start[] = 0.0
+
+        function batch_inputs(n)
+            pos = [SVector{3, Float64}(7.0e6 + 1.0e3 * i, 1.0e5 * i, -2.0e5) for i in 1:n]
+            return (zeros(3, 1, n), pos, fill(500.0, n), fill(true, n))
+        end
+        run_batch!(inputs, t) = SE_TBR._accumulate_nbody_flat_batch!(
+            inputs[1], 1, nbody, inputs[2], inputs[3], inputs[4], p, t, length(inputs[2]))
+
+        t = 2750.0
+        small, large = batch_inputs(8), batch_inputs(512)
+        run_batch!(small, t); run_batch!(large, t)   # warm up compilation
+
+        # The positions are one tuple read per call; each spacecraft then costs
+        # a statically dispatched kernel call, so bytes do not grow with the
+        # constellation.
+        @test @allocated(run_batch!(large, t)) <= @allocated(run_batch!(small, t))
+
+        reference = tbr_reference_positions(nbody, p, t)
+        for i in (1, 8)
+            expected = PE_TBR._nbody_force_ii(nbody, small[2][i], small[3][i], reference)
+            @test all(k -> small[1][k, 1, i] === expected[k], 1:3)
+        end
+    end
+
     @testset "solar radiation pressure no longer disqualifies the auto-stiff fast path" begin
         planet = Earth()
         mktempdir() do dir

@@ -449,6 +449,44 @@ end
 end
 
 
+# Third-body positions (J2000, measured from the primary) at `et`, in
+# `body_names` order. One implementation serves the flat batch pre-pass, the
+# per-spacecraft environment sample and the epoch query, so a table hit or a
+# SPICE fallback means the same thing on every route.
+#
+# `map` over the name tuple, not `ntuple` over its length: the length is part of
+# the tuple's type, so the result infers as `NTuple{N, SVector{3, Float64}}`
+# and the per-spacecraft force call stays statically dispatched. The
+# `cache isa ...` branch is taken outside the `map` so each closure captures
+# the cache at a concrete, not `Union`, type (a captured `Union` forces the
+# result to `Tuple{Any, ...}` and boxes every position).
+@inline function _nbody_positions_at_et(
+    body_names::Tuple{Vararg{String}},
+    primary_name::String,
+    shared,
+    et::Float64,
+)
+    primary_body_name = _spice_query_name(primary_name)
+    memo_enabled = shared.spice_rhs_memo_enabled[]
+    memo = shared.spice_rhs_memo
+    counter = shared.spice_runtime_counters.nbody_spkpos_runtime_calls
+    cache_entry = shared.nbody_ephemeris_cache[]
+    if cache_entry isa NBodyEphemerisCache
+        concrete_cache = cache_entry
+        return map(body_names) do body_name
+            body_name_spice = _spice_query_name(body_name)
+            cached = _nbody_body_position_from_cache_j2000_m(concrete_cache, et, body_name_spice, primary_body_name)
+            cached === nothing ?
+                _nbody_body_position_from_spice_j2000_m(body_name_spice, et, primary_body_name, memo_enabled, memo, counter) :
+                cached
+        end
+    end
+    return map(body_names) do body_name
+        _nbody_body_position_from_spice_j2000_m(
+            _spice_query_name(body_name), et, primary_body_name, memo_enabled, memo, counter)
+    end
+end
+
 """Return configured third-body acceleration at an arbitrary ephemeris epoch."""
 function nbody_acceleration_ii_at_epoch(
     model::NBodyGravityModel,
@@ -456,41 +494,6 @@ function nbody_acceleration_ii_at_epoch(
     param::ODEParams,
     et::Float64,
 )::SVector{3, Float64}
-    primary_body_name = _spice_query_name(model.primary_body_name)
-    nbody_cache_entry = param.shared_buffers.nbody_ephemeris_cache[]
-    spice_rhs_memo_enabled = param.shared_buffers.spice_rhs_memo_enabled[]
-    spice_rhs_memo = param.shared_buffers.spice_rhs_memo
-    counter = param.shared_buffers.spice_runtime_counters.nbody_spkpos_runtime_calls
-    positions_ii = SVector{3, Float64}[]
-
-    for (k, body_name) in pairs(model.body_names)
-        body_name_spice = _spice_query_name(body_name)
-        pos_primary_body_j2000_m = if nbody_cache_entry isa NBodyEphemerisCache
-            cached = _nbody_body_position_from_cache_j2000_m(
-                nbody_cache_entry,
-                et,
-                body_name_spice,
-                primary_body_name,
-            )
-            cached === nothing ? _nbody_body_position_from_spice_j2000_m(
-                body_name_spice,
-                et,
-                primary_body_name,
-                spice_rhs_memo_enabled,
-                spice_rhs_memo,
-                counter,
-            ) : cached
-        else
-            _nbody_body_position_from_spice_j2000_m(
-                body_name_spice,
-                et,
-                primary_body_name,
-                spice_rhs_memo_enabled,
-                spice_rhs_memo,
-                counter,
-            )
-        end
-        push!(positions_ii, pos_primary_body_j2000_m)
-    end
+    positions_ii = _nbody_positions_at_et(model.body_names, model.primary_body_name, param.shared_buffers, et)
     return _nbody_acceleration_from_positions(model, pos_ii, positions_ii)
 end

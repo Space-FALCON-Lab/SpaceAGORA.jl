@@ -1532,23 +1532,12 @@ function _accumulate_nbody_flat_batch!(
     n_bodies = length(effector.body_names)
     n_bodies == 0 && return nothing
 
+    # Gather third-body positions once (O(n_bodies), not O(n_bodies x n_sats)),
+    # as a tuple whose length is in its type so the per-spacecraft force call
+    # below is statically dispatched and allocation-free.
     et = p.shared_buffers.et_start[] + t
-    primary_body_name = SimulationModel.DynamicEffectors._spice_query_name(effector.primary_body_name)
-    memo_enabled  = p.shared_buffers.spice_rhs_memo_enabled[]
-    memo          = p.shared_buffers.spice_rhs_memo
-    nbody_cache   = p.shared_buffers.nbody_ephemeris_cache[]
-    counter       = p.shared_buffers.spice_runtime_counters.nbody_spkpos_runtime_calls
-
-    # Gather third-body positions once (O(n_bodies), not O(n_bodies × n_sats)).
-    body_positions = ntuple(n_bodies) do k
-        bname = SimulationModel.DynamicEffectors._spice_query_name(effector.body_names[k])
-        if nbody_cache isa SimulationModel.NBodyEphemerisCache
-            pos = SimulationModel.DynamicEffectors._nbody_body_position_from_cache_j2000_m(
-                nbody_cache, et, bname, primary_body_name)
-            pos !== nothing && return pos
-        end
-        _PERTURBATION_EFFECTORS._nbody_body_position_from_spice_j2000_m(bname, et, primary_body_name, memo_enabled, memo, counter)
-    end
+    body_positions = _PERTURBATION_EFFECTORS._nbody_positions_at_et(
+        effector.body_names, effector.primary_body_name, p.shared_buffers, et)
 
     @inbounds for sat_idx in 1:num_sats
         active_flags[sat_idx] || continue

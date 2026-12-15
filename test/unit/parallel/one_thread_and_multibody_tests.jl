@@ -1,5 +1,6 @@
 using Test
 using SpaceAGORA
+include(joinpath(@__DIR__, "..", "..", "helpers", "withenv_plan.jl"))
 const PP = SpaceAGORA.SimulationModel.ParallelPolicy
 const AE = SpaceAGORA.SimulationModel.DynamicEffectors.AerodynamicEffectors
 
@@ -16,44 +17,42 @@ const AE = SpaceAGORA.SimulationModel.DynamicEffectors.AerodynamicEffectors
 end
 
 @testset "the multibody parallel mode is cached per solve and refreshed on demand" begin
-    withenv("SPACEAGORA_MULTIBODY_PARALLEL" => "off") do
-        @test AE.refresh_multibody_parallel_mode!() == :off
-        @test AE._multibody_parallel_mode() == :off
-        withenv("SPACEAGORA_MULTIBODY_PARALLEL" => "auto") do
-            @test AE._multibody_parallel_mode() == :off            # cached: the solve has not restarted
-            @test AE.refresh_multibody_parallel_mode!() == :auto  # the engine's per-solve refresh
-            @test AE._multibody_parallel_mode() == :auto
+    SpaceAGORA.ParallelProfiles.with_forced_plan(; multibody=:off) do
+        @test PP.refresh_multibody_parallel_mode!() == :off
+        @test PP._multibody_parallel_mode() == :off
+        SpaceAGORA.ParallelProfiles.with_forced_plan(; multibody=:auto) do
+            @test PP._multibody_parallel_mode() == :off            # cached: the solve has not restarted
+            @test PP.refresh_multibody_parallel_mode!() == :auto  # the engine's per-solve refresh
+            @test PP._multibody_parallel_mode() == :auto
         end
     end
-    AE.refresh_multibody_parallel_mode!()
+    PP.refresh_multibody_parallel_mode!()
 end
 
 @testset "multibody callers share the neutral policy owner and per-solve cache" begin
-    @test AE.refresh_multibody_parallel_mode! === PP.refresh_multibody_parallel_mode!
-    @test AE._multibody_thread_decision === PP._multibody_thread_decision
-    @test AE._MULTIBODY_MODE_CACHE === PP._MULTIBODY_MODE_CACHE
+    for name in (:refresh_multibody_parallel_mode!, :_multibody_thread_decision, :_MULTIBODY_MODE_CACHE)
+        @test !isdefined(AE, name)  # the old AerodynamicEffectors aliases are gone
+    end
     @test SpaceAGORA.SimulationModel.DynamicEffectors.PerturbationEffectors._multibody_thread_decision === PP._multibody_thread_decision
     previous = PP._MULTIBODY_MODE_CACHE[]
     try
-        withenv("SPACEAGORA_MULTIBODY_PARALLEL" => "off") do
+        SpaceAGORA.ParallelProfiles.with_forced_plan(; multibody=:off) do
             @test PP.refresh_multibody_parallel_mode!() == :off
-            @test AE._multibody_thread_decision(8) == (use_threads=false, allotment=1, mode=:off)
-            withenv("SPACEAGORA_MULTIBODY_PARALLEL" => "auto",
-                    "SPACEAGORA_MULTIBODY_THREAD_THRESHOLD" => "4") do
+            @test PP._multibody_thread_decision(8) == (use_threads=false, allotment=1, mode=:off)
+            withenv_plan("SPACEAGORA_MULTIBODY_THREAD_THRESHOLD" => "4"; multibody=:auto) do
                 # The environment change must wait for the next solve refresh,
                 # regardless of which historical namespace the caller uses.
                 @test PP._multibody_thread_decision(8).mode == :off
-                @test AE.refresh_multibody_parallel_mode!() == :auto
+                @test PP.refresh_multibody_parallel_mode!() == :auto
                 @test PP._multibody_thread_decision(2) == (use_threads=false, allotment=1, mode=:auto)
-                @test AE._multibody_thread_decision(2; heavy_work=false) == (use_threads=false, allotment=1, mode=:auto)
+                @test PP._multibody_thread_decision(2; heavy_work=false) == (use_threads=false, allotment=1, mode=:auto)
             end
         end
-        withenv("SPACEAGORA_MULTIBODY_PARALLEL" => "on",
-                "SPACEAGORA_MULTIBODY_MAX_THREADS" => "1") do
+        withenv_plan("SPACEAGORA_MULTIBODY_MAX_THREADS" => "1"; multibody=:on) do
             PP.refresh_multibody_parallel_mode!()
-            @test AE._multibody_thread_decision(1) == (use_threads=false, allotment=1, mode=:on)
+            @test PP._multibody_thread_decision(1) == (use_threads=false, allotment=1, mode=:on)
             # The explicit cap must still win over forced-on mode.
-            @test AE._multibody_thread_decision(8) == (use_threads=false, allotment=1, mode=:on)
+            @test PP._multibody_thread_decision(8) == (use_threads=false, allotment=1, mode=:on)
         end
     finally
         PP._MULTIBODY_MODE_CACHE[] = previous

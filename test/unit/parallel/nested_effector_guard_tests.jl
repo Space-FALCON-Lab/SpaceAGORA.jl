@@ -1,5 +1,6 @@
 using Test
 using SpaceAGORA
+include(joinpath(@__DIR__, "..", "..", "helpers", "withenv_plan.jl"))
 using SpaceAGORA.SimulationModel
 using StaticArrays
 
@@ -111,7 +112,7 @@ function guard_plan(pairs)
     SE._initialize_heat_rate_buffers!(p)
     SE._initialize_harmonics_workspace_buffers!(p)
     SE._initialize_save_cache_buffers!(p)
-    return withenv(pairs...) do
+    return withenv_plan(pairs...) do
         plan = SE._rhs_execution_plan(args, p, args.dynamics_model.dynamic_effectors, N_SATS)
         (
             plan = plan,
@@ -174,7 +175,7 @@ end
         du .= 0.0
 
         function bytes_per_call(pairs; calls::Int = 40)
-            return withenv(pairs...) do
+            return withenv_plan(pairs...) do
                 SE.spacecraft_dynamics!(du, u, p, 0.0)   # warm the route
                 GC.gc()
                 best = typemax(Int)
@@ -211,7 +212,7 @@ end
         SE._initialize_save_cache_buffers!(p)
         du = copy(u)
         du .= 0.0
-        withenv(pairs...) do
+        withenv_plan(pairs...) do
             SE.spacecraft_dynamics!(du, u, p, 0.0)
         end
         return du

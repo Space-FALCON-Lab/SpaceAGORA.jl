@@ -1,7 +1,5 @@
 # Machine-constant and contention types for the parallel planners.
 #
-# `MachineConstants` holds the two USL terms `calibrate_machine` measures once
-# per machine, which the predictive campaign planner reads.
 # `ContentionInputs` holds what one warm RHS pass shows about how a workload
 # scales; the native-lock width cap reads its lock occupancy.
 
@@ -80,50 +78,6 @@ needs no history to reach: it is visible in the window that measured it.
     return ci.lock_wait_ns / ci.lock_hold_ns
 end
 
-# 4: adds the USL contention parameters (usl_alpha_base, usl_beta_arith,
-# usl_beta_alloc, usl_beta_bw, llc_bytes). Bumped rather than defaulted because
-# a file without them would silently predict zero contention -- which reads as
-# "this machine scales perfectly" and is the most dangerous possible default.
-#
-# 5: the USL arithmetic ladder and the parallel speedup curve no longer read
-# past their table (`calib_batch_kernel!` wraps its column). Constants saved at
-# 4 timed the memory after the table, so they are measured again, not kept.
-#
-# 6: only the constants something reads are kept: `usl_alpha_base`,
-# `usl_beta_alloc`, the fingerprint and the measuring thread count. The other
-# rates were measured for the RHS-plan predictor, which 0.6.0 removed. A file at
-# 5 is measured again rather than read for its two kept values, so the loader
-# reads one version only.
-const CALIBRATION_SCHEMA_VERSION = 6
-
-"""
-    MachineConstants
-
-This machine's parallel cost constants, measured by [`calibrate_machine`](@ref)
-and cached in a fingerprinted TOML file (`machine_constants_path`). The
-predictive campaign planner reads the two USL terms.
-
-- `usl_alpha_base`    serial fraction of the dispatch primitive itself, from the
-                      arithmetic speedup ladder: the USL `α` every workload pays.
-- `usl_beta_alloc`    contention per GiB/s of allocation per worker: the excess
-                      USL `β` an allocation ladder shows over the arithmetic one.
-- `fingerprint`       machine identity these constants were measured on.
-- `schema_version`    bumped when the file's meaning changes, so stale files are
-                      measured again rather than reinterpreted. Defaults to the
-                      current schema, so a value built here saves a file the
-                      loader reads.
-- `measured_threads`  `Threads.nthreads()` of the session that measured them, the
-                      widest rung of its ladders; 0 when unknown, which is never
-                      current.
-"""
-Base.@kwdef struct MachineConstants
-    usl_alpha_base::Float64 = 0.0
-    usl_beta_alloc::Float64 = 0.0
-    fingerprint::String = ""
-    schema_version::Int = CALIBRATION_SCHEMA_VERSION
-    measured_threads::Int = 0
-end
-
 """
     usl_speedup(α, β, k) -> Float64
 
@@ -152,15 +106,53 @@ slower".
 end
 
 """
-    usl_peak_workers(α, β) -> Float64
+    _fit_usl(workers, speedups) -> (alpha, beta)
 
-The width at which [`usl_speedup`](@ref) turns over, `k* = √((1−α)/β)`. `Inf`
-when `β` is zero, which is the saturating case: more workers never help, but
-they never hurt either.
+Least-squares fit of `S(k) = k / (1 + α(k−1) + βk(k−1))` to a measured ladder.
+
+Fitted in the linearised deficiency form rather than by nonlinear optimisation.
+Rearranging gives `k/S(k) − 1 = α(k−1) + βk(k−1)`, and dividing by `(k−1)` makes
+it a straight line in `k`:
+
+    (k/S − 1)/(k − 1)  =  α  +  β·k
+
+so `α` is the intercept and `β` the slope of an ordinary regression over the
+rungs with `k > 1`. No solver, no starting guess, no convergence to check --
+which matters because this runs inside the RHS width trial, where a fit that fails to
+converge would have to be silently defaulted, and a silent default here reads as
+"scales perfectly".
+
+Both parameters are clamped at zero. A ladder can produce a small negative slope
+from measurement noise, and a negative `β` would predict speedup rising without
+bound.
 """
-@inline function usl_peak_workers(alpha::Real, beta::Real)::Float64
-    b = max(0.0, Float64(beta))
-    b > 0.0 || return Inf
-    a = clamp(Float64(alpha), 0.0, 1.0)
-    return sqrt(max(0.0, 1.0 - a) / b)
+function _fit_usl(workers::Vector{Int}, speedups::Vector{Float64})::NTuple{2, Float64}
+    xs = Float64[]
+    ys = Float64[]
+    for (w, s) in zip(workers, speedups)
+        w > 1 || continue
+        s > 0.0 || continue
+        kf = Float64(w)
+        deficiency = kf / s - 1.0
+        push!(xs, kf)
+        push!(ys, deficiency / (kf - 1.0))
+    end
+    isempty(xs) && return (0.0, 0.0)
+    if length(xs) == 1
+        # One rung cannot separate a serial fraction from a contention term.
+        # Attribute it entirely to alpha, which is the conservative choice: it
+        # saturates rather than inverting, so it never predicts a turning point
+        # the ladder did not show.
+        return (max(0.0, ys[1]), 0.0)
+    end
+    n = Float64(length(xs))
+    sx = sum(xs); sy = sum(ys)
+    sxx = sum(x -> x * x, xs); sxy = sum(i -> xs[i] * ys[i], eachindex(xs))
+    denom = n * sxx - sx * sx
+    if abs(denom) < 1e-12
+        return (max(0.0, sy / n), 0.0)
+    end
+    beta = (n * sxy - sx * sy) / denom
+    alpha = (sy - beta * sx) / n
+    return (clamp(alpha, 0.0, 1.0), max(0.0, beta))
 end

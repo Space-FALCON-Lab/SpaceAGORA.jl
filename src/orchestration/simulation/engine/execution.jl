@@ -931,6 +931,12 @@ solution when `return_solution=true` is also given (otherwise `nothing`).
 `return_results=true` cannot be combined with `return_solver_metadata=true`. With
 the default `return_results=false` the return value is unchanged.
 
+`save_trajectory` (default `return_solution`) decides whether the solver keeps
+every step. `return_solution=true, save_trajectory=false` returns an `ODESolution`
+that holds only its first and last state, with its `retcode` and `stats`: enough
+to check a run and read where it ended, without the per-step storage that
+dominates the allocation of a large timed run. The integration is unchanged.
+
 `extra_callback_factories=()` optionally supplies functions of the isolated
 configuration. Each is called once after epoch alignment, state isolation and
 model preflight, before run output is created, and must return a fresh solver
@@ -971,6 +977,7 @@ function run_simulation(
     args::SimulationConfiguration;
     isolate_state::Bool=true,
     return_solution::Bool=false,
+    save_trajectory::Bool=return_solution,
     return_solver_metadata::Bool=false,
     return_results::Bool=false,
     save_fields=nothing,
@@ -998,19 +1005,7 @@ function run_simulation(
     SimulationModel.SimulationCallbacks.check_control_periods(args)
     # After the models' own checks, so that their more specific errors come first.
     SimulationModel.SimulationCallbacks.check_spacecraft_scopes(args)
-    # SolverConfig(parallel=true): re-enter under the flag's scoped environment
-    # (see `_with_parallel_flag`). Inside it the flag reads as resolved, so this
-    # branch is taken once; with the flag off nothing here runs.
-    if args.solver_config !== nothing && _parallel_flag_applies(args.solver_config.parallel)
-        return _with_parallel_flag(true) do
-            run_simulation(args; isolate_state=isolate_state, return_solution=return_solution,
-                           return_solver_metadata=return_solver_metadata, return_results=return_results,
-                           save_fields=save_fields, extra_callbacks=extra_callbacks,
-                           extra_callback_factories=extra_callback_factories,
-                           priority_callback_factories=priority_callback_factories, solver_cache=solver_cache,
-                           visualization=visualization)
-        end
-    end
+    _parallel_profiles_module().warn_removed_env_once()
     contact_owner = Ref{Union{Nothing,CLS.ContactRunState}}(nothing)
     # After the re-entry above, so that each link's `check_link` runs once per run.
     SimulationModel.SimulationCallbacks.check_gnc_links(args)
@@ -1054,9 +1049,6 @@ function run_simulation(
         _callbacks_from_factories((), priority_callback_factories, args)
     try
         SimulationModel.ParallelPolicy.reset_policy_telemetry!()
-        if SimulationModel.ParallelPolicy.persistent_hints_state_reset_requested()
-            SimulationModel.ParallelPolicy.reset_persistent_hint_state!()
-        end
     catch
     end
 
@@ -1140,8 +1132,7 @@ function run_simulation(
     # its construction into the branch that needs it changes no observable
     # behavior.
     if p.shared_buffers.debug_initial_derivative[] && solver_mode != :gravity_backbone_split
-        prob_debug_state = solver_mode == :gravity_backbone_split ? initial_conditions : u_start
-        prob_debug = ODEProblem(spacecraft_dynamics!, prob_debug_state, (t_start, mission_end), p, callback=callbacks)
+        prob_debug = ODEProblem(spacecraft_dynamics!, u_start, (t_start, mission_end), p, callback=callbacks)
         # 1. Manually evaluate the derivative at the start
         du_test = copy(prob_debug.u0)
         try
@@ -1245,7 +1236,7 @@ function run_simulation(
     # satellites: the CSV and feather outputs are byte-identical, while
     # allocation fell 15% (638.6 MB -> 541.0 MB at 1024) and GC went from 10.3%
     # to 0.9%.
-    needs_full_solution = return_solution || solver_mode == :gravity_backbone_split
+    needs_full_solution = save_trajectory || solver_mode == :gravity_backbone_split
 
     last_sol = nothing
     checkpoint_written = false

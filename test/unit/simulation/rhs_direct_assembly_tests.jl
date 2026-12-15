@@ -1,5 +1,6 @@
 using Test
 using SpaceAGORA
+include(joinpath(@__DIR__, "..", "..", "helpers", "withenv_plan.jl"))
 using SpaceAGORA.SimulationModel
 using ComponentArrays
 
@@ -119,7 +120,7 @@ end
     u = RHSDA_SE.build_initial_conditions(args)
     du = zero(u)
     p = ODEParams(n_sats=3, args=args)
-    env = withenv("SPACEAGORA_RHS_FINAL_ASSEMBLY_DIRECT_LAYOUT" => "1") do
+    env = withenv_plan("SPACEAGORA_RHS_FINAL_ASSEMBLY_DIRECT_LAYOUT" => "1") do
         RHSDA_SE._snapshot_rhs_plan_env_config()
     end
     totals = ones(Float64, 6, 3)
@@ -156,7 +157,7 @@ end
     p = ODEParams(n_sats=3, args=args)
     p.is_active[2] = false
     totals = reshape(collect(1.0:18.0), 6, 3)
-    env = withenv("SPACEAGORA_RHS_FINAL_ASSEMBLY_DIRECT_LAYOUT" => "1") do
+    env = withenv_plan("SPACEAGORA_RHS_FINAL_ASSEMBLY_DIRECT_LAYOUT" => "1") do
         RHSDA_SE._snapshot_rhs_plan_env_config()
     end
     for kind in (:full, :explicit, :slow), mass in (500.0, 0.0, eps(Float64), NaN, Inf, -500.0)
@@ -196,7 +197,7 @@ end
         for enabled in (false, true)
             p = ODEParams(n_sats=3, args=args)
             p.is_active[2] = false
-            p.shared_buffers.rhs_env_config[] = withenv(
+            p.shared_buffers.rhs_env_config[] = withenv_plan(
                 "SPACEAGORA_RHS_FINAL_ASSEMBLY_DIRECT_LAYOUT" => (enabled ? "1" : "0"),
             ) do
                 RHSDA_SE._snapshot_rhs_plan_env_config()
@@ -227,7 +228,7 @@ end
     totals[1:3, 2] .= (10.0, 20.0, 30.0)
     totals[1:3, 3] .= (-15.0, 18.0, -21.0)
 
-    env = withenv("SPACEAGORA_RHS_FINAL_ASSEMBLY_DIRECT_LAYOUT" => "1") do
+    env = withenv_plan("SPACEAGORA_RHS_FINAL_ASSEMBLY_DIRECT_LAYOUT" => "1") do
         RHSDA_SE._snapshot_rhs_plan_env_config()
     end
     @test env.final_assembly_direct_layout
@@ -257,7 +258,7 @@ end
     p = ODEParams(n_sats=2, args=args)
     totals = zeros(Float64, 6, 2)
 
-    disabled = withenv("SPACEAGORA_RHS_FINAL_ASSEMBLY_DIRECT_LAYOUT" => "0") do
+    disabled = withenv_plan("SPACEAGORA_RHS_FINAL_ASSEMBLY_DIRECT_LAYOUT" => "0") do
         RHSDA_SE._snapshot_rhs_plan_env_config()
     end
     @test !RHSDA_SE._try_assign_flat_translational_rhs_direct_layout!(
@@ -270,7 +271,7 @@ end
         1,
     )
 
-    enabled = withenv("SPACEAGORA_RHS_FINAL_ASSEMBLY_DIRECT_LAYOUT" => "1") do
+    enabled = withenv_plan("SPACEAGORA_RHS_FINAL_ASSEMBLY_DIRECT_LAYOUT" => "1") do
         RHSDA_SE._snapshot_rhs_plan_env_config()
     end
     @test !RHSDA_SE._try_assign_flat_translational_rhs_direct_layout!(
@@ -310,7 +311,7 @@ end
             p = ODEParams(n_sats=n, args=args)
             p.is_active .= true
             p.is_active[inactive] .= false
-            p.shared_buffers.rhs_env_config[] = withenv(
+            p.shared_buffers.rhs_env_config[] = withenv_plan(
                 "SPACEAGORA_RHS_FINAL_ASSEMBLY_DIRECT_LAYOUT" => (direct ? "1" : "0"),
                 "SPACEAGORA_HARMONICS_BATCH_SPIN_BARRIER" => (spin ? "1" : "0"),
             ) do
@@ -400,20 +401,20 @@ end
     @test RHSDA_SE._rhs_region_ran_full(fake(false), :probe)
     @test RHSDA_SE._rhs_region_ran_full(fake(true), :never_run)
     # Unset: the tuner is off, under the adaptive policy too; auto restores the former default.
-    withenv("SPACEAGORA_RHS_REGION_WIDTH" => nothing, "SPACEAGORA_PARALLEL_POLICY_ADAPTIVE" => "1") do
+    withenv_plan("SPACEAGORA_RHS_REGION_WIDTH" => nothing) do
         @test !RHSDA_SE._rhs_region_width_enabled()
     end
-    withenv("SPACEAGORA_RHS_REGION_WIDTH" => "auto", "SPACEAGORA_PARALLEL_POLICY_ADAPTIVE" => "1") do
+    withenv_plan("SPACEAGORA_RHS_REGION_WIDTH" => "auto") do
         @test RHSDA_SE._rhs_region_width_enabled()
     end
-    withenv("SPACEAGORA_RHS_REGION_WIDTH" => "auto", "SPACEAGORA_PARALLEL_POLICY_ADAPTIVE" => nothing) do
+    withenv_plan("SPACEAGORA_RHS_REGION_WIDTH" => "auto"; adaptive = false) do
         @test !RHSDA_SE._rhs_region_width_enabled()
     end
-    withenv("SPACEAGORA_RHS_REGION_WIDTH" => "on", "SPACEAGORA_PARALLEL_POLICY_ADAPTIVE" => nothing) do
+    withenv_plan("SPACEAGORA_RHS_REGION_WIDTH" => "on"; adaptive = false) do
         @test RHSDA_SE._rhs_region_width_enabled()
     end
     # An unrecognised setting is an error, not a silent "auto".
-    withenv("SPACEAGORA_RHS_REGION_WIDTH" => "8") do
+    withenv_plan("SPACEAGORA_RHS_REGION_WIDTH" => "8") do
         @test_throws ArgumentError RHSDA_SE._rhs_region_width_enabled()
     end
 end
@@ -438,7 +439,7 @@ end
         fresh_p() = begin
             p = ODEParams(n_sats=n, args=a)
             p.is_active .= true
-            p.shared_buffers.rhs_env_config[] = withenv(
+            p.shared_buffers.rhs_env_config[] = withenv_plan(
                 "SPACEAGORA_RHS_REDUCTION_MIN_SATS_PER_WORKER" => "1",
             ) do
                 RHSDA_SE._snapshot_rhs_plan_env_config()
@@ -447,7 +448,7 @@ end
         end
         p_ref = fresh_p()
         ref = zero(u)
-        withenv("SPACEAGORA_RHS_REDUCTION_MIN_SATS_PER_WORKER" => "1") do
+        withenv_plan("SPACEAGORA_RHS_REDUCTION_MIN_SATS_PER_WORKER" => "1") do
             RHSDA_SE._spacecraft_dynamics_flat_constellation_effector_queue!(ref, u, p_ref, 30.0, plan; rhs_kind=:full)
         end
         p = fresh_p()
@@ -455,7 +456,7 @@ end
         widths = Set{Int}()
         for _ in 1:60
             du = fill!(zero(u), 99.0)
-            withenv("SPACEAGORA_RHS_REDUCTION_MIN_SATS_PER_WORKER" => "1") do
+            withenv_plan("SPACEAGORA_RHS_REDUCTION_MIN_SATS_PER_WORKER" => "1") do
                 RHSDA_SE._spacecraft_dynamics_flat_constellation_effector_queue!(du, u, p, 30.0, plan; rhs_kind=:full)
             end
             @test isequal(ComponentArrays.getdata(du), ComponentArrays.getdata(ref))
@@ -474,20 +475,20 @@ end
     PP = SpaceAGORA.SimulationModel.ParallelPolicy
     for (raw, mode) in ((nothing, :auto), ("auto", :auto), (" AUTO ", :auto), ("1", :on), ("on", :on),
                         ("true", :on), ("0", :off), ("off", :off), ("false", :off))
-        withenv("SPACEAGORA_HARMONICS_BATCH_SPIN_BARRIER" => raw) do
+        withenv_plan("SPACEAGORA_HARMONICS_BATCH_SPIN_BARRIER" => raw) do
             @test PP.harmonics_batch_spin_barrier_mode() === mode
             # Only a forced `on` counts as enabled for the pre-solve paths.
             @test PP.harmonics_batch_spin_barrier_enabled() == (mode === :on)
             @test RHSDA_SE._snapshot_rhs_plan_env_config().harmonics_batch_spin_barrier === mode
         end
     end
-    withenv("SPACEAGORA_HARMONICS_BATCH_SPIN_BARRIER" => "sometimes") do
+    withenv_plan("SPACEAGORA_HARMONICS_BATCH_SPIN_BARRIER" => "sometimes") do
         @test_throws ArgumentError PP.harmonics_batch_spin_barrier_mode()
     end
     # Resolution per call: forced modes ignore the tuner; auto follows its arm,
     # and is off where there is no tuner.
     T = SpaceAGORA.SimulationModel.SpinBarrierTuner
-    env_for(raw) = withenv(() -> RHSDA_SE._snapshot_rhs_plan_env_config(),
+    env_for(raw) = withenv_plan(() -> RHSDA_SE._snapshot_rhs_plan_env_config(),
         "SPACEAGORA_HARMONICS_BATCH_SPIN_BARRIER" => raw)
     for on in (false, true)
         t = T(); t.on = on
@@ -603,7 +604,7 @@ end
     fresh_p(raw) = begin
         p = ODEParams(n_sats=n, args=args)
         p.is_active .= true
-        p.shared_buffers.rhs_env_config[] = withenv(() -> RHSDA_SE._snapshot_rhs_plan_env_config(),
+        p.shared_buffers.rhs_env_config[] = withenv_plan(() -> RHSDA_SE._snapshot_rhs_plan_env_config(),
             "SPACEAGORA_HARMONICS_BATCH_SPIN_BARRIER" => raw)
         p
     end
@@ -626,7 +627,7 @@ end
 
     finals = Dict{String, Vector{Float64}}()
     for raw in ("0", "1", "auto")
-        sol = withenv("SPACEAGORA_HARMONICS_BATCH_SPIN_BARRIER" => raw) do
+        sol = withenv_plan("SPACEAGORA_HARMONICS_BATCH_SPIN_BARRIER" => raw) do
             SpaceAGORA.run_simulation(_rhs_direct_assembly_config(n_sats=n, effectors=(model,));
                 return_solution=true)
         end
@@ -684,7 +685,7 @@ end
 function _rhsda_index_params(args, n, mode)
     p = ODEParams(n_sats=n, args=args)
     p.is_active .= true
-    p.shared_buffers.rhs_env_config[] = withenv(RHSDA_SE._snapshot_rhs_plan_env_config,
+    p.shared_buffers.rhs_env_config[] = withenv_plan(RHSDA_SE._snapshot_rhs_plan_env_config,
         "SPACEAGORA_RHS_EXECUTION_MODE" => mode)
     return p
 end

@@ -11,20 +11,16 @@ const REPO_ROOT = normpath(joinpath(@__DIR__, "..", "..", ".."))
 # It takes SpaceAGORA from this checkout and provides the packages the examples and
 # the study launchers use beyond the package itself, such as Plots and Roots; the
 # root project provides only the package. `julia --startup-file=no examples/setup.jl`
-# prepares it, and a child starts only once it is prepared. (The children were once
-# launched with `--project=<repo>/.AGORA`, a directory no setup step creates, and
-# could not load SpaceAGORA; examples that re-activated a project hid the defect.)
+# prepares it, and a child starts only once it is prepared.
 const CHILD_PROJECT = joinpath(REPO_ROOT, "examples")
 const EXAMPLES_DIR = joinpath(REPO_ROOT, "examples")
 const TELEMETRY_LAUNCHER = joinpath(REPO_ROOT, "benchmarks", "studies", "telemetry_orbit_accuracy_study.jl")
 const PERF_RUNTIME_LAUNCHER = joinpath(REPO_ROOT, "benchmarks", "studies", "performance_runtime_analysis.jl")
-const SMART_LADDER_LAUNCHER = joinpath(REPO_ROOT, "benchmarks", "studies", "performance_smart_parallel_ladder.jl")
 
 include(joinpath(@__DIR__, "assets.jl"))
 
-@inline function _starts_with(arg::String, prefix::String)
-    return startswith(arg, prefix)
-end
+# A flag value that turns an option on: 1, true, yes or on; anything else is off.
+_truthy(raw::AbstractString) = lowercase(strip(raw)) in ("1", "true", "yes", "on")
 
 @inline function _value_after_equals(arg::String, prefix::String)
     return split(arg, "=", limit=2)[2]
@@ -54,7 +50,6 @@ function _print_usage(io::IO=stdout)
     println(io, "  spaceagora visualize --run=<results dir or bundle prefix> [--out=<html>] [--max-frames=<n>] [--frame=inertial|planet_fixed] [--texture=best|4k|8k] [--trail-orbits=<n>] [--model=<id>=<stl|obj|glb>] [--model-scale=<m per unit>] [--model-center=0|1] [--ensemble]")
     println(io, "  spaceagora telemetry [quick|full|smoke] [--output-dir=<dir>] [--enforce=0|1] [--plots=0|1] [--print-only]")
     println(io, "  spaceagora benchmark runtime-analysis [quick|full|smoke] [--output-dir=<dir>] [--print-only]")
-    println(io, "  spaceagora benchmark smart-parallel-ladder [quick|full|smoke] [--output-dir=<dir>] [--print-only]")
     println(io, "  spaceagora assets check")
     println(io, "  spaceagora assets list")
     println(io, "  spaceagora assets fetch --preset=<id> --version=<version>")
@@ -68,42 +63,39 @@ end
 # object, so what is printed is what launches, and the CLI tests compare its
 # arguments directly rather than parsing the printed line (a path with spaces
 # is one argument here and a broken one in any whitespace-split rendering).
-function _visualizer_project()::String
-    selected = get(ENV, "SPACEAGORA_VISUALIZER_ENV", "")
+# The project a child process runs in: `selected`, or the active project when it is empty.
+# It must declare SpaceAGORA and the companion `package`. `label` and the three hints
+# (nothing selected and no active project, Project.toml missing, dependency missing)
+# are the caller's own message text.
+function _prepared_project(selected::AbstractString, label::String, package::String, package_uuid::String;
+                           none_message::String, missing_hint::String, declare_hint::String)::String
     if isempty(selected)
         active = Base.active_project()
-        active === nothing && throw(ArgumentError("Visualization requires a prepared project. Run scripts/setup_visualizer.jl <environment> and start Julia with --project=<environment>."))
+        active === nothing && throw(ArgumentError(none_message))
         selected = dirname(active)
     end
     project = abspath(selected)
     file = joinpath(project, "Project.toml")
-    isfile(file) || throw(ArgumentError("Visualizer project is missing: $file. Prepare it with scripts/setup_visualizer.jl <environment>."))
+    isfile(file) || throw(ArgumentError("$label project is missing: $file.$missing_hint"))
     dependencies = get(TOML.parsefile(file), "deps", Dict{String, Any}())
-    for (name, uuid) in (("SpaceAGORA", "afbfb69f-5c0b-4832-b760-43725dff8540"),
-                         ("SpaceAGORAVisualizer", "a4677e92-0b7f-4d10-9ebd-8cde6a49f03a"))
+    for (name, uuid) in (("SpaceAGORA", "afbfb69f-5c0b-4832-b760-43725dff8540"), (package, package_uuid))
         get(dependencies, name, nothing) == uuid || throw(ArgumentError(
-            "Visualizer project $project must declare $name. Prepare a separate project with scripts/setup_visualizer.jl and select it with --project or SPACEAGORA_VISUALIZER_ENV."))
+            "$label project $project must declare $name.$declare_hint"))
     end
     return project
 end
 
-function _edg_project(selected::AbstractString=get(ENV, "SPACEAGORA_EDG_ENV", ""))::String
-    if isempty(selected)
-        active = Base.active_project()
-        active === nothing && throw(ArgumentError("EDG requires a prepared project. Run scripts/optional_packages.jl setup edg <environment> and start Julia with --project=<environment>."))
-        selected = dirname(active)
-    end
-    project = abspath(selected)
-    file = joinpath(project, "Project.toml")
-    isfile(file) || throw(ArgumentError("EDG project is missing: $file."))
-    dependencies = get(TOML.parsefile(file), "deps", Dict{String, Any}())
-    for (name, uuid) in (("SpaceAGORA", "afbfb69f-5c0b-4832-b760-43725dff8540"),
-                         ("SpaceAGORAEDG", "a782e8ee-96d7-4dd6-8231-bb64649e6ad4"))
-        get(dependencies, name, nothing) == uuid || throw(ArgumentError(
-            "EDG project $project must declare $name. Prepare a separate project and select it with --project or SPACEAGORA_EDG_ENV."))
-    end
-    return project
-end
+_visualizer_project()::String = _prepared_project(get(ENV, "SPACEAGORA_VISUALIZER_ENV", ""), "Visualizer",
+    "SpaceAGORAVisualizer", "a4677e92-0b7f-4d10-9ebd-8cde6a49f03a";
+    none_message="Visualization requires a prepared project. Run scripts/setup_visualizer.jl <environment> and start Julia with --project=<environment>.",
+    missing_hint=" Prepare it with scripts/setup_visualizer.jl <environment>.",
+    declare_hint=" Prepare a separate project with scripts/setup_visualizer.jl and select it with --project or SPACEAGORA_VISUALIZER_ENV.")
+
+_edg_project(selected::AbstractString=get(ENV, "SPACEAGORA_EDG_ENV", ""))::String = _prepared_project(selected, "EDG",
+    "SpaceAGORAEDG", "a782e8ee-96d7-4dd6-8231-bb64649e6ad4";
+    none_message="EDG requires a prepared project. Run scripts/optional_packages.jl setup edg <environment> and start Julia with --project=<environment>.",
+    missing_hint="",
+    declare_hint=" Prepare a separate project and select it with --project or SPACEAGORA_EDG_ENV.")
 
 function _edg_example(script::String)::Bool
     path = realpath(script)
@@ -152,9 +144,9 @@ function _run_example(args::Vector{String}; io::IO=stdout, errio::IO=stderr)::In
     visualize = false
     print_only = false
     for arg in args
-        if _starts_with(arg, "--example=")
+        if startswith(arg, "--example=")
             example = _value_after_equals(arg, "--example=")
-        elseif _starts_with(arg, "--output-dir=")
+        elseif startswith(arg, "--output-dir=")
             output_dir = abspath(_value_after_equals(arg, "--output-dir="))
         elseif arg == "--smoke"
             smoke = true
@@ -199,32 +191,32 @@ function _run_visualize(args::Vector{String}; io::IO=stdout, errio::IO=stderr)::
     models = Dict{Int, String}()
     kwargs = Pair{Symbol, Any}[]
     for arg in args
-        if _starts_with(arg, "--run=")
+        if startswith(arg, "--run=")
             run = _value_after_equals(arg, "--run=")
-        elseif _starts_with(arg, "--out=")
+        elseif startswith(arg, "--out=")
             out = abspath(_value_after_equals(arg, "--out="))
-        elseif _starts_with(arg, "--max-frames=")
+        elseif startswith(arg, "--max-frames=")
             push!(kwargs, :max_frames => parse(Int, _value_after_equals(arg, "--max-frames=")))
-        elseif _starts_with(arg, "--frame=")
+        elseif startswith(arg, "--frame=")
             push!(kwargs, :frame => Symbol(_value_after_equals(arg, "--frame=")))
-        elseif _starts_with(arg, "--texture=")
+        elseif startswith(arg, "--texture=")
             value = lowercase(strip(_value_after_equals(arg, "--texture=")))
             push!(kwargs, :texture_resolution => (value == "best" ? :best : value))
-        elseif _starts_with(arg, "--trail-orbits=")
+        elseif startswith(arg, "--trail-orbits=")
             push!(kwargs, :trail_orbits => parse(Float64, _value_after_equals(arg, "--trail-orbits=")))
-        elseif _starts_with(arg, "--title=")
+        elseif startswith(arg, "--title=")
             push!(kwargs, :title => _value_after_equals(arg, "--title="))
         elseif arg == "--no-textures"
             push!(kwargs, :textures => false)
-        elseif _starts_with(arg, "--model=")
+        elseif startswith(arg, "--model=")
             spec = _value_after_equals(arg, "--model=")
             occursin("=", spec) || throw(ArgumentError("--model expects <spacecraft id>=<file>, got '$spec'."))
             id_text, path = split(spec, "="; limit=2)
             models[parse(Int, id_text)] = String(path)
-        elseif _starts_with(arg, "--model-scale=")
+        elseif startswith(arg, "--model-scale=")
             push!(kwargs, :model_scale => parse(Float64, _value_after_equals(arg, "--model-scale=")))
-        elseif _starts_with(arg, "--model-center=")
-            push!(kwargs, :model_center => lowercase(strip(_value_after_equals(arg, "--model-center="))) in ("1", "true", "yes", "on"))
+        elseif startswith(arg, "--model-center=")
+            push!(kwargs, :model_center => _truthy(_value_after_equals(arg, "--model-center=")))
         elseif arg == "--ensemble"
             ensemble = true
         else
@@ -260,16 +252,16 @@ function _run_telemetry(args::Vector{String}; io::IO=stdout, errio::IO=stderr)::
             profile = arg
         elseif arg == "smoke"
             profile = "quick"
-        elseif _starts_with(arg, "--profile=")
+        elseif startswith(arg, "--profile=")
             profile = lowercase(strip(_value_after_equals(arg, "--profile=")))
             profile == "smoke" && (profile = "quick")
-        elseif _starts_with(arg, "--output-dir=")
+        elseif startswith(arg, "--output-dir=")
             output_dir = abspath(_value_after_equals(arg, "--output-dir="))
-        elseif _starts_with(arg, "--enforce=")
-            enforce = lowercase(strip(_value_after_equals(arg, "--enforce="))) in ("1", "true", "yes", "on")
-        elseif _starts_with(arg, "--plots=")
-            generate_plots = lowercase(strip(_value_after_equals(arg, "--plots="))) in ("1", "true", "yes", "on")
-        elseif _starts_with(arg, "--scenarios=")
+        elseif startswith(arg, "--enforce=")
+            enforce = _truthy(_value_after_equals(arg, "--enforce="))
+        elseif startswith(arg, "--plots=")
+            generate_plots = _truthy(_value_after_equals(arg, "--plots="))
+        elseif startswith(arg, "--scenarios=")
             scenarios = strip(_value_after_equals(arg, "--scenarios="))
         elseif arg == "--print-only"
             print_only = true
@@ -289,45 +281,25 @@ function _run_telemetry(args::Vector{String}; io::IO=stdout, errio::IO=stderr)::
 end
 
 function _run_benchmark(args::Vector{String}; io::IO=stdout, errio::IO=stderr)::Int
-    isempty(args) && throw(ArgumentError("benchmark requires a mode: runtime-analysis or smart-parallel-ladder."))
+    isempty(args) && throw(ArgumentError("benchmark requires a mode: runtime-analysis."))
     mode = first(args)
-    tail = args[2:end]
-    output_dir = ""
+    mode == "runtime-analysis" ||
+        throw(ArgumentError("Unsupported benchmark mode '$mode'. Use runtime-analysis."))
+    output_dir = joinpath(REPO_ROOT, "output", "performance")
     print_only = false
     script_args = String[]
-    launcher = ""
-    env_pairs = Pair{String,String}[]
-    if mode == "runtime-analysis"
-        launcher = PERF_RUNTIME_LAUNCHER
-        output_dir = joinpath(REPO_ROOT, "output", "performance")
-        for arg in tail
-            if _starts_with(arg, "--output-dir=")
-                output_dir = abspath(_value_after_equals(arg, "--output-dir="))
-            elseif arg == "--print-only"
-                print_only = true
-            else
-                push!(script_args, arg)
-            end
+    for arg in args[2:end]
+        if startswith(arg, "--output-dir=")
+            output_dir = abspath(_value_after_equals(arg, "--output-dir="))
+        elseif arg == "--print-only"
+            print_only = true
+        else
+            push!(script_args, arg)
         end
-        push!(env_pairs, "SPACEAGORA_PERF_OUTDIR" => output_dir)
-    elseif mode == "smart-parallel-ladder"
-        launcher = SMART_LADDER_LAUNCHER
-        output_dir = joinpath(REPO_ROOT, "output", "performance", "smart_parallel_ladder")
-        for arg in tail
-            if _starts_with(arg, "--output-dir=")
-                output_dir = abspath(_value_after_equals(arg, "--output-dir="))
-            elseif arg == "--print-only"
-                print_only = true
-            else
-                push!(script_args, arg)
-            end
-        end
-        push!(env_pairs, "SPACEAGORA_SMART_LADDER_OUTDIR" => output_dir)
-    else
-        throw(ArgumentError("Unsupported benchmark mode '$mode'. Use runtime-analysis or smart-parallel-ladder."))
     end
     mkpath(output_dir)
-    return _run_subprocess(launcher, script_args; env_pairs=env_pairs, print_only=print_only, io=io, errio=errio)
+    return _run_subprocess(PERF_RUNTIME_LAUNCHER, script_args; env_pairs=["SPACEAGORA_PERF_OUTDIR" => output_dir],
+                           print_only=print_only, io=io, errio=errio)
 end
 
 """

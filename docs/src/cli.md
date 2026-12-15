@@ -146,20 +146,18 @@ and `telemetry_orbit_accuracy_errors.csv` to the output directory.
 
 ```text
 julia --project=. src/interfaces/cli/main.jl benchmark runtime-analysis smoke --output-dir=output/perf_cli
-julia --project=. src/interfaces/cli/main.jl benchmark smart-parallel-ladder smoke --output-dir=output/smart_ladder_cli
 ```
 
 | Mode | Launcher | Output directory variable (default) |
 |---|---|---|
 | `runtime-analysis` | `benchmarks/studies/performance_runtime_analysis.jl` | `SPACEAGORA_PERF_OUTDIR` (`output/performance`) |
-| `smart-parallel-ladder` | `benchmarks/studies/performance_smart_parallel_ladder.jl` | `SPACEAGORA_SMART_LADDER_OUTDIR` (`output/performance/smart_parallel_ladder`) |
 
 `--output-dir=<dir>` sets that variable and `--print-only` prints the command
 without running it. Every other argument after the mode, such as the profile
 `quick`, `full` or `smoke`, goes to the launcher unchanged:
 
 ```text
-julia --project=. src/interfaces/cli/main.jl benchmark smart-parallel-ladder full --passes=3 --output-dir=output/smart_ladder_full
+julia --project=. src/interfaces/cli/main.jl benchmark runtime-analysis full --output-dir=output/perf_full
 ```
 
 ### Inspect assets

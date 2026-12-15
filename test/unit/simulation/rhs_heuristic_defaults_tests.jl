@@ -21,6 +21,7 @@ module RhsHeuristicDefaultsTests
 
 using Test
 using SpaceAGORA
+include(joinpath(@__DIR__, "..", "..", "helpers", "withenv_plan.jl"))
 using SpaceAGORA.SimulationModel
 
 const SE_RHD = SpaceAGORA.SimulationEngine
@@ -99,13 +100,13 @@ function rhd_plan(n_sats::Int, budget::Int, extra...; aero::Bool=false, effector
     SE_RHD._initialize_heat_rate_buffers!(p)
     SE_RHD._initialize_harmonics_workspace_buffers!(p)
     SE_RHD._initialize_save_cache_buffers!(p)
-    return withenv(rhd_env(budget, extra...)...) do
+    return withenv_plan(rhd_env(budget, extra...)...) do
         SE_RHD._rhs_execution_plan(args, p, args.dynamics_model.dynamic_effectors, n_sats)
     end
 end
 
 @testset "single-harmonics default routing width floor" begin
-    floor_per_worker = withenv("SPACEAGORA_HARMONICS_FLAT_MIN_SATS_PER_WORKER" => nothing) do
+    floor_per_worker = withenv_plan("SPACEAGORA_HARMONICS_FLAT_MIN_SATS_PER_WORKER" => nothing) do
         SE_RHD._rhs_harmonics_flat_min_sats_per_worker()
     end
     # The measured default, not merely "some positive number": a regression that
@@ -155,6 +156,20 @@ end
     plan = rhd_plan(64, 1)
     @test plan.mode == :flat_constellation_effector_queue
     @test plan.allotment == 1
+end
+
+@testset "at one thread, harmonics stacks take the flat route from 8 spacecraft" begin
+    # The batched coefficient sweep beats the per-satellite scalar kernel from
+    # 8 spacecraft at one thread, alone or with the fM aerodynamics pre-pass
+    # (see `_rhs_flat_min_sats_at_budget`).
+    for aero in (false, true)
+        at = rhd_plan(8, 1; aero=aero)
+        @test at.mode == :flat_constellation_effector_queue
+        @test at.allotment == 1
+        @test rhd_plan(7, 1; aero=aero).mode == :satellite_batch
+    end
+    # A lower floor set by the user still wins.
+    @test rhd_plan(4, 1, "SPACEAGORA_EFFECTOR_FLAT_MIN_SATS" => "4").mode == :flat_constellation_effector_queue
 end
 
 @testset "an enclosing outer split still collapses the width to one" begin
@@ -234,6 +249,67 @@ end
     if isfile(RHD_HARMONICS_FILE)
         below = rhd_plan(2 * 64 - 1, 2; aero=true)
         @test below.mode === :satellite_batch
+    end
+end
+
+# The store key must separate shapes whose verdicts differ. Measured: the 1024
+# and 4096 spacecraft trx50 shapes shared the open-ended "257p" bucket and hold
+# opposite verdicts, and a verdict measured with density sampled per stage is
+# not the verdict for a run that reads one frozen sample per step.
+@testset "calibration signature separates sampling mode and large constellations" begin
+    function sig(n_active::Int, freeze::String)
+        args = rhd_config(4)
+        p = SE_RHD.ODEParams(n_sats=4, args=args, is_active=fill(true, n_active))
+        withenv_plan("SPACEAGORA_DENSITY_FREEZE_PER_STEP" => freeze) do
+            SE_RHD._initialize_runtime_env_config!(p)
+        end
+        # The run's cached config decides, not the ENV at signature time.
+        return withenv_plan("SPACEAGORA_DENSITY_FREEZE_PER_STEP" => nothing) do
+            SE_RHD._rhs_calib_signature(p, args.dynamics_model.dynamic_effectors,
+                                        args.environment_model.density_model)
+        end
+    end
+    @test sig(1024, "off") != sig(4096, "off")
+    @test sig(1024, "off") != sig(1024, "on")
+    @test occursin("samp=frozen", sig(64, "on"))
+    @test occursin("samp=stage", sig(64, "off"))
+    # Shapes at or below 256 keep sharing buckets, so existing stores stay useful.
+    @test sig(130, "off") == sig(256, "off")
+    @test sig(33, "off") == sig(64, "off")
+    @test sig(257, "off") != sig(256, "off")
+end
+
+# F4: a swept or cached plan must not replace what the user forced.
+@testset "a forced execution mode or the serial profile beats a calibrated plan override" begin
+    override = SE_RHD._make_calib_flat_plan(2, :static)
+    function plan_with_override(env...)
+        args = rhd_config(8)
+        p = SE_RHD.ODEParams(n_sats=8, args=args)
+        p.shared_buffers.rhs_plan_override[] = override
+        return withenv_plan(rhd_env(4, env...)...) do
+            SE_RHD._rhs_execution_plan(args, p, args.dynamics_model.dynamic_effectors, 8)
+        end
+    end
+    @test plan_with_override() === override
+    @test plan_with_override("SPACEAGORA_RHS_EXECUTION_MODE" => "serial").mode === :serial
+    @test plan_with_override("SPACEAGORA_RHS_EXECUTION_MODE" => "satellite_batch").mode === :satellite_batch
+    r0 = plan_with_override("SPACEAGORA_PARALLEL_PROFILE" => "R0")
+    @test r0 !== override
+    @test r0.allotment == 1
+
+    # A sweep under a forced mode would time one plan under every candidate's
+    # name, so it must not run at all.
+    mktempdir() do dir
+        args = rhd_config(8)
+        p = SE_RHD.ODEParams(n_sats=8, args=args)
+        u = SE_RHD.build_initial_conditions(args)
+        withenv_plan(rhd_env(4, "SPACEAGORA_RHS_EXECUTION_MODE" => "satellite_batch",
+                        "SPACEAGORA_RHS_CALIBRATE" => "force",
+                        "SPACEAGORA_RHS_CALIBRATION_PATH" => joinpath(dir, "store.toml"))...) do
+            SE_RHD._calibrate_rhs_plan_if_needed!(p, u, args)
+        end
+        @test p.shared_buffers.rhs_plan_override[] === nothing
+        @test !isfile(joinpath(dir, "store.toml"))
     end
 end
 

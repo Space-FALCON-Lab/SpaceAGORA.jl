@@ -5,6 +5,8 @@ using StaticArrays
 const REPO_ROOT = normpath(joinpath(@__DIR__, "..", ".."))
 
 using SpaceAGORA
+
+include(joinpath(@__DIR__, "..", "helpers", "withenv_plan.jl"))
 const SimulationModel = SpaceAGORA.SimulationModel
 using .SimulationModel
 
@@ -435,11 +437,7 @@ end
     end
 
     @testset "scaled fM contributes to the actual implicit RHS" begin
-        withenv(
-            "SPACEAGORA_EFFECTOR_PARALLEL" => "off",
-            "SPACEAGORA_RHS_BATCH_PARALLEL" => "off",
-            "SPACEAGORA_RHS_PLAN_STEP_CACHE" => "0",
-        ) do
+        withenv_plan("SPACEAGORA_RHS_PLAN_STEP_CACHE" => "0"; effector=:off, rhs_batch=:off) do
             reference = dispatch_aero(fm)
             @test norm(reference.f) > 1e-12
             @test norm(reference.torque) > 1e-12

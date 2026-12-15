@@ -160,12 +160,12 @@ function main()
         for i in (GW_ORDER == "reverse" ? (GW_SAMPLES:-1:1) : (1:GW_SAMPLES))
             seed = cfg.worker_seed + i
             t0 = time()
-            sol = withenv(ppc_mode_env_pairs(mode, cfg)...) do
+            sol = ppc_with_mode(mode, cfg) do
                 args = sample_config(cfg, i, seed)
                 aligned = SimulationEngine._with_density_model_epoch(args)
                 aligned.environment_model.density_model === args.environment_model.density_model ||
                     count_atmosphere!(aligned.environment_model.density_model)
-                ppc_solve_once(aligned, cfg).solution
+                ppc_solve_once(aligned, cfg; save_trajectory=true).solution
             end
             wall = time() - t0
             string(sol.retcode) == "Success" || error("sample $i: retcode $(sol.retcode)")

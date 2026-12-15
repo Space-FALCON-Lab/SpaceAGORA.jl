@@ -89,10 +89,6 @@ end
     return Float64(u.sc[sat_idx].mass)
 end
 
-@inline function _state_has_mass(u, args, sat_idx::Int)::Bool
-    return true
-end
-
 @inline function _state_heat_loads(u, args, sat_idx::Int)
     if _is_gravity_backbone_state(u)
         return zeros(Float64, length(args.dynamics_model.spacecraft[sat_idx].links))
@@ -100,19 +96,11 @@ end
     return u.sc[sat_idx].heat_loads
 end
 
-@inline function _state_has_heat_loads(u, args, sat_idx::Int)::Bool
-    return !_is_gravity_backbone_state(u)
-end
-
 @inline function _state_quaternion(u, sat_idx::Int)
     if _is_gravity_backbone_state(u) || !hasproperty(u.sc[sat_idx], :q)
         return nothing
     end
     return SVector{4, Float64}(u.sc[sat_idx].q)
-end
-
-@inline function _state_has_quaternion(u, sat_idx::Int)::Bool
-    return !isnothing(_state_quaternion(u, sat_idx))
 end
 
 @inline function _gravity_backbone_initial_states(u0, args)

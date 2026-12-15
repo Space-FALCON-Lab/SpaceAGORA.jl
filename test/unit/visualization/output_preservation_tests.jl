@@ -292,7 +292,7 @@ end
                     error("injected failure after an accepted step")
                 end; save_positions=(false, false))
             args = SM.SimConfig._with_configuration(mission.results.configuration;
-                solver_config=SolverConfig(solver_mode=:tsit5, parallel=false))
+                solver_config=SolverConfig(solver_mode=:tsit5))
             @test_throws ErrorException withenv("SPACEAGORA_SAVE_BUNDLE" => bundle ? "1" : "0") do
                 run_simulation(args; extra_callback_factories=(callback,))
             end

@@ -318,31 +318,9 @@ FacetSolarRadiationPressureModel(; AU_m::Real=149_597_870_700.0, p_srp_1au::Real
     shadow == 0.0 && return zero3, zero3
     s_hat = r_sc_sun / d_sun
     P = model.p_srp_1au * (model.AU_m / d_sun)^2 * shadow
-    has_attitude = x.q_ib !== nothing
-    R_ib = has_attitude ? rot(x.q_ib) : SMatrix{3, 3, Float64}(1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0)
-
-    force_ii = zero3
-    torque_body = zero3
-    @inbounds for link in spacecraft.links
-        isempty(link.SRP_facets) && continue
-        # Link frame -> root body frame (the aero wrench's convention).
-        R_root_link = link.root ? SMatrix{3, 3, Float64}(1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0) :
-            rot(SVector{4, Float64}(link.q...))'
-        for facet in link.SRP_facets
-            n_link = rot(SVector{4, Float64}(facet.attitude))' * SVector{3, Float64}(facet.normal_vector)
-            n_ii = normalize(R_ib' * (R_root_link * n_link))
-            cosθ = dot(n_ii, s_hat)
-            cosθ > 0.0 || continue
-            F_ii = -P * facet.area * cosθ * ((1.0 - facet.δ) * s_hat + 2.0 * (facet.ρ / 3.0 + facet.δ * cosθ) * n_ii)
-            force_ii += F_ii
-            if has_attitude
-                cp = SVector{3, Float64}(facet.cp)
-                lever_root = link.root ? cp : SVector{3, Float64}(link.r) + R_root_link * cp
-                torque_body += cross(lever_root, R_ib * F_ii)
-            end
-        end
+    return facet_wrench_sum(spacecraft, x.q_ib, s_hat) do facet, n_ii, cosθ
+        -P * facet.area * cosθ * ((1.0 - facet.δ) * s_hat + 2.0 * (facet.ρ / 3.0 + facet.δ * cosθ) * n_ii)
     end
-    return force_ii, torque_body
 end
 
 # Per-link kernel at a live link pose (articulated spacecraft, opt-in; see `link_wrench`): the facets of ONE

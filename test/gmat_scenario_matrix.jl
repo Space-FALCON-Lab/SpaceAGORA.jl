@@ -1040,7 +1040,10 @@ const _MATRIX_GM_OVERRIDE_M3S2 = Dict{Tuple{String, Symbol}, Float64}(
     ("venus", :stk)      => 324858.589726e9,
     ("moon",  :basilisk) => 4902.799000e9,
     ("moon",  :gmat)     => 4902.801056e9,
-    ("moon",  :stk)      => 4902.800306e9,
+    # STK Moon.cb Gm. The state-implied value rounded to 6 decimals in km^3/s^2
+    # (4902.800306e9) is 445 m^3/s^2 too large and drifts 0.16 m along track over
+    # the 1e6 s Moon J0 third-body-off case; this value gives 3.5 mm.
+    ("moon",  :stk)      => 4902.8003055554e9,
 )
 
 # J2 tesseral order, per (body, reference_target). GMAT's and STK's own

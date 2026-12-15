@@ -1,43 +1,39 @@
-@inline function _parse_bool_env(name::String, default::Bool)::Bool
-    raw = lowercase(strip(get(ENV, name, default ? "1" : "0")))
-    if raw in ("1", "true", "yes", "on")
-        return true
-    elseif raw in ("0", "false", "no", "off")
-        return false
-    end
-    throw(ArgumentError("Invalid $name='$raw'. Use one of: 1/0, true/false, yes/no, on/off."))
-end
-
 @inline function _gram_track_cache_ignore_time_window()::Bool
-    return _parse_bool_env("SPACEAGORA_GRAM_TRACK_CACHE_IGNORE_TIME_WINDOW", true)
+    return ParallelPolicy.parse_bool_env("SPACEAGORA_GRAM_TRACK_CACHE_IGNORE_TIME_WINDOW", true)
 end
 
 @inline function _gram_track_cache_target_use_j2()::Bool
-    return _parse_bool_env("SPACEAGORA_GRAM_TRACK_CACHE_TARGET_USE_J2", true)
+    return ParallelPolicy.parse_bool_env("SPACEAGORA_GRAM_TRACK_CACHE_TARGET_USE_J2", true)
 end
 
 # See CallbackEnvConfig.density_freeze_per_step docstring for the rationale.
 #
-# Per-stage sampling is the default. Freezing is an explicit numerical-policy
-# choice: `auto` freezes only history-dependent models (native GRAM with
-# perturbed winds), while `on` freezes every model. Frozen, ordered samples
-# avoid thread-scheduling dependence in the dynamics' native queries, but
-# their accuracy must be checked against the application's requirements.
+# Native point GRAM is frozen by default; every other model keeps per-stage
+# sampling. A native query costs 15-170 us and the explicit solver evaluates
+# the RHS about seven times per step, so per-stage sampling made GRAM most of
+# the run; freezing cut native calls 6.0x on the full Odyssey MarsGRAM
+# reconstruction with apsis RMSE moving by 0.04 km or less, and moved LEO
+# constellation positions by at most 4 cm after 1200 s (record of 2026-12-10).
+# For Venus-GRAM, whose mean density depends on query history
+# (`density_model_mean_history_dependent`), per-stage queries would also make
+# the right-hand side depend on the order they were issued in. An explicit
+# `off` opts out. `auto` freezes only history-dependent models (native GRAM
+# with perturbed winds, or a history-dependent mean), while `on` freezes every
+# model. Frozen, ordered samples avoid thread-scheduling dependence in the
+# dynamics' native queries, but their accuracy must be checked against the
+# application's requirements.
 @inline function _density_freeze_per_step_mode()::Symbol
-    raw = lowercase(strip(get(ENV, "SPACEAGORA_DENSITY_FREEZE_PER_STEP", "off")))
-    isempty(raw) && return :off
+    raw = lowercase(strip(get(ENV, "SPACEAGORA_DENSITY_FREEZE_PER_STEP", "")))
+    isempty(raw) && return :model_default
     raw == "auto" && return :auto
-    return _parse_bool_env("SPACEAGORA_DENSITY_FREEZE_PER_STEP", false) ? :on : :off
+    return ParallelPolicy.parse_bool_env("SPACEAGORA_DENSITY_FREEZE_PER_STEP", false) ? :on : :off
 end
 
-# Resolution without a run to inspect: `auto` means off.
-@inline function _density_freeze_per_step_enabled()::Bool
-    return _density_freeze_per_step_mode() === :on
-end
-
-@inline function _density_freeze_per_step_enabled(history_dependent::Bool)::Bool
+@inline function _density_freeze_per_step_enabled(history_dependent::Bool, mean_history_dependent::Bool=false,
+                                                  native_gram::Bool=false)::Bool
     mode = _density_freeze_per_step_mode()
-    return mode === :on || (mode === :auto && history_dependent)
+    return mode === :on || (mode === :auto && history_dependent) ||
+           (mode === :model_default && (mean_history_dependent || native_gram))
 end
 
 """
@@ -51,9 +47,25 @@ configured model decides for them too.
 """
 @inline function _run_density_history_dependent(args)::Bool
     env = args.environment_model
+    _run_density_mean_history_dependent(args) && return true
     env.wind || return false
     return EnvironmentModels.density_model_history_dependent(env.density_model)
 end
+
+"""
+    _run_density_mean_history_dependent(args) -> Bool
+
+Whether the run's density model has a history-dependent mean
+(`EnvironmentModels.density_model_mean_history_dependent`). Winds do not matter:
+the mean density itself depends on the previous query.
+"""
+@inline _run_density_mean_history_dependent(args)::Bool =
+    EnvironmentModels.density_model_mean_history_dependent(args.environment_model.density_model)
+
+# Whether the run queries native point GRAM (per-satellite instances are copies
+# of the configured model). Grid surrogates answer from their grid and are not.
+@inline _run_density_native_gram(args)::Bool =
+    args.environment_model.density_model isa EnvironmentModels.GRAMAtmosphereModel
 
 @inline function _gram_entry_target_mode()::Symbol
     mode = lowercase(strip(get(ENV, "SPACEAGORA_GRAM_ENTRY_TARGET_MODE", "allen_eggers")))
@@ -78,7 +90,7 @@ end
 end
 
 @inline function _density_callback_parallel_mode()::Symbol
-    return ParallelPolicy.parse_parallel_mode_env("SPACEAGORA_DENSITY_CALLBACK_PARALLEL")
+    return ParallelPolicy.policy_mode(:density)
 end
 
 @inline function _density_callback_thread_threshold()::Int
@@ -86,7 +98,7 @@ end
 end
 
 @inline function _density_callback_allow_with_outer()::Bool
-    return _parse_bool_env("SPACEAGORA_DENSITY_CALLBACK_PARALLEL_ALLOW_WITH_OUTER", false)
+    return ParallelPolicy.parse_bool_env("SPACEAGORA_DENSITY_CALLBACK_PARALLEL_ALLOW_WITH_OUTER", false)
 end
 
 @inline function _density_batch_mode()::Symbol
@@ -97,25 +109,16 @@ end
     return ParallelPolicy.parse_thread_threshold_env("SPACEAGORA_DENSITY_BATCH_THRESHOLD", 2)
 end
 
-@inline function _density_batch_enabled(num_sats::Int)::Bool
-    mode = _density_batch_mode()
-    if mode == :off
-        return false
-    elseif mode == :on
-        return num_sats > 0
-    end
-    return num_sats >= _density_batch_threshold()
-end
-
 """
     _gram_isolated_pool_mode() -> Symbol
 
 Whether the density callback's batch route spreads native GRAM across per-worker
 instances instead of evaluating it serially behind the process-wide lock.
 
-Default `auto`, which means on above [`_gram_isolated_pool_threshold`](@ref)
-native-GRAM items, except when requested winds depend on instance query history.
-The batch evaluator then retains the locked route. The pinned wrapper's default
+Default `auto`, which times whole steps on the pool against the locked route in the run and
+keeps the faster (`ParallelPolicy.TimedChoice`), except when requested winds
+depend on instance query history. The batch evaluator then retains the locked
+route. The pinned wrapper's default
 wind mode is perturbed; nominal winds must be selected explicitly for wind
 queries to use the automatic pool. Calls with `wind=false` remain eligible.
 
@@ -126,40 +129,13 @@ establish identity under perturbed winds. See
 the private archive reference for the historical measurements.
 """
 @inline function _gram_isolated_pool_mode()::Symbol
+    route = ParallelPolicy.forced_plan().gram_route
+    route === nothing || return route === :pool ? :on : :off
     return ParallelPolicy.parse_parallel_mode_env("SPACEAGORA_GRAM_ISOLATED_POOL"; default="auto")
 end
 
-"""
-    _gram_isolated_pool_threshold() -> Int
-
-Minimum native-GRAM items in one callback batch for automatic pooling.
-
-Defaults to 1024; override with `SPACEAGORA_GRAM_ISOLATED_POOL_THRESHOLD`.
-The count applies to items that reach native GRAM in that invocation, not the
-mission length or total number of spacecraft. It is an automatic-routing
-threshold, not a performance guarantee. The original measurements are linked
-from `docs/architecture/gram_thread_scaling.md` in the private archive.
-"""
-@inline function _gram_isolated_pool_threshold()::Int
-    return ParallelPolicy.parse_thread_threshold_env("SPACEAGORA_GRAM_ISOLATED_POOL_THRESHOLD", 1024)
-end
-
-"""
-    _gram_isolated_pool_max_workers() -> Int
-
-Maximum native GRAM instances requested for the pool.
-
-Defaults to the smaller of 4 and the available Julia thread count, with a
-minimum of 1. Override with `SPACEAGORA_GRAM_ISOLATED_POOL_MAX_WORKERS`.
-Each additional instance occupies native memory; a wider pool is not
-necessarily faster. See `docs/architecture/gram_thread_scaling.md` for current
-pool controls and the private archive reference for the original comparisons.
-"""
-@inline function _gram_isolated_pool_max_workers()::Int
-    return ParallelPolicy.parse_thread_threshold_env(
-        "SPACEAGORA_GRAM_ISOLATED_POOL_MAX_WORKERS", min(4, max(1, Threads.nthreads()))
-    )
-end
+# Fewer than two native items leave nothing to spread across instances.
+const _GRAM_ISOLATED_POOL_MIN_ITEMS = 2
 
 @inline function _gram_isolated_pool_enabled(num_items::Int)::Bool
     mode = _gram_isolated_pool_mode()
@@ -168,11 +144,11 @@ end
     elseif mode == :on
         return num_items > 0
     end
-    return Threads.nthreads() > 1 && num_items >= _gram_isolated_pool_threshold()
+    return Threads.nthreads() > 1 && num_items >= _GRAM_ISOLATED_POOL_MIN_ITEMS
 end
 
 @inline function _control_callback_parallel_mode()::Symbol
-    return ParallelPolicy.parse_parallel_mode_env("SPACEAGORA_CONTROL_CALLBACK_PARALLEL")
+    return ParallelPolicy.policy_mode(:control)
 end
 
 @inline function _control_callback_thread_threshold()::Int
@@ -180,14 +156,12 @@ end
 end
 
 @inline function _control_callback_allow_with_outer()::Bool
-    return _parse_bool_env("SPACEAGORA_CONTROL_CALLBACK_PARALLEL_ALLOW_WITH_OUTER", false)
+    return ParallelPolicy.parse_bool_env("SPACEAGORA_CONTROL_CALLBACK_PARALLEL_ALLOW_WITH_OUTER", false)
 end
 
 @inline function _thermal_callback_parallel_mode()::Symbol
-    if haskey(ENV, "SPACEAGORA_THERMAL_CALLBACK_PARALLEL")
-        return ParallelPolicy.parse_parallel_mode_env("SPACEAGORA_THERMAL_CALLBACK_PARALLEL")
-    end
-    return _density_callback_parallel_mode()
+    ParallelPolicy.forced_plan().thermal === nothing && return _density_callback_parallel_mode()
+    return ParallelPolicy.policy_mode(:thermal)
 end
 
 @inline function _thermal_callback_thread_threshold()::Int
@@ -199,7 +173,7 @@ end
 
 @inline function _thermal_callback_allow_with_outer()::Bool
     if haskey(ENV, "SPACEAGORA_THERMAL_CALLBACK_PARALLEL_ALLOW_WITH_OUTER")
-        return _parse_bool_env("SPACEAGORA_THERMAL_CALLBACK_PARALLEL_ALLOW_WITH_OUTER", false)
+        return ParallelPolicy.parse_bool_env("SPACEAGORA_THERMAL_CALLBACK_PARALLEL_ALLOW_WITH_OUTER", false)
     end
     return _density_callback_allow_with_outer()
 end
@@ -305,13 +279,14 @@ RHS-side atmosphere sample) into a typed snapshot.  Built once at
 run_simulation setup; hot paths read plain struct fields via
 `_callback_env_config(p)` instead of re-parsing ENV.
 """
-function _snapshot_callback_env_config(; history_dependent::Bool=false)::CallbackEnvConfig
+function _snapshot_callback_env_config(; history_dependent::Bool=false, mean_history_dependent::Bool=false,
+                                        native_gram::Bool=false)::CallbackEnvConfig
     return CallbackEnvConfig(
         _gram_track_cache_config(),
         _gram_runtime_stats_enabled(),
         _gram_track_cache_ignore_time_window(),
         _gram_track_cache_target_use_j2(),
-        _density_freeze_per_step_enabled(history_dependent),
+        _density_freeze_per_step_enabled(history_dependent, mean_history_dependent, native_gram),
         _vacuum_gram_cache_enabled(),
         _vacuum_gram_cache_npoints(),
         _vacuum_gram_cache_horizon_s(),
@@ -319,16 +294,14 @@ function _snapshot_callback_env_config(; history_dependent::Bool=false)::Callbac
         _density_callback_parallel_mode(),
         _density_callback_thread_threshold(),
         _density_callback_allow_with_outer(),
-        _parse_bool_env("SPACEAGORA_DENSITY_CALLBACK_ASSUME_THREADSAFE", false),
+        ParallelPolicy.parse_bool_env("SPACEAGORA_DENSITY_CALLBACK_ASSUME_THREADSAFE", false),
         _density_batch_mode(),
         _density_batch_threshold(),
         _gram_isolated_pool_mode(),
-        _gram_isolated_pool_threshold(),
-        _gram_isolated_pool_max_workers(),
         _control_callback_parallel_mode(),
         _control_callback_thread_threshold(),
         _control_callback_allow_with_outer(),
-        _parse_bool_env("SPACEAGORA_CONTROL_CALLBACK_ASSUME_THREADSAFE", false),
+        ParallelPolicy.parse_bool_env("SPACEAGORA_CONTROL_CALLBACK_ASSUME_THREADSAFE", false),
         _thermal_callback_parallel_mode(),
         _thermal_callback_thread_threshold(),
         _thermal_callback_allow_with_outer(),
@@ -339,7 +312,11 @@ end
 # Run-scoped snapshot: resolves the model-dependent knobs from the run's
 # configuration as well as ENV.
 function _snapshot_callback_env_config(args)::CallbackEnvConfig
-    return _snapshot_callback_env_config(; history_dependent=_run_density_history_dependent(args))
+    return _snapshot_callback_env_config(;
+        history_dependent=_run_density_history_dependent(args),
+        mean_history_dependent=_run_density_mean_history_dependent(args),
+        native_gram=_run_density_native_gram(args),
+    )
 end
 
 # Run-scoped snapshot accessor.  Falls back to live ENV parsing when the
@@ -384,7 +361,7 @@ end
     elseif mode == :on
         return num_items > 0
     end
-    return Threads.nthreads() > 1 && num_items >= env.gram_isolated_pool_threshold
+    return Threads.nthreads() > 1 && num_items >= _GRAM_ISOLATED_POOL_MIN_ITEMS
 end
 
 # `heavy_work` defaults to true because the cost of the loop body is a property
@@ -465,7 +442,7 @@ end
     # says the per-satellite body is light, and `:on` overrides it either way.
     # See density_model_work_is_heavy for what "light" costs here.
     policy = ParallelPolicy.thread_policy_decision(
-        num_sats;
+        num_sats, penv;
         mode=mode,
         threshold=env.density_thread_threshold,
         outer_active=outer_active,
@@ -473,23 +450,14 @@ end
         heavy_only=true,
         heavy_work=heavy_work,
         source=source,
-        env=penv
     )
     return (use_threads=policy.use_threads, allotment=policy.allotment, mode=mode, policy_applied=true)
-end
-
-@inline function _density_callback_use_threads(args::SimulationConfiguration, num_sats::Int)::Bool
-    return _density_callback_thread_decision(args, num_sats).use_threads
 end
 
 # Extend this for custom user control models as needed:
 # SimulationModel.SimulationCallbacks.control_model_threadsafe(::MyControlModel) = true
 @inline control_model_threadsafe(::Any)::Bool = false
 @inline control_model_threadsafe(::BaseThrusterModel)::Bool = true
-
-@inline function _control_callback_thread_decision(control_model, num_sats::Int)
-    return _control_callback_thread_decision(nothing, control_model, num_sats)
-end
 
 @inline function _control_callback_thread_decision(p, control_model, num_sats::Int)
     env = _callback_env_config(p)
@@ -503,19 +471,14 @@ end
         return (use_threads=false, allotment=1, mode=mode, policy_applied=false)
     end
     policy = ParallelPolicy.thread_policy_decision(
-        num_sats;
+        num_sats, penv;
         mode=mode,
         threshold=env.control_thread_threshold,
         outer_active=outer_active,
         allow_with_outer=allow_with_outer,
         source=:control_callback,
-        env=penv
     )
     return (use_threads=policy.use_threads, allotment=policy.allotment, mode=mode, policy_applied=true)
-end
-
-@inline function _control_callback_use_threads(control_model, num_sats::Int)::Bool
-    return _control_callback_thread_decision(control_model, num_sats).use_threads
 end
 
 # `heavy_work` is a keyword with the same contract as the density version, and
@@ -535,10 +498,6 @@ end
 # src/orchestration/simulation/callbacks/thermal_callbacks.jl:82, in a file this change does
 # not own. The default stays `true` so that call site's behavior is unchanged
 # until someone measures what link count makes the dispatch worth paying for.
-@inline function _thermal_callback_thread_decision(num_sats::Int; heavy_work::Bool=true)
-    return _thermal_callback_thread_decision(nothing, num_sats; heavy_work=heavy_work)
-end
-
 @inline function _thermal_callback_thread_decision(p, num_sats::Int; heavy_work::Bool=true)
     env = _callback_env_config(p)
     penv = _policy_env_config(p)
@@ -546,7 +505,7 @@ end
     outer_active = penv === nothing ? _callback_outer_parallel_hint() : penv.outer_parallel_active
     allow_with_outer = env.thermal_allow_with_outer
     policy = ParallelPolicy.thread_policy_decision(
-        num_sats;
+        num_sats, penv;
         mode=mode,
         threshold=env.thermal_thread_threshold,
         outer_active=outer_active,
@@ -554,7 +513,6 @@ end
         heavy_only=true,
         heavy_work=heavy_work,
         source=:thermal_callback,
-        env=penv
     )
     return (use_threads=policy.use_threads, allotment=policy.allotment, mode=mode, policy_applied=true)
 end

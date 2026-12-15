@@ -97,7 +97,7 @@ function main()
     results = Dict{String, Vector{NamedTuple}}()
     for kind in TBC_CASES
         name = tbc_case_name(String(kind))
-        withenv(ppc_mode_env_pairs(mode, warm_cfg; outer_tasks=1)...) do
+        ppc_with_mode(mode, warm_cfg; outer_tasks=1) do
             tbc_solve(name, warm_cfg)
         end
         println("warmed: ", name)
@@ -107,7 +107,7 @@ function main()
     for rep in 1:TBC_REPEATS, kind in TBC_CASES
         kind = String(kind)
         name = tbc_case_name(kind)
-        r = withenv(ppc_mode_env_pairs(mode, full_cfg; outer_tasks=1)...) do
+        r = ppc_with_mode(mode, full_cfg; outer_tasks=1) do
             tbc_solve(name, full_cfg)
         end
         push!(get!(results, kind, NamedTuple[]), r)
@@ -135,7 +135,7 @@ function main()
         name = tbc_case_name("srp_nbody")
         Profile.clear()
         Profile.init(n = 20_000_000, delay = 0.001)
-        withenv(ppc_mode_env_pairs(mode, full_cfg; outer_tasks=1)...) do
+        ppc_with_mode(mode, full_cfg; outer_tasks=1) do
             @profile tbc_solve(name, full_cfg)
         end
         open(joinpath(TBC_STUDY_DIR, "profile_srp_nbody_$(TBC_N)sat_$(TBC_MISSION)s.txt"), "w") do io

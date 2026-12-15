@@ -100,7 +100,6 @@ function get_state_anchor_callback(anchors::AbstractVector{StateAnchor}; verbose
     end
 
     function affect!(integrator)
-        engine = CallbackServices
         u = integrator.u
         p = integrator.p
         t = integrator.t
@@ -111,9 +110,9 @@ function get_state_anchor_callback(anchors::AbstractVector{StateAnchor}; verbose
         k = next[]
         @inbounds while k <= length(times) && abs(t - times[k]) <= _STATE_ANCHOR_TIME_TOL_S
             anchor = sorted[k]
-            r_before = engine._state_position_ii(u, anchor.spacecraft_index)
-            v_before = engine._state_velocity_ii(u, anchor.spacecraft_index)
-            engine._set_state_position_velocity_ii!(u, anchor.spacecraft_index, anchor.pos_ii_m, anchor.vel_ii_mps)
+            r_before = CallbackServices._state_position_ii(u, anchor.spacecraft_index)
+            v_before = CallbackServices._state_velocity_ii(u, anchor.spacecraft_index)
+            CallbackServices._set_state_position_velocity_ii!(u, anchor.spacecraft_index, anchor.pos_ii_m, anchor.vel_ii_mps)
             _invalidate_environment_samples!(p, anchor.spacecraft_index)
             count_before = anchor.spacecraft_index <= length(p.orbit_counter) ? p.orbit_counter[anchor.spacecraft_index] : 0
             if anchor.orbit_count !== nothing && anchor.spacecraft_index <= length(p.orbit_counter)
@@ -206,8 +205,7 @@ function get_periapsis_pulse_callback(delta_v_mps::Real, passes; counter_pass_of
     function condition(u, t, integrator)
         p = integrator.p
         sat <= length(p.orbit_counter) && Int(p.orbit_counter[sat]) + Int(counter_pass_offset) == last_pulsed[] && return 1.0
-        engine = CallbackServices
-        return dot(engine._state_position_ii(u, sat), engine._state_velocity_ii(u, sat)) + _PULSE_RDOTV_OFFSET
+        return dot(CallbackServices._state_position_ii(u, sat), CallbackServices._state_velocity_ii(u, sat)) + _PULSE_RDOTV_OFFSET
     end
 
     function affect!(integrator)
@@ -223,13 +221,12 @@ function get_periapsis_pulse_callback(delta_v_mps::Real, passes; counter_pass_of
             return nothing
         end
         last_pulsed[] = pass
-        engine = CallbackServices
-        pos = engine._state_position_ii(u, sat)
-        vel = engine._state_velocity_ii(u, sat)
+        pos = CallbackServices._state_position_ii(u, sat)
+        vel = CallbackServices._state_velocity_ii(u, sat)
         kin = _stage_environment_kinematics(u.sc[sat], p, t)
         vrel = kin.l_pi' * kin.vel_pp                  # velocity relative to the atmosphere, inertial axes
         new_vel = SVector{3, Float64}(vel - dv * vrel / norm(vrel))
-        engine._set_state_position_velocity_ii!(u, sat, pos, new_vel)
+        CallbackServices._set_state_position_velocity_ii!(u, sat, pos, new_vel)
         _invalidate_environment_samples!(p, sat)
         if verbose
             mu = Float64(p.args.environment_model.planet.μ)

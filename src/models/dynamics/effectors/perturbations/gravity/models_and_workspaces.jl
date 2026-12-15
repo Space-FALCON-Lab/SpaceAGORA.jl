@@ -268,17 +268,18 @@ end
 
 @inline function _make_harmonics_scratch_workspace(model::GravitationalHarmonicsModel)::HarmonicsScratchWorkspace
     L = model.L
-    A = zeros(Float64, L + 4, L + 4)
-    R = zeros(Float64, L + 4)
-    I = zeros(Float64, L + 4)
-
-    # Keep the same static diagonal initialization used by the legacy shared workspace.
-    A[1, 1] = 1.0
+    # Same rolling window as the batch kernel (see HarmonicsBatchWorkspace),
+    # with the row as the slow index so each row is a unit-stride column.
+    # The full (L+4)^2 triangle was ~23 KB per spacecraft at degree 50; one
+    # workspace per spacecraft put 90 MB in play at 4096 spacecraft.
+    A = zeros(Float64, L + 4, 3)
+    diag = zeros(Float64, L + 4)
+    diag[1] = 1.0
     @inbounds for l = 1:(L + 2)
         i = l + 1
-        A[i, i] = sqrt((2 * l + 1) / (2 * l)) * A[i - 1, i - 1]
+        diag[i] = sqrt((2 * l + 1) / (2 * l)) * diag[i - 1]
     end
-    return HarmonicsScratchWorkspace(A, R, I)
+    return HarmonicsScratchWorkspace(A, diag, zeros(Float64, L + 4), zeros(Float64, L + 4))
 end
 
 @inline function _harmonics_workspace_for_sat!(
@@ -488,23 +489,28 @@ function harmonics_batch_pool_restore!(snapshot::Dict{UInt, Vector{Vector{Harmon
     return nothing
 end
 
-# Fetch the batch pool from a per-solve cached ref to avoid the global Dict lookup
-# on every RHS call. Falls through to _get_harmonics_batch_pool on first use or resize.
+# Fetch the solve's batch pool. The pools live in the solve's own `pool_ref`
+# (a list of shapes, same fit and eviction rules as the process-wide map above),
+# never in the shared map: concurrent solves that share one gravity model would
+# otherwise hand the same scratch workspaces to workers of different solves, which
+# write them at the same time. That corrupted forces and hung concurrent flat
+# runs. Workspaces are scratch and the kernel loops over the slice it is given, so
+# which pool serves a request cannot change a result.
 function _get_harmonics_batch_pool_cached!(
     pool_ref::Base.RefValue{Any},
     model::GravitationalHarmonicsModel,
     n_workers::Int,
     batch_size::Int,
 )::Vector{HarmonicsBatchWorkspace}
-    cached = pool_ref[]
-    if cached isa Vector{HarmonicsBatchWorkspace} &&
-       length(cached) >= n_workers &&
-       _harmonics_pool_fits(cached, n_workers, batch_size)
-        return cached
-    end
-    fresh = _get_harmonics_batch_pool(model, n_workers, batch_size)
-    pool_ref[] = fresh
-    return fresh
+    shapes = pool_ref[]
+    hit = _find_harmonics_pool(shapes, n_workers, batch_size)
+    hit === nothing || return hit
+    pool = [_make_harmonics_batch_workspace(model, batch_size) for _ in 1:n_workers]
+    updated = shapes === nothing ? [pool] : vcat(shapes, [pool])
+    length(updated) > HARMONICS_BATCH_POOL_MAX_SHAPES &&
+        (updated = updated[(end - HARMONICS_BATCH_POOL_MAX_SHAPES + 1):end])
+    pool_ref[] = updated
+    return pool
 end
 
 # Batched harmonics kernel: processes satellites item_start..item_end together.
@@ -756,7 +762,10 @@ function _harmonics_lpi_at!(
 
     # The RHS evaluates all spacecraft at the same t. Avoid repeating the same
     # SPICE pxform inside every harmonics force evaluation.
-    if shared.harmonics_lpi_key[] == key
+    # The key slot is `Ref{Any}`; comparing against it untyped boxes `key`, a
+    # heap allocation per spacecraft per RHS call on the per-spacecraft routes.
+    cached_key = shared.harmonics_lpi_key[]
+    if cached_key isa typeof(key) && cached_key == key
         return shared.harmonics_lpi[]
     end
 

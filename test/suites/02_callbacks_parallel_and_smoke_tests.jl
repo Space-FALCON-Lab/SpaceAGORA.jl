@@ -111,6 +111,10 @@
     orbit_count_before = p_orbit.orbit_counter[1]
     orbit_cb.affect!(integrator_orbit, Int8[1])
     @test p_orbit.orbit_counter[1] == orbit_count_before + 1
+    # A burn discontinuity can report one apoapsis crossing twice; a second event
+    # within half a period of the last counted one must not count again.
+    orbit_cb.affect!(integrator_orbit, Int8[1])
+    @test p_orbit.orbit_counter[1] == orbit_count_before + 1
 
     args_impact = build_config_multi(
         spacecraft=[
@@ -308,8 +312,8 @@
     requires_orbit_end = SimulationModel.SimulationCallbacks._requires_orbit_end_callback
     requires_drag_state = SimulationModel.SimulationCallbacks._requires_drag_state_callback
     requires_quat_projection = SimulationModel.SimulationCallbacks._requires_quaternion_projection_callback
-    density_use_threads = SimulationModel.SimulationCallbacks._density_callback_use_threads
-    control_use_threads = SimulationModel.SimulationCallbacks._control_callback_use_threads
+    density_use_threads(args, n) = SimulationModel.SimulationCallbacks._density_callback_thread_decision(args, n).use_threads
+    control_use_threads(control_model, n) = SimulationModel.SimulationCallbacks._control_callback_thread_decision(nothing, control_model, n).use_threads
 
     @test requires_density((InverseSquaredGravityModel(),), args_base) == false
     @test requires_density((InverseSquaredGravityModel(), AerodynamicCoefficientfM()), args_base) == true
@@ -322,10 +326,7 @@
     @test requires_quat_projection(args_orient) == true
 
     has_worker_threads = Threads.nthreads() > 1
-    withenv(
-        "SPACEAGORA_DENSITY_CALLBACK_PARALLEL" => "off",
-        "SPACEAGORA_DENSITY_CALLBACK_THREAD_THRESHOLD" => "1"
-    ) do
+    withenv_plan("SPACEAGORA_DENSITY_CALLBACK_THREAD_THRESHOLD" => "1"; density=:off) do
         @test density_use_threads(args_control, 8) == false
     end
     # Pin the auto-mode budget floor so this branch check is independent of the
@@ -334,34 +335,16 @@
     # source (see the source= selection in
     # src/orchestration/simulation/callbacks/density_callbacks/config.jl), so the
     # lock-free-specific knob is what actually gates this decision.
-    withenv(
-        "SPACEAGORA_DENSITY_CALLBACK_PARALLEL" => "auto",
-        "SPACEAGORA_DENSITY_CALLBACK_THREAD_THRESHOLD" => "1",
-        "SPACEAGORA_DENSITY_CALLBACK_LOCKFREE_AUTO_THREAD_MIN_BUDGET" => "2"
-    ) do
+    withenv_plan("SPACEAGORA_DENSITY_CALLBACK_THREAD_THRESHOLD" => "1", "SPACEAGORA_DENSITY_CALLBACK_LOCKFREE_AUTO_THREAD_MIN_BUDGET" => "2"; density=:auto) do
         @test density_use_threads(args_control, 8) == has_worker_threads
     end
-    withenv(
-        "SPACEAGORA_DENSITY_CALLBACK_PARALLEL" => "on",
-        "SPACEAGORA_DENSITY_CALLBACK_THREAD_THRESHOLD" => "64"
-    ) do
+    withenv_plan("SPACEAGORA_DENSITY_CALLBACK_THREAD_THRESHOLD" => "64"; density=:on) do
         @test density_use_threads(args_control, 2) == has_worker_threads
     end
-    withenv(
-        "SPACEAGORA_DENSITY_CALLBACK_PARALLEL" => "auto",
-        "SPACEAGORA_DENSITY_CALLBACK_THREAD_THRESHOLD" => "1",
-        "SPACEAGORA_OUTER_PARALLEL_ACTIVE" => "1",
-        "SPACEAGORA_DENSITY_CALLBACK_PARALLEL_ALLOW_WITH_OUTER" => "0"
-    ) do
+    withenv_plan("SPACEAGORA_DENSITY_CALLBACK_THREAD_THRESHOLD" => "1", "SPACEAGORA_DENSITY_CALLBACK_PARALLEL_ALLOW_WITH_OUTER" => "0"; density=:auto, outer_active=true) do
         @test density_use_threads(args_control, 8) == false
     end
-    withenv(
-        "SPACEAGORA_DENSITY_CALLBACK_PARALLEL" => "auto",
-        "SPACEAGORA_DENSITY_CALLBACK_THREAD_THRESHOLD" => "1",
-        "SPACEAGORA_DENSITY_CALLBACK_LOCKFREE_AUTO_THREAD_MIN_BUDGET" => "2",
-        "SPACEAGORA_OUTER_PARALLEL_ACTIVE" => "1",
-        "SPACEAGORA_DENSITY_CALLBACK_PARALLEL_ALLOW_WITH_OUTER" => "1"
-    ) do
+    withenv_plan("SPACEAGORA_DENSITY_CALLBACK_THREAD_THRESHOLD" => "1", "SPACEAGORA_DENSITY_CALLBACK_LOCKFREE_AUTO_THREAD_MIN_BUDGET" => "2", "SPACEAGORA_DENSITY_CALLBACK_PARALLEL_ALLOW_WITH_OUTER" => "1"; density=:auto, outer_active=true) do
         @test density_use_threads(args_control, 8) == has_worker_threads
     end
 
@@ -373,34 +356,16 @@
         stop_burn_time=[10.0, 10.0],
         Isp=[300.0, 300.0]
     )
-    withenv(
-        "SPACEAGORA_CONTROL_CALLBACK_PARALLEL" => "off",
-        "SPACEAGORA_CONTROL_CALLBACK_THREAD_THRESHOLD" => "1"
-    ) do
+    withenv_plan("SPACEAGORA_CONTROL_CALLBACK_THREAD_THRESHOLD" => "1"; control=:off) do
         @test control_use_threads(control_thruster, 8) == false
     end
-    withenv(
-        "SPACEAGORA_CONTROL_CALLBACK_PARALLEL" => "auto",
-        "SPACEAGORA_CONTROL_CALLBACK_THREAD_THRESHOLD" => "1"
-    ) do
+    withenv_plan("SPACEAGORA_CONTROL_CALLBACK_THREAD_THRESHOLD" => "1"; control=:auto) do
         @test control_use_threads(control_thruster, 8) == has_worker_threads
     end
-    withenv(
-        "SPACEAGORA_CONTROL_CALLBACK_PARALLEL" => "auto",
-        "SPACEAGORA_CONTROL_CALLBACK_THREAD_THRESHOLD" => "1",
-        "SPACEAGORA_CONTROL_CALLBACK_ASSUME_THREADSAFE" => "1",
-        "SPACEAGORA_OUTER_PARALLEL_ACTIVE" => "1",
-        "SPACEAGORA_CONTROL_CALLBACK_PARALLEL_ALLOW_WITH_OUTER" => "0"
-    ) do
+    withenv_plan("SPACEAGORA_CONTROL_CALLBACK_THREAD_THRESHOLD" => "1", "SPACEAGORA_CONTROL_CALLBACK_ASSUME_THREADSAFE" => "1", "SPACEAGORA_CONTROL_CALLBACK_PARALLEL_ALLOW_WITH_OUTER" => "0"; control=:auto, outer_active=true) do
         @test control_use_threads(control_thruster, 8) == false
     end
-    withenv(
-        "SPACEAGORA_CONTROL_CALLBACK_PARALLEL" => "auto",
-        "SPACEAGORA_CONTROL_CALLBACK_THREAD_THRESHOLD" => "1",
-        "SPACEAGORA_CONTROL_CALLBACK_ASSUME_THREADSAFE" => "1",
-        "SPACEAGORA_OUTER_PARALLEL_ACTIVE" => "1",
-        "SPACEAGORA_CONTROL_CALLBACK_PARALLEL_ALLOW_WITH_OUTER" => "1"
-    ) do
+    withenv_plan("SPACEAGORA_CONTROL_CALLBACK_THREAD_THRESHOLD" => "1", "SPACEAGORA_CONTROL_CALLBACK_ASSUME_THREADSAFE" => "1", "SPACEAGORA_CONTROL_CALLBACK_PARALLEL_ALLOW_WITH_OUTER" => "1"; control=:auto, outer_active=true) do
         @test control_use_threads(control_thruster, 8) == has_worker_threads
     end
 
@@ -432,10 +397,7 @@
         1,
         Inf
     )
-    withenv(
-        "SPACEAGORA_CONTROL_CALLBACK_PARALLEL" => "on",
-        "SPACEAGORA_CONTROL_CALLBACK_ASSUME_THREADSAFE" => "1"
-    ) do
+    withenv_plan("SPACEAGORA_CONTROL_CALLBACK_ASSUME_THREADSAFE" => "1"; control=:on) do
         control_cbs_parallel = SimulationModel.SimulationCallbacks.get_control_callbacks(
             n_parallel_sats,
             args_control_parallel
@@ -464,10 +426,7 @@
         1,
         Inf
     )
-    withenv(
-        "SPACEAGORA_DENSITY_CALLBACK_PARALLEL" => "on",
-        "SPACEAGORA_DENSITY_CALLBACK_THREAD_THRESHOLD" => "1"
-    ) do
+    withenv_plan("SPACEAGORA_DENSITY_CALLBACK_THREAD_THRESHOLD" => "1"; density=:on) do
         density_cb_parallel = SimulationModel.SimulationCallbacks.get_density_callback(
             n_parallel_sats,
             args_density_parallel
@@ -481,29 +440,27 @@ end
 @testset "Callback Env Helper Branch Coverage" begin
     callbacks = SimulationModel.SimulationCallbacks
 
-    @test callbacks._parse_bool_env("SPACEAGORA_CB_TEST_BOOL", false) == false
+    @test SimulationModel.ParallelPolicy.parse_bool_env("SPACEAGORA_CB_TEST_BOOL", false) == false
     withenv("SPACEAGORA_CB_TEST_BOOL" => "yes") do
-        @test callbacks._parse_bool_env("SPACEAGORA_CB_TEST_BOOL", false) == true
+        @test SimulationModel.ParallelPolicy.parse_bool_env("SPACEAGORA_CB_TEST_BOOL", false) == true
     end
     withenv("SPACEAGORA_CB_TEST_BOOL" => "off") do
-        @test callbacks._parse_bool_env("SPACEAGORA_CB_TEST_BOOL", true) == false
+        @test SimulationModel.ParallelPolicy.parse_bool_env("SPACEAGORA_CB_TEST_BOOL", true) == false
     end
     withenv("SPACEAGORA_CB_TEST_BOOL" => "invalid") do
-        @test_throws ArgumentError callbacks._parse_bool_env("SPACEAGORA_CB_TEST_BOOL", false)
+        @test_throws ArgumentError SimulationModel.ParallelPolicy.parse_bool_env("SPACEAGORA_CB_TEST_BOOL", false)
     end
 
-    withenv("SPACEAGORA_DENSITY_CALLBACK_PARALLEL" => "off") do
+    SpaceAGORA.ParallelProfiles.with_forced_plan(; density=:off) do
         @test callbacks._density_callback_parallel_mode() == :off
     end
-    withenv("SPACEAGORA_DENSITY_CALLBACK_PARALLEL" => "on") do
+    SpaceAGORA.ParallelProfiles.with_forced_plan(; density=:on) do
         @test callbacks._density_callback_parallel_mode() == :on
     end
-    withenv("SPACEAGORA_DENSITY_CALLBACK_PARALLEL" => "auto") do
+    SpaceAGORA.ParallelProfiles.with_forced_plan(; density=:auto) do
         @test callbacks._density_callback_parallel_mode() == :auto
     end
-    withenv("SPACEAGORA_DENSITY_CALLBACK_PARALLEL" => "invalid") do
-        @test_throws ArgumentError callbacks._density_callback_parallel_mode()
-    end
+    @test_throws ArgumentError SpaceAGORA.ParallelProfiles.ForcedPlan(density=:invalid)
 
     withenv("SPACEAGORA_DENSITY_CALLBACK_THREAD_THRESHOLD" => "4") do
         @test callbacks._density_callback_thread_threshold() == 4
@@ -521,18 +478,16 @@ end
         @test_throws ArgumentError callbacks._density_callback_allow_with_outer()
     end
 
-    withenv("SPACEAGORA_CONTROL_CALLBACK_PARALLEL" => "off") do
+    SpaceAGORA.ParallelProfiles.with_forced_plan(; control=:off) do
         @test callbacks._control_callback_parallel_mode() == :off
     end
-    withenv("SPACEAGORA_CONTROL_CALLBACK_PARALLEL" => "on") do
+    SpaceAGORA.ParallelProfiles.with_forced_plan(; control=:on) do
         @test callbacks._control_callback_parallel_mode() == :on
     end
-    withenv("SPACEAGORA_CONTROL_CALLBACK_PARALLEL" => "auto") do
+    SpaceAGORA.ParallelProfiles.with_forced_plan(; control=:auto) do
         @test callbacks._control_callback_parallel_mode() == :auto
     end
-    withenv("SPACEAGORA_CONTROL_CALLBACK_PARALLEL" => "invalid") do
-        @test_throws ArgumentError callbacks._control_callback_parallel_mode()
-    end
+    @test_throws ArgumentError SpaceAGORA.ParallelProfiles.ForcedPlan(control=:invalid)
 
     withenv("SPACEAGORA_CONTROL_CALLBACK_THREAD_THRESHOLD" => "4") do
         @test callbacks._control_callback_thread_threshold() == 4
@@ -573,13 +528,10 @@ end
         @test callbacks._gram_track_cache_target_use_j2() == true
     end
 
-    withenv("SPACEAGORA_THERMAL_CALLBACK_PARALLEL" => "on") do
+    SpaceAGORA.ParallelProfiles.with_forced_plan(; thermal=:on) do
         @test callbacks._thermal_callback_parallel_mode() == :on
     end
-    withenv(
-        "SPACEAGORA_DENSITY_CALLBACK_PARALLEL" => "auto",
-        "SPACEAGORA_THERMAL_CALLBACK_PARALLEL" => nothing
-    ) do
+    SpaceAGORA.ParallelProfiles.with_forced_plan(; density=:auto) do
         @test callbacks._thermal_callback_parallel_mode() == :auto
     end
     withenv("SPACEAGORA_THERMAL_CALLBACK_THREAD_THRESHOLD" => "5") do
@@ -850,6 +802,7 @@ end
     orbit_cb_multi.affect!(orbit_integrator, Int8[1, 0])
     @test orbit_integrator.terminated == false
     p_orbit_multi.orbit_counter .= [2, 2]
+    orbit_integrator.t = 1.0e5   # later than half an orbital period, so the crossing counts
     orbit_cb_multi.affect!(orbit_integrator, Int8[1, 0])
     @test orbit_integrator.terminated == true
 end
@@ -890,34 +843,23 @@ end
     # (refresh_multibody_parallel_mode!); each case here changes it, so read it
     # the way a solve start would before deciding.
     use_threads = n -> begin
-        SimulationModel.DynamicEffectors.AerodynamicEffectors.refresh_multibody_parallel_mode!()
-        SimulationModel.DynamicEffectors._multibody_use_threads(n)
+        SimulationModel.ParallelPolicy.refresh_multibody_parallel_mode!()
+        SimulationModel.ParallelPolicy._multibody_use_threads(n)
     end
     has_worker_threads = Threads.nthreads() > 1
 
-    withenv(
-        "SPACEAGORA_MULTIBODY_PARALLEL" => "auto",
-        "SPACEAGORA_MULTIBODY_THREAD_THRESHOLD" => "1",
-        "SPACEAGORA_OUTER_PARALLEL_ACTIVE" => "1"
-    ) do
+    withenv_plan("SPACEAGORA_MULTIBODY_THREAD_THRESHOLD" => "1"; multibody=:auto, outer_active=true) do
         @test use_threads(64) == false
     end
 
-    withenv(
-        "SPACEAGORA_MULTIBODY_PARALLEL" => "auto",
-        "SPACEAGORA_MULTIBODY_THREAD_THRESHOLD" => "2",
-        "SPACEAGORA_OUTER_PARALLEL_ACTIVE" => "0"
-    ) do
+    withenv_plan("SPACEAGORA_MULTIBODY_THREAD_THRESHOLD" => "2"; multibody=:auto, outer_active=false) do
         @test use_threads(64) == has_worker_threads
     end
 
-    withenv(
-        "SPACEAGORA_MULTIBODY_PARALLEL" => "on",
-        "SPACEAGORA_OUTER_PARALLEL_ACTIVE" => "1"
-    ) do
+    SpaceAGORA.ParallelProfiles.with_forced_plan(; multibody=:on, outer_active=true) do
         @test use_threads(64) == has_worker_threads
     end
-    SimulationModel.DynamicEffectors.AerodynamicEffectors.refresh_multibody_parallel_mode!()
+    SimulationModel.ParallelPolicy.refresh_multibody_parallel_mode!()
 end
 
 @testset "Parallel Policy Adaptive Controller" begin
@@ -928,16 +870,13 @@ end
     # cannot read the controller (thread_policy_decision returns use_threads
     # false and allotment 1 before consulting desire), so record_policy_observation!
     # must not move it. Raw accounting still advances.
-    withenv(
-        "SPACEAGORA_PARALLEL_POLICY_ADAPTIVE" => "1",
-        "SPACEAGORA_INNER_THREAD_BUDGET" => "1"
-    ) do
-        @test policy.use_threads_policy(
+    withenv_plan("SPACEAGORA_INNER_THREAD_BUDGET" => "1") do
+        @test policy.thread_policy_decision(
             8;
             mode=:auto,
             threshold=1,
             source=:density_callback
-        ) == false
+        ).use_threads == false
 
         for (items, ns) in ((1, 10), (1, 11), (0, 12))
             policy.record_policy_observation!(
@@ -951,7 +890,6 @@ end
         snap = policy.policy_telemetry_snapshot()
         @test snap.observations_total >= 3
         @test snap.serial_elapsed_ns_total >= 33
-        @test snap.adaptation_updates_total == 0
     end
 
     # Live budget, no measured reward: the width is the static answer,
@@ -963,11 +901,7 @@ end
     if Threads.nthreads() >= 4
         policy.reset_policy_telemetry!()
         budget = Threads.nthreads()
-        withenv(
-            "SPACEAGORA_PARALLEL_POLICY_ADAPTIVE" => "1",
-            "SPACEAGORA_PARALLEL_POLICY_PERSISTENT_HINTS" => "0",
-            "SPACEAGORA_INNER_THREAD_BUDGET" => string(budget)
-        ) do
+        withenv_plan("SPACEAGORA_INNER_THREAD_BUDGET" => string(budget)) do
             saturating_items = 4 * budget
             for i in 1:8
                 decision = policy.thread_policy_decision(
@@ -989,8 +923,7 @@ end
             end
             snap = policy.policy_telemetry_snapshot()
             @test snap.observations_total == 8
-            @test snap.adaptation_updates_total == 0
-            @test snap.last_allotment == budget
+                @test snap.last_allotment == budget
             @test snap.last_desire == budget
 
             # Fewer items than threads: the policy still answers the budget;
@@ -1009,10 +942,7 @@ end
 
     if Threads.nthreads() > 1
         policy.reset_policy_telemetry!()
-        withenv(
-            "SPACEAGORA_PARALLEL_POLICY_ADAPTIVE" => "1",
-            "SPACEAGORA_INNER_THREAD_BUDGET" => string(Threads.nthreads())
-        ) do
+        withenv_plan("SPACEAGORA_INNER_THREAD_BUDGET" => string(Threads.nthreads())) do
             use_history = Bool[]
             for _ in 1:8
                 decision = policy.thread_policy_decision(
@@ -1037,10 +967,7 @@ end
         # from the first call; there is no cold serial window to bootstrap out
         # of any more.
         policy.reset_policy_telemetry!()
-        withenv(
-            "SPACEAGORA_PARALLEL_POLICY_ADAPTIVE" => "1",
-            "SPACEAGORA_INNER_THREAD_BUDGET" => string(Threads.nthreads())
-        ) do
+        withenv_plan("SPACEAGORA_INNER_THREAD_BUDGET" => string(Threads.nthreads())) do
             decision = policy.thread_policy_decision(
                 8;
                 mode=:auto,
@@ -1052,11 +979,8 @@ end
         end
     end
 
-    withenv(
-        "SPACEAGORA_PARALLEL_POLICY_ADAPTIVE" => "0",
-        "SPACEAGORA_INNER_THREAD_BUDGET" => "1"
-    ) do
-        @test policy.use_threads_policy(4; mode=:on, threshold=1, source=:other_source) == false
+    withenv_plan("SPACEAGORA_INNER_THREAD_BUDGET" => "1"; adaptive=false) do
+        @test policy.thread_policy_decision(4; mode=:on, threshold=1, source=:other_source).use_threads == false
         policy.record_policy_observation!(
             :other_source;
             mode=:on,
@@ -1166,16 +1090,17 @@ end
 
 @testset "Aerodynamic Helper Branch Coverage" begin
     dynamic_effectors = SimulationModel.DynamicEffectors
+    policy = SimulationModel.ParallelPolicy
 
-    @test dynamic_effectors._parse_bool_env("SPACEAGORA_TEST_BOOL_PARSE", false) == false
+    @test policy._parse_bool_env("SPACEAGORA_TEST_BOOL_PARSE", false) == false
     withenv("SPACEAGORA_TEST_BOOL_PARSE" => "yes") do
-        @test dynamic_effectors._parse_bool_env("SPACEAGORA_TEST_BOOL_PARSE", false) == true
+        @test policy._parse_bool_env("SPACEAGORA_TEST_BOOL_PARSE", false) == true
     end
     withenv("SPACEAGORA_TEST_BOOL_PARSE" => "off") do
-        @test dynamic_effectors._parse_bool_env("SPACEAGORA_TEST_BOOL_PARSE", true) == false
+        @test policy._parse_bool_env("SPACEAGORA_TEST_BOOL_PARSE", true) == false
     end
     withenv("SPACEAGORA_TEST_BOOL_PARSE" => "invalid") do
-        @test_throws ArgumentError dynamic_effectors._parse_bool_env("SPACEAGORA_TEST_BOOL_PARSE", false)
+        @test_throws ArgumentError policy._parse_bool_env("SPACEAGORA_TEST_BOOL_PARSE", false)
     end
 
     # `_multibody_parallel_mode` answers from a per-solve cache rather than
@@ -1184,82 +1109,67 @@ end
     # engine calls refresh_multibody_parallel_mode! at solve start, which is
     # where a withenv can have changed the value, so each case here refreshes
     # the way a solve would before asserting.
-    withenv("SPACEAGORA_MULTIBODY_PARALLEL" => "off") do
-        @test dynamic_effectors.refresh_multibody_parallel_mode!() == :off
-        @test dynamic_effectors._multibody_parallel_mode() == :off
+    SpaceAGORA.ParallelProfiles.with_forced_plan(; multibody=:off) do
+        @test SimulationModel.ParallelPolicy.refresh_multibody_parallel_mode!() == :off
+        @test SimulationModel.ParallelPolicy._multibody_parallel_mode() == :off
     end
-    withenv("SPACEAGORA_MULTIBODY_PARALLEL" => "on") do
-        @test dynamic_effectors.refresh_multibody_parallel_mode!() == :on
-        @test dynamic_effectors._multibody_parallel_mode() == :on
+    SpaceAGORA.ParallelProfiles.with_forced_plan(; multibody=:on) do
+        @test SimulationModel.ParallelPolicy.refresh_multibody_parallel_mode!() == :on
+        @test SimulationModel.ParallelPolicy._multibody_parallel_mode() == :on
     end
-    withenv("SPACEAGORA_MULTIBODY_PARALLEL" => "auto") do
-        @test dynamic_effectors.refresh_multibody_parallel_mode!() == :auto
-        @test dynamic_effectors._multibody_parallel_mode() == :auto
+    SpaceAGORA.ParallelProfiles.with_forced_plan(; multibody=:auto) do
+        @test SimulationModel.ParallelPolicy.refresh_multibody_parallel_mode!() == :auto
+        @test SimulationModel.ParallelPolicy._multibody_parallel_mode() == :auto
     end
-    withenv("SPACEAGORA_MULTIBODY_PARALLEL" => "invalid") do
-        @test_throws ArgumentError dynamic_effectors.refresh_multibody_parallel_mode!()
-    end
+    @test_throws ArgumentError SpaceAGORA.ParallelProfiles.ForcedPlan(multibody=:invalid)
     # Leave the cache agreeing with the ambient environment for later testsets.
-    dynamic_effectors.refresh_multibody_parallel_mode!()
+    policy.refresh_multibody_parallel_mode!()
 
     withenv("SPACEAGORA_MULTIBODY_THREAD_THRESHOLD" => "4") do
-        @test dynamic_effectors._multibody_thread_threshold() == 4
+        @test policy._multibody_thread_threshold() == 4
     end
     withenv("SPACEAGORA_MULTIBODY_THREAD_THRESHOLD" => "0") do
-        @test dynamic_effectors._multibody_thread_threshold() == 1
+        @test policy._multibody_thread_threshold() == 1
     end
     withenv("SPACEAGORA_MULTIBODY_THREAD_THRESHOLD" => "oops") do
-        @test_throws ArgumentError dynamic_effectors._multibody_thread_threshold()
+        @test_throws ArgumentError policy._multibody_thread_threshold()
     end
     withenv("SPACEAGORA_MULTIBODY_MAX_THREADS" => "3") do
-        @test dynamic_effectors._multibody_max_threads() == 3
+        @test policy._multibody_max_threads() == 3
     end
     withenv("SPACEAGORA_MULTIBODY_MAX_THREADS" => "oops") do
-        @test_throws ArgumentError dynamic_effectors._multibody_max_threads()
+        @test_throws ArgumentError policy._multibody_max_threads()
     end
 
-    withenv("SPACEAGORA_OUTER_PARALLEL_ACTIVE" => "1") do
-        @test dynamic_effectors._multibody_outer_parallel_hint() == true
+    SpaceAGORA.ParallelProfiles.with_forced_plan(; outer_active=true) do
+        @test SimulationModel.ParallelPolicy._multibody_outer_parallel_hint() == true
     end
-    withenv("SPACEAGORA_OUTER_PARALLEL_ACTIVE" => "0") do
-        @test dynamic_effectors._multibody_outer_parallel_hint() == false
-    end
-    withenv("SPACEAGORA_OUTER_PARALLEL_ACTIVE" => "oops") do
-        @test_throws ArgumentError dynamic_effectors._multibody_outer_parallel_hint()
+    SpaceAGORA.ParallelProfiles.with_forced_plan(; outer_active=false) do
+        @test SimulationModel.ParallelPolicy._multibody_outer_parallel_hint() == false
     end
 
-    @test dynamic_effectors._multibody_use_threads(1) == false
+    @test policy._multibody_use_threads(1) == false
     if Threads.nthreads() > 1
         # Each case sets SPACEAGORA_MULTIBODY_PARALLEL, so it refreshes the
         # cached mode inside its withenv the way a solve start would; without
         # the refresh the decision reads the ambient mode instead.
-        withenv("SPACEAGORA_MULTIBODY_PARALLEL" => "on") do
-            dynamic_effectors.refresh_multibody_parallel_mode!()
-            @test dynamic_effectors._multibody_use_threads(64) == true
+        SpaceAGORA.ParallelProfiles.with_forced_plan(; multibody=:on) do
+            SimulationModel.ParallelPolicy.refresh_multibody_parallel_mode!()
+            @test SimulationModel.ParallelPolicy._multibody_use_threads(64) == true
         end
-        withenv(
-            "SPACEAGORA_MULTIBODY_PARALLEL" => "auto",
-            "SPACEAGORA_MULTIBODY_THREAD_THRESHOLD" => "2",
-            "SPACEAGORA_OUTER_PARALLEL_ACTIVE" => "1",
-            "SPACEAGORA_MULTIBODY_PARALLEL_ALLOW_WITH_OUTER" => "0"
-        ) do
-            dynamic_effectors.refresh_multibody_parallel_mode!()
-            @test dynamic_effectors._multibody_use_threads(64) == false
+        withenv_plan("SPACEAGORA_MULTIBODY_THREAD_THRESHOLD" => "2", "SPACEAGORA_MULTIBODY_PARALLEL_ALLOW_WITH_OUTER" => "0"; multibody=:auto, outer_active=true) do
+            SimulationModel.ParallelPolicy.refresh_multibody_parallel_mode!()
+            @test SimulationModel.ParallelPolicy._multibody_use_threads(64) == false
         end
-        withenv(
-            "SPACEAGORA_MULTIBODY_PARALLEL" => "auto",
-            "SPACEAGORA_MULTIBODY_THREAD_THRESHOLD" => "2",
-            "SPACEAGORA_OUTER_PARALLEL_ACTIVE" => "0",
-            "SPACEAGORA_MULTIBODY_PARALLEL_HEAVY_ONLY" => "1"
-        ) do
-            dynamic_effectors.refresh_multibody_parallel_mode!()
-            @test dynamic_effectors._multibody_use_threads(64; heavy_work=false) == false
+        withenv_plan("SPACEAGORA_MULTIBODY_THREAD_THRESHOLD" => "2", "SPACEAGORA_MULTIBODY_PARALLEL_HEAVY_ONLY" => "1"; multibody=:auto, outer_active=false) do
+            SimulationModel.ParallelPolicy.refresh_multibody_parallel_mode!()
+            @test SimulationModel.ParallelPolicy._multibody_use_threads(64; heavy_work=false) == false
         end
         # Leave the cache agreeing with the ambient environment for later testsets.
-        dynamic_effectors.refresh_multibody_parallel_mode!()
+        policy.refresh_multibody_parallel_mode!()
     end
 
-    @test dynamic_effectors._threadid_capacity() >= Threads.maxthreadid()
+    @test policy._threadid_capacity() >= Threads.maxthreadid()
 
     body_a = Link(root=true)
     body_b = Link(root=false)
@@ -1416,20 +1326,6 @@ end
     args_late, p_late, u_late = _contention_probe_case((InverseSquaredJ2GravityModel(), _ContentionLateEffector()))
     @test SimulationEngine.probe_contention_inputs!(p_late, u_late, args_late; k = 2).valid
     @test !SimulationEngine.probe_contention_inputs!(p_late, u_late, args_late; k = 2, t_step = 1.0).valid
-end
-
-@testset "Contention probe: the width cap reaches it" begin
-    # The cap logs a failed probe at debug level and runs on without a
-    # constraint, so a broken call (a renamed or removed keyword) would leave
-    # every run succeeding. A cap-on solve must not log that failure.
-    args_cap, _, _ = _contention_probe_case((InverseSquaredJ2GravityModel(),))
-    logger = Test.TestLogger(min_level = Logging.Debug)
-    withenv("SPACEAGORA_RHS_LOCK_WIDTH_CAP" => "1") do
-        Logging.with_logger(logger) do
-            run_simulation(args_cap)
-        end
-    end
-    @test !any(r -> occursin("contention probe failed", string(r.message)), logger.logs)
 end
 
 @testset "Successive-halving sweep" begin
@@ -1604,8 +1500,7 @@ end
     u_light = build_initial_conditions(args_light)
     du_light = zero(u_light)
 
-    withenv("SPACEAGORA_EFFECTOR_PARALLEL" => "auto",
-            "SPACEAGORA_EFFECTOR_PARALLEL_HEAVY_ONLY" => "1") do
+    withenv_plan("SPACEAGORA_EFFECTOR_PARALLEL_HEAVY_ONLY" => "1"; effector=:auto) do
         SimulationEngine._initialize_runtime_env_config!(p_light)
         decision = SimulationEngine._dynamic_effector_thread_decision(
             args_light, p_light, args_light.dynamics_model.dynamic_effectors, 2
@@ -1704,20 +1599,14 @@ end
                 @test retrieved !== nothing
                 @test retrieved.mode == :satellite_batch
 
-                # A different plan stored against the SAME signature is a flip --
-                # the sweep's undecided outcome, two sweeps that could not agree --
-                # and the store answers it with the heuristic entry rather than
-                # honouring whichever landed last.
+                # A different plan stored against the SAME signature replaces the
+                # pin: each pin carries its own error bound from the sweep's
+                # confidence interval, so there is no flip to the heuristic.
                 SimulationEngine._rhs_calib_store!(test_sig, flat_plan, 0.9e6)
-                flipped = SimulationEngine._rhs_calib_lookup(test_sig)
-                @test flipped == (SimulationEngine._rhs_calibrate_cache_heuristic() ? :heuristic : nothing)
-
-                # A plan pinned over the heuristic entry is stored as a fresh pin.
-                SimulationEngine._rhs_calib_store!(test_sig, flat_plan, 0.9e6)
-                retrieved_flat = SimulationEngine._rhs_calib_lookup(test_sig)
-                @test retrieved_flat !== nothing
-                @test retrieved_flat.mode == :flat_constellation_effector_queue
-                @test retrieved_flat.allotment == 4
+                replaced = SimulationEngine._rhs_calib_lookup(test_sig)
+                @test replaced !== nothing && replaced !== :heuristic
+                @test replaced.mode == :flat_constellation_effector_queue
+                @test replaced.allotment == 4
 
                 # Scheduler survives store/lookup: it is a swept axis now, so a cache entry
                 # that dropped it would silently hand the solve back to the env var.
@@ -1880,14 +1769,13 @@ end
             "SPACEAGORA_RHS_CALIBRATE_N_TIMED" => "2",
             "SPACEAGORA_HARMONICS_BATCH_MIN_SATS_PER_WORKER" => "1",
             "SPACEAGORA_RHS_CALIBRATION_PATH" => joinpath(mktempdir(), "calib_force_gate.toml"),
-            "SPACEAGORA_RHS_CALIBRATE_OVERRIDE_MARGIN" => "0.0"
         ) do
-            # End to end, EITHER outcome is correct and which one occurs is a
-            # timing race: at margin zero the heuristic is still retained
-            # whenever it is faster by any amount, which on a four-satellite
-            # fixture it often is. An earlier version of this asserted an
-            # override was installed and passed only by luck of the draw. So
-            # assert the outcome is well formed rather than which way it went.
+            # End to end, an override is correct only if the comparison decided
+            # for it, which is a timing outcome (and on this 30 s fixture the
+            # comparison's budget ends it after one pair, see below). An earlier
+            # version of this asserted an override was installed and passed only
+            # by luck of the draw. So assert the outcome is well formed rather
+            # than which way it went.
             p_calib.shared_buffers.rhs_plan_override[] = nothing
             SimulationEngine._calibrate_rhs_plan_if_needed!(p_calib, u_calib, args_calib)
             override = p_calib.shared_buffers.rhs_plan_override[]
@@ -1917,37 +1805,31 @@ end
         end
 
         # ── No-regret floor ──────────────────────────────────────────────────
-        # The sweep may only displace the runtime heuristic when it beats it by
-        # more than the sweep's own resolution. Without this the sweep could pin
-        # a plan worse than doing nothing and no measurement could detect it,
-        # because the heuristic's answer was never one of its candidates:
-        # measured on gravity_4096sat_l50_vacuum_1hr and heavy_1024sat_l50_6hr
-        # at eight threads, where policy_decisions_total is zero for every
-        # profile and the whole 10-12% gap was a pinned plan losing to the
-        # heuristic it was never compared against.
+        # The sweep may only displace the runtime heuristic when a paired
+        # confidence interval says the winner is faster, and a comparison may
+        # spend only a twentieth of the solve it decides. This fixture's solve
+        # is one step (30 s at a 30 s step limit), far too short to repay even
+        # one pair, so the comparison ends undecided and the heuristic must be
+        # retained, and the verdict cached so the sweep is not repeated.
         withenv(
             "SPACEAGORA_RHS_CALIBRATE" => "force",
             "SPACEAGORA_RHS_CALIBRATE_N_WARMUP" => "1",
             "SPACEAGORA_RHS_CALIBRATE_N_TIMED" => "2",
             "SPACEAGORA_HARMONICS_BATCH_MIN_SATS_PER_WORKER" => "1",
             "SPACEAGORA_RHS_CALIBRATION_PATH" => joinpath(mktempdir(), "calib_floor_gate.toml"),
-            # An unreachable margin: nothing can clear it, so the heuristic must
-            # always be retained regardless of what the sweep measured.
-            "SPACEAGORA_RHS_CALIBRATE_OVERRIDE_MARGIN" => "0.89"
         ) do
             p_calib.shared_buffers.rhs_plan_override[] = nothing
             SimulationEngine._calibrate_rhs_plan_if_needed!(p_calib, u_calib, args_calib)
             @test p_calib.shared_buffers.rhs_plan_override[] === nothing
-        end
-
-        @test SimulationEngine._rhs_calibrate_override_margin() ≈ 0.10
-        withenv("SPACEAGORA_RHS_CALIBRATE_OVERRIDE_MARGIN" => "0.25") do
-            @test SimulationEngine._rhs_calibrate_override_margin() ≈ 0.25
-        end
-        # Clamped into [0, 0.9] so a mistyped value cannot disable calibration
-        # entirely or make every sweep override.
-        withenv("SPACEAGORA_RHS_CALIBRATE_OVERRIDE_MARGIN" => "5.0") do
-            @test SimulationEngine._rhs_calibrate_override_margin() ≈ 0.9
+            sig_floor = SimulationEngine._rhs_calib_signature(
+                p_calib, args_calib.dynamics_model.dynamic_effectors,
+                args_calib.environment_model.density_model)
+            @test SimulationEngine._rhs_calib_lookup(sig_floor) === :heuristic
+            lock(SimulationEngine._rhs_calib_lock) do
+                empty!(SimulationEngine._rhs_calib_cache)
+                SimulationEngine._rhs_calib_loaded[] = false
+                SimulationEngine._rhs_calib_loaded_path[] = ""
+            end
         end
     end
 end
@@ -2237,111 +2119,60 @@ end
     full_feats = SimulationCampaigns.campaign_route_features(cfg; samples=2)
     @test full_feats.n_sats == 2
 
-    withenv("SPACEAGORA_INNER_THREAD_BUDGET" => nothing, "SPACEAGORA_OUTER_PARALLEL_ACTIVE" => nothing) do
-        # ── threads=:auto Monte Carlo: route selection, env split, feedback ───
-        state = ParallelProfiles.OuterRouteState()
+    withenv_plan("SPACEAGORA_INNER_THREAD_BUDGET" => nothing) do
+        # ── threads=:auto Monte Carlo: route selection and env split ──────────
         n_seeds = 6
-        inner_budget_seen = Vector{String}(undef, n_seeds)
-        outer_active_seen = Vector{String}(undef, n_seeds)
+        inner_budget_seen = Vector{Int}(undef, n_seeds)
+        outer_active_seen = Vector{Bool}(undef, n_seeds)
         runner = seed -> begin
-            inner_budget_seen[seed] = get(ENV, "SPACEAGORA_INNER_THREAD_BUDGET", "")
-            outer_active_seen[seed] = get(ENV, "SPACEAGORA_OUTER_PARALLEL_ACTIVE", "")
+            inner_budget_seen[seed] = SimulationModel.ParallelPolicy.effective_inner_thread_budget()
+            outer_active_seen[seed] = SimulationModel.ParallelPolicy.outer_parallel_active()
             seed * 10
         end
-        res1 = SimulationCampaigns.run_monte_carlo(runner, 1:n_seeds; threads=:auto, route_state=state)
+        res1 = SimulationCampaigns.run_monte_carlo(runner, 1:n_seeds)
         @test res1 isa SimulationCampaigns.MonteCarloResult
         @test length(res1.successful) == n_seeds
         @test [s.value for s in res1.samples] == [10, 20, 30, 40, 50, 60]
-        # The adaptive env overrides are scoped to the campaign run.
+        # The campaign's split is scoped to the campaign run.
         @test isempty(get(ENV, "SPACEAGORA_INNER_THREAD_BUDGET", ""))
+        @test !SimulationModel.ParallelPolicy.outer_parallel_active()
 
         expected_workers = Threads.nthreads() > 1 ? min(n_seeds, Threads.nthreads()) : 1
         @test res1.threads == expected_workers
         if Threads.nthreads() > 1
-            expected_budget = string(max(1, fld(Threads.nthreads(), expected_workers)))
-            @test all(==(expected_budget), inner_budget_seen)
-            @test all(==("1"), outer_active_seen)
-        end
-
-        auto_sig = ParallelProfiles.outer_route_signature(
-            SimulationCampaigns.campaign_route_features(samples=n_seeds)
-        )
-        route1 = Threads.nthreads() > 1 ? :threads : :none
-        snap1 = ParallelProfiles.outer_route_stats_snapshot(state, auto_sig)
-        @test haskey(snap1, route1)
-        @test snap1[route1].samples == n_seeds
-        @test snap1[route1].success_rate == 1.0
-        # Feedback credits the route with its steady per-sample cost (the wall
-        # between the median completion and the last one, per sample in that
-        # window), not the campaign mean, so a route's cold first campaign does
-        # not price it out of every later comparison.
-        @test isapprox(snap1[route1].mean_s, SimulationCampaigns.steady_per_sample_s(res1); rtol=1e-6)
-
-        # Exploration is gated on CAMPAIGNS, not samples: the default needs
-        # adaptive_min_samples (2) campaigns before the selector looks past it,
-        # so the second campaign repeats threads and the third explores the
-        # under-sampled serial route. Repeated campaigns thereby accumulate
-        # stats for every feasible allocation.
-        if Threads.nthreads() > 1
-            res2 = SimulationCampaigns.run_monte_carlo(runner, 1:n_seeds; threads=:auto, route_state=state)
-            @test res2.threads == expected_workers
-            res3 = SimulationCampaigns.run_monte_carlo(runner, 1:n_seeds; threads=:auto, route_state=state)
-            @test res3.threads == 1
-            snap3 = ParallelProfiles.outer_route_stats_snapshot(state, auto_sig)
-            @test snap3[:none].samples == n_seeds
-            # Cold eviction replaced the first threads timing with the second.
-            @test snap3[:threads].samples == n_seeds
+            # The planner declares each sample at most its share of the pool.
+            share = max(1, fld(Threads.nthreads(), expected_workers))
+            @test all(b -> 1 <= b <= share, inner_budget_seen)
+            @test all(outer_active_seen)
         end
 
         # Caller-provided route features are patched with the actual sample count.
         if Threads.nthreads() > 1
-            override_state = ParallelProfiles.OuterRouteState()
             stale = SimulationCampaigns.campaign_route_features(samples=0, density_family="exponential")
             res_o = SimulationCampaigns.run_monte_carlo(
-                x -> x, 1:n_seeds;
-                threads=:auto, route_features=stale, route_state=override_state
+                x -> x, 1:n_seeds; route_features=stale
             )
             @test res_o.threads == expected_workers
-            snap_o = ParallelProfiles.outer_route_stats_snapshot(
-                override_state,
-                ParallelProfiles.outer_route_signature(
-                    SimulationCampaigns.campaign_route_features(samples=n_seeds, density_family="exponential")
-                )
-            )
-            @test sum(info.samples for info in values(snap_o)) == n_seeds
         end
 
-        # Failures are recorded and lower the stored success rate.
-        fail_state = ParallelProfiles.OuterRouteState()
-        res_fail = SimulationCampaigns.run_monte_carlo(1:4; threads=:auto, route_state=fail_state) do seed
+        # Failures are reported per sample.
+        res_fail = SimulationCampaigns.run_monte_carlo(1:4) do seed
             seed == 2 && error("seed two failed")
             seed
         end
         @test length(res_fail.failed) == 1
-        snap_fail = ParallelProfiles.outer_route_stats_snapshot(
-            fail_state,
-            ParallelProfiles.outer_route_signature(SimulationCampaigns.campaign_route_features(samples=4))
-        )
-        @test sum(info.samples for info in values(snap_fail)) == 4
-        @test any(info.success_rate == 0.75 for info in values(snap_fail))
 
-        # Nested adaptive campaigns yield to an enclosing outer split: serial
-        # execution, no route feedback (contended timings must not poison the
-        # shared statistics).
-        nested_state = ParallelProfiles.OuterRouteState()
-        res_nested = withenv("SPACEAGORA_OUTER_PARALLEL_ACTIVE" => "1") do
-            SimulationCampaigns.run_monte_carlo(x -> x, 1:n_seeds; threads=:auto, route_state=nested_state)
+        # Nested campaigns yield to an enclosing outer split: serial execution.
+        res_nested = SpaceAGORA.ParallelProfiles.with_forced_plan(; outer_active=true) do
+            SimulationCampaigns.run_monte_carlo(x -> x, 1:n_seeds)
         end
         @test res_nested.threads == 1
         @test length(res_nested.successful) == n_seeds
-        @test isempty(nested_state.history)
 
         # Caller-provided features with a non-montecarlo category are normalized
-        # before routing and recording: other categories' default-route rules can
-        # answer :process for shapes whose candidates are [:none, :threads],
-        # which the selector would clamp to a serial default on larger machines.
+        # before routing: other categories' default-route rules can answer
+        # :process for shapes whose candidates are [:none, :threads].
         if Threads.nthreads() > 1
-            cat_state = ParallelProfiles.OuterRouteState()
             odd_features = ParallelProfiles.OuterRouteFeatures(
                 category="scaling",
                 n_sats=2,
@@ -2350,54 +2181,22 @@ end
                 montecarlo_samples=0
             )
             res_cat = SimulationCampaigns.run_monte_carlo(
-                x -> x, 1:n_seeds;
-                threads=:auto, route_features=odd_features, route_state=cat_state
+                x -> x, 1:n_seeds; route_features=odd_features
             )
             @test res_cat.threads == expected_workers
-            normalized_sig = ParallelProfiles.outer_route_signature(
-                ParallelProfiles.OuterRouteFeatures(
-                    category="montecarlo",
-                    n_sats=2,
-                    mission_time_s=3600.0,
-                    has_control=true,
-                    montecarlo_samples=n_seeds
-                )
-            )
-            snap_cat = ParallelProfiles.outer_route_stats_snapshot(cat_state, normalized_sig)
-            @test sum(info.samples for info in values(snap_cat)) == n_seeds
         end
 
         # ── threads=:auto constellation ensemble ──────────────────────────────
-        ens_state = ParallelProfiles.OuterRouteState()
         res_ens = SimulationCampaigns.run_constellation_ensemble(
-            cfg; threads=:auto, route_state=ens_state, return_solution=true
+            cfg; return_solution=true
         )
         @test res_ens isa SimulationCampaigns.MonteCarloResult
         @test length(res_ens.samples) == 2
         @test isempty(res_ens.failed)
         @test all(s -> s.value !== nothing, res_ens.samples)
-        ens_sig = ParallelProfiles.outer_route_signature(
-            SimulationCampaigns.campaign_route_features(cfg; samples=2, n_sats=1)
-        )
-        ens_snap = ParallelProfiles.outer_route_stats_snapshot(ens_state, ens_sig)
-        @test sum(info.samples for info in values(ens_snap)) == 2
-        @test all(info.success_rate == 1.0 for info in values(ens_snap))
     end
 
-    # ── Argument validation ────────────────────────────────────────────────────
-    guard_state = ParallelProfiles.OuterRouteState()
-    @test_throws ArgumentError SimulationCampaigns.run_monte_carlo(identity, 1:2; threads=:fast)
-    @test_throws ArgumentError SimulationCampaigns.run_monte_carlo(identity, 1:2; threads=1, route_state=guard_state)
-    @test_throws ArgumentError SimulationCampaigns.run_constellation_ensemble(cfg; threads=:fast)
-    @test_throws ArgumentError SimulationCampaigns.run_constellation_ensemble(cfg; threads=1, route_state=guard_state)
-
-    # Empty seed sets return an empty result without consulting the bandit.
-    empty_state = ParallelProfiles.OuterRouteState()
-    res_empty = SimulationCampaigns.run_monte_carlo(identity, Int[]; threads=:auto, route_state=empty_state)
+    # Empty seed sets return an empty result without planning.
+    res_empty = SimulationCampaigns.run_monte_carlo(identity, Int[])
     @test isempty(res_empty.samples)
-    @test isempty(empty_state.history)
-
-    # The process-global state is a stable, inspectable OuterRouteState.
-    @test SimulationCampaigns.campaign_outer_route_state() isa ParallelProfiles.OuterRouteState
-    @test SimulationCampaigns.campaign_outer_route_state() === SimulationCampaigns.campaign_outer_route_state()
 end

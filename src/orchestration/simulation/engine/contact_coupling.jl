@@ -22,8 +22,8 @@ function _validate_contact_coupling!(args, solver_mode)
     length(args.contact_models) == 1 && only(args.contact_models) isa CLS.AbstractContactModel ||
         throw(ArgumentError("Contact coupling requires one AbstractContactModel."))
     length(args.dynamics_model.spacecraft) == 1 || throw(ArgumentError("Contact coupling supports one rigid bus with compliant bodies."))
-    solver_mode === :tsit5 && !_run_solver_config(args).parallel ||
-        throw(ArgumentError("Contact coupling requires serial :tsit5 integration."))
+    solver_mode === :tsit5 ||
+        throw(ArgumentError("Contact coupling requires :tsit5 integration."))
     isempty(args.external_propagators) && args.interlink_model === nothing ||
         throw(ArgumentError("Contact coupling cannot be combined with external propagation or interlinks."))
     all(e->e isa SimulationModel.RobotArmReactionEffector,args.dynamics_model.dynamic_effectors) && isempty(args.control_model.control_effectors) &&

@@ -71,8 +71,8 @@ function perturbation_config(results_directory::String; resume::Bool=false)
     )
 end
 
-function perturbation_params(args)
-    p = SE.ODEParams(n_sats=N_SATS, args=args)
+function perturbation_params(args; state_layout=nothing)
+    p = SE.ODEParams(n_sats=N_SATS, args=args, state_layout=state_layout)
     SE._initialize_heat_rate_buffers!(p)
     SE._initialize_harmonics_workspace_buffers!(p)
     SE._initialize_save_cache_buffers!(p)
@@ -474,6 +474,21 @@ end
         other = p2.shared_buffers.gram_density_perturbation[]
         @test other !== fresh && other.owner === p2
         @test p.shared_buffers.gram_density_perturbation[] === fresh
+    end
+end
+
+# The engine hands the solver a plain vector and keeps the layout in p; the
+# callback's initialize reads the spacecraft through it, as affect! does.
+@testset "initialize reads a plain solver vector through the run's layout" begin
+    mktempdir() do dir
+        args = perturbation_config(dir)
+        named = SE.build_initial_conditions(args)
+        cb = perturbation_callback(args, MODE_ENV => "naive_rhs")
+        p = perturbation_params(args; state_layout=SimulationModel.state_layout(named))
+        u = copyto!(Vector{Float64}(undef, length(named)), named)
+        @test u isa Vector{Float64}
+        cb.initialize(cb, u, 0.0, (p=p, u=u, t=0.0))
+        @test p.shared_buffers.gram_density_perturbation[].pass_count == [1, 1]
     end
 end
 

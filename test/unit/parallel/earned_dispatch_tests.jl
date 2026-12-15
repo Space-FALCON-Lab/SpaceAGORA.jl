@@ -54,6 +54,18 @@ end
     @test SC._pool_startup_estimate(pool, length(pool.workers) + 1) > 0.0
 end
 
+@testset "a campaign starts on the pool only when it is warm and the route rule prefers processes" begin
+    @test SC._starts_on_warm_pool(:process, 8, 0.0)
+    @test !SC._starts_on_warm_pool(:process, 8, 2.5)      # cold pool: threads first
+    @test !SC._starts_on_warm_pool(:threads, 8, 0.0)      # threads preferred
+    @test !SC._starts_on_warm_pool(:process, 1, 0.0)      # no second worker
+    # Native GRAM point density is routed to processes by the rule itself.
+    gram = PP.OuterRouteFeatures(category="montecarlo", montecarlo_samples=64, density_family="gram_point")
+    route = PP.default_outer_route(gram; machine_class=:small)
+    @test route === :process
+    @test SC._starts_on_warm_pool(route, 8, 0.0)
+end
+
 # Drives the compare phase with fabricated rates: a pool slower than the
 # threads by more than the margin is withdrawn and the parked threads return.
 function compared(threads_rate, mixed_samples, mixed_seconds)

@@ -601,6 +601,8 @@ export RhsEffectorDecision, RhsExecutionPlan
         t0::Float64                           # time of the solve that started this state
         last_t::Float64                       # last accepted-step time processed
         walk_fresh::Vector{Bool}              # the walk's next update is its first after a clone or a reseed
+        held_dw::Vector{SVector{3, Float64}}  # A, wind_on: (perturbed - mean) wind (E, N, Up) held since the last accepted step
+        wind_on::Bool                         # A: also disperse the wind, with the same hold
     end
 
     # Per-link results of the multibody aerodynamic wrench; summed in link order.
@@ -638,14 +640,9 @@ export RhsEffectorDecision, RhsExecutionPlan
 
     # Feeds ParallelPolicy.thread_policy_decision and budget-dependent routing.
     #
-    # The policy knobs below (persistent_hints through hint_work_ratio) were
-    # previously read straight from ENV on every
-    # adaptive decision *and* every policy observation. Each read is a Dict
-    # lookup plus strip/lowercase/parse, all of which allocate, and the
-    # observation path fires once per RHS call on the flat-effector route --
-    # so an L50 constellation solve paid several thousand of them per second
-    # for values that cannot change inside a run. They are snapshotted here
-    # for the same reason inner_thread_budget already was.
+    # The policy knobs below are snapshotted once per run rather than read
+    # from ENV on every decision: each read allocates, the decision path fires
+    # once per RHS call, and the values cannot change inside a run.
     # Supertype for ParallelPolicy.PolicyContext, declared here so SharedBuffers
     # can carry the run's context with a concrete field type (see
     # SharedBuffers.policy_context). Only ParallelPolicy subtypes it.
@@ -659,19 +656,8 @@ export RhsEffectorDecision, RhsExecutionPlan
         auto_min_budget_density_lockfree::Int
         auto_min_budget_thermal::Int
         adaptive_enabled::Bool
-        persistent_hints::Bool
-        adaptive_measured_reward::Bool
-        # Multiple of one hint consultation that the work a decision guards must
-        # exceed before the hint layer is consulted. Read on every decision AND
-        # every observation, so it belongs in the snapshot rather than in ENV.
-        hint_work_ratio::Float64
-        # SPACEAGORA_PARALLEL_POLICY_V2. One switch for the revised inner-policy
-        # behaviours (fail-closed hint gate, std-scaled hint confidence, explicit
-        # observation context). Off reproduces the shipped R4/R5 algorithm
-        # exactly, which is what makes the two separable under a paired probe.
-        # Snapshotted because it is consulted on the decision and observation
-        # hot paths, where a live ENV read is the cost this struct exists to
-        # remove.
+        # SPACEAGORA_PARALLEL_POLICY_V2: the revised nested-inner gate, set by
+        # R7.
         policy_v2::Bool
     end
 
@@ -721,8 +707,6 @@ export RhsEffectorDecision, RhsExecutionPlan
         density_batch_mode::Symbol
         density_batch_threshold::Int
         gram_isolated_pool_mode::Symbol
-        gram_isolated_pool_threshold::Int
-        gram_isolated_pool_max_workers::Int
         control_parallel_mode::Symbol
         control_thread_threshold::Int
         control_allow_with_outer::Bool
@@ -734,11 +718,11 @@ export RhsEffectorDecision, RhsExecutionPlan
         # order of earlier queries on the same instance (native GRAM with
         # perturbed winds; see EnvironmentModels.density_model_history_dependent).
         # The density callback then evaluates its satellites serially in index
-        # order. Explicit SPACEAGORA_DENSITY_FREEZE_PER_STEP=auto
-        # resolves `density_freeze_per_step` to true, so that the dynamics'
-        # native queries are the ordered once-per-step ones. Without an explicit
-        # opt-in, per-stage sampling remains enabled and native query order
-        # may depend on thread scheduling. The control
+        # order. Native GRAM freezes by default (so does an explicit
+        # SPACEAGORA_DENSITY_FREEZE_PER_STEP=auto for this case), which makes
+        # the dynamics' native queries the ordered once-per-step ones. Only
+        # with freezing off (`0`) does per-stage sampling remain and native
+        # query order may depend on thread scheduling. The control
         # callback has no such guard: a control model that queries the density
         # model itself (E-EDG) stays ordered because it is not declared
         # thread-safe, and SPACEAGORA_CONTROL_ASSUME_THREADSAFE would lift
@@ -750,7 +734,6 @@ export RhsEffectorDecision, RhsExecutionPlan
     # SimulationEngine (setup.jl / dynamics_rhs.jl).
     struct RhsPlanEnvConfig
         execution_mode::Symbol
-        profile_forces_serial::Bool
         final_assembly_direct_layout::Bool
         batch_parallel_mode::Symbol
         batch_thread_threshold::Int
@@ -908,6 +891,21 @@ export RhsEffectorDecision, RhsExecutionPlan
         gram_density_perturbation::Base.RefValue{Union{Nothing, GramDensityPerturbationState}} = Ref{Union{Nothing, GramDensityPerturbationState}}(nothing)
         gram_isolated_pool_models::Vector{GRAMAtmosphereModel} = GRAMAtmosphereModel[]
         gram_isolated_pool_locks::Vector{ReentrantLock} = ReentrantLock[]
+        # One `ParallelPolicy.TimedChoice{Symbol}` per power-of-two bucket of native
+        # items (see `_gram_auto_route_trial`). Typed `Any` because ParallelPolicy
+        # is defined after this file.
+        gram_route_trials::Dict{Int, Any} = Dict{Int, Any}()
+        # Batches the density callback has run, for projecting the run's remaining
+        # GRAM time (see `_gram_process_consider!`).
+        gram_batches_seen::Base.RefValue{Int} = Ref(0)
+        # Seconds the isolated pool's clones took to build (`NaN` before it exists).
+        gram_pool_build_s::Base.RefValue{Float64} = Ref(NaN)
+        # Fastest serial GRAM batch seen while the trial ran serial: the most the
+        # pool could save per step, so the bound for building it at all.
+        gram_serial_batch_s::Base.RefValue{Float64} = Ref(Inf)
+        # The route being timed and when its callback entry began (`nothing`, or
+        # `(trial, route, started_ns)`); the next entry closes the step sample.
+        gram_step_pending::Base.RefValue{Any} = Ref{Any}(nothing)
         harmonics_workspaces::Vector{Union{Nothing, _HarmonicsWorkspaceMap}} = _typed_nothing_vector(_HarmonicsWorkspaceMap, n_sats)
         nbody_workspaces::Vector{Union{Nothing, NBodyScratchWorkspace}} = _typed_nothing_vector(NBodyScratchWorkspace, n_sats)
         aero_workspaces::Vector{Union{Nothing, AeroScratchWorkspace}} = _typed_nothing_vector(AeroScratchWorkspace, n_sats)

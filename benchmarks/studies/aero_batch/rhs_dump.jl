@@ -62,8 +62,9 @@ function main()
         SE_AB._initialize_heat_rate_buffers!(p)
         path = "$(AB_DUMP)_$(case).bin"
         mode = ""
-        withenv("SPACEAGORA_RHS_EXECUTION_MODE" => AB_RHS,
-                "SPACEAGORA_INNER_THREAD_BUDGET" => string(Threads.nthreads())) do
+        rhs_mode = AB_RHS == "auto" ? nothing : PPC_RHS_MODE_SYMBOLS[AB_RHS]
+        withenv("SPACEAGORA_INNER_THREAD_BUDGET" => string(Threads.nthreads())) do
+        SpaceAGORA.ParallelProfiles.with_forced_plan(; rhs_mode=rhs_mode) do
             SE_AB._initialize_runtime_env_config!(p)
             mode = string(SE_AB._rhs_execution_plan(args, p, args.dynamics_model.dynamic_effectors, n).mode)
             open(path, "w") do io
@@ -87,6 +88,7 @@ function main()
                     t += AB_STEP
                 end
             end
+        end
         end
         @printf("%-34s N=%5d route=%s -> %s (%d bytes)\n", case, n, mode, path, filesize(path))
     end

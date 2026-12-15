@@ -60,7 +60,6 @@ const SIZES = [256, 1024, 4096]
 
 function profile_env(p::Profile, gram_mb::Union{Nothing, Real})
     pairs = Pair{String, Union{String, Nothing}}[
-        "SPACEAGORA_PARALLEL_POLICY_V2" => "1",
         "SPACEAGORA_CORE_BUDGET" => string(p.cores),
         "SPACEAGORA_MEMORY_BUDGET_GB" => string(round(budget_gb(p); digits=3)),
         "SPACEAGORA_MEMORY_AVAILABLE_GB" => string(round(headroom_gb(p); digits=3)),

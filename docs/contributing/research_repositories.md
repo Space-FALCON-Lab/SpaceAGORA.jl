@@ -54,7 +54,7 @@ explicitly.
   the job already has. Without a credential the job reports that native
   coverage was not exercised. With one, access, asset, setup and native
   failures fail the job; they never count as a skip or as passing coverage.
-- The core CLI's `benchmark runtime-analysis`, `benchmark smart-parallel-ladder`
+- The core CLI's `benchmark runtime-analysis`
   and `telemetry` commands use core-owned tools. Paper workload preparation and
   the paper's remote recipes belong to the parallelization repository.
 

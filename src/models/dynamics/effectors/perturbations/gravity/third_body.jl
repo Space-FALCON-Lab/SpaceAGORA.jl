@@ -432,22 +432,11 @@ end
         return cache.positions_j2000_m[n_samples, body_idx]
     end
 
-    et0 = ets[idx]
-    et1 = ets[idx + 1]
-    if et1 <= et0
+    if ets[idx + 1] <= ets[idx]
         return cache.positions_j2000_m[idx, body_idx]
     end
-    tau = (et - et0) / (et1 - et0)
-    p1 = cache.positions_j2000_m[idx, body_idx]
-    p2 = cache.positions_j2000_m[idx + 1, body_idx]
-    if idx <= 1 || (idx + 2) > n_samples
-        return _interp_vec3_linear(p1, p2, tau)
-    end
-    p0 = cache.positions_j2000_m[idx - 1, body_idx]
-    p3 = cache.positions_j2000_m[idx + 2, body_idx]
-    return _interp_vec3_catmull_rom(p0, p1, p2, p3, tau)
+    return _interp_position_table(k -> cache.positions_j2000_m[k, body_idx], ets, idx, et)
 end
-
 
 # Third-body positions (J2000, measured from the primary) at `et`, in
 # `body_names` order. One implementation serves the flat batch pre-pass, the

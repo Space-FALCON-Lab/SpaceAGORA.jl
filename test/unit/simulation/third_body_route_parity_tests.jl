@@ -308,6 +308,43 @@ tbr_bits(v::SVector{3, Float64}) = ntuple(i -> reinterpret(UInt64, v[i]), 3)
         end
     end
 
+    @testset "RHS bytes per call do not grow with the spacecraft count under n-body and SRP" begin
+        planet = Earth()
+        effectors = (
+            NBodyGravityModel(body_names=("Sun", "Moon"), primary_body_name="Earth", planet=planet),
+            SolarRadiationPressureModel(1.2, 12.0),
+        )
+        function rhs_bytes(n_sats, mode)
+            args = tbr_configuration(planet, effectors, n_sats)
+            p = SM_TBR.ODEParams(n_sats=n_sats, args=args)
+            p.shared_buffers.nbody_ephemeris_cache[] = tbr_nbody_cache(
+                [PE_TBR._spice_query_name("Sun"), PE_TBR._spice_query_name("Moon")]
+            )
+            sun = tbr_nbody_cache([PE_TBR._spice_query_name("Sun")])
+            p.shared_buffers.srp_sun_ephemeris_cache[] = SM_TBR.SRPSunEphemerisCache(sun.ets, sun.positions_j2000_m[:, 1])
+            p.shared_buffers.et_start[] = 0.0
+            u = SE_TBR.build_initial_conditions(args)
+            du = zero(u)
+            return SpaceAGORA.ParallelProfiles.with_forced_plan(; rhs_mode=plan_rhs_mode(mode)) do
+                SE_TBR.spacecraft_dynamics!(du, u, p, 2750.0)
+                SE_TBR.spacecraft_dynamics!(du, u, p, 2750.0)
+                minimum(@allocated(SE_TBR.spacecraft_dynamics!(du, u, p, 2750.0)) for _ in 1:5)
+            end
+        end
+        # Only the flat route, where the batch pre-passes run. The satellite and
+        # serial routes of this hand-built `p` (no policy environment) record a
+        # policy observation per spacecraft, which allocates whatever the
+        # effectors are.
+        for mode in ("flat",)
+            small, large = rhs_bytes(33, mode), rhs_bytes(66, mode)
+            @info "RHS bytes per call, n-body + SRP" mode small large
+            # Same slack as the harmonics test: a fixed per-call cost is
+            # allowed, 33 extra spacecraft at the 64 bytes of an escaped
+            # force/torque pair is not.
+            @test large <= small + 1024 skip=Base.JLOptions().code_coverage != 0
+        end
+    end
+
     @testset "solar radiation pressure no longer disqualifies the auto-stiff fast path" begin
         planet = Earth()
         mktempdir() do dir

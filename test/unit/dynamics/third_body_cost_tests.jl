@@ -207,6 +207,35 @@ end
         end
     end
 
+    @testset "the harmonics frame is read from the planet-frame table, not the backend" begin
+        planet = Earth()
+        mktempdir() do dir
+            coefficients = write_degree2_coefficients(joinpath(dir, "degree2.csv"))
+            harmonics = GravitationalHarmonicsModel(2, 2, coefficients, planet)
+            ephemerides = CountingEphemeridesModel()
+            args = counting_configuration(planet, harmonics, 4, ephemerides)
+            p = SM.ODEParams(n_sats=4, args=args)
+
+            ets = collect(1.0e6:30.0:1.0e6 + 600.0)
+            quaternions = [SM.dcm_to_quaternion(EM.ephemerides_frame_lpi(SimpleEphemeridesModel(), planet, et)) for et in ets]
+            p.shared_buffers.planet_frame_ephemeris_cache[] = SM.PlanetFrameEphemerisCache(ets, quaternions)
+
+            # Between samples: answered by the table (no backend call), and
+            # equal to the backend's own value to interpolation accuracy.
+            et = 1.0e6 + 287.3
+            calls_before = ephemerides.calls[]
+            lpi = PE._harmonics_lpi_at!(harmonics, p, et)
+            @test ephemerides.calls[] == calls_before
+            @test norm(lpi - EM.ephemerides_frame_lpi(SimpleEphemeridesModel(), planet, et)) < 1e-12
+
+            # Outside the table: the backend answers, and is counted once.
+            et_outside = 1.0e6 + 5000.0
+            @test PE._harmonics_lpi_at!(harmonics, p, et_outside) ==
+                  EM.ephemerides_frame_lpi(SimpleEphemeridesModel(), planet, et_outside)
+            @test ephemerides.calls[] == calls_before + 1
+        end
+    end
+
     @testset "third-body positions read from the ephemeris cache are shareable across the constellation" begin
         # The interpolated cache is what a GRAM/SPICE-backed run reads inside
         # the RHS. Its result depends on (et, body) alone, so a constellation

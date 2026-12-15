@@ -754,7 +754,7 @@ function _harmonics_lpi_at!(
     key = _harmonics_lpi_cache_key(model, param, et)
 
     # The RHS evaluates all spacecraft at the same t. Avoid repeating the same
-    # SPICE pxform inside every harmonics force evaluation.
+    # frame lookup inside every harmonics force evaluation.
     # The key slot is `Ref{Any}`; comparing against it untyped boxes `key`, a
     # heap allocation per spacecraft per RHS call on the per-spacecraft routes.
     cached_key = shared.harmonics_lpi_key[]
@@ -764,11 +764,14 @@ function _harmonics_lpi_at!(
 
     return lock(shared.harmonics_lpi_lock) do
         if shared.harmonics_lpi_key[] != key
-            ephemerides_model = param.args.environment_model.ephemerides_model
-            if ephemerides_requires_spice(ephemerides_model)
-                Base.Threads.atomic_add!(shared.spice_runtime_counters.planet_pxform_runtime_calls, 1)
+            environment = param.args.environment_model
+            # The planet-frame table is built for the run's planet; a field of
+            # another body is not in it.
+            shared.harmonics_lpi[] = if model.planet.name == environment.planet.name
+                _planet_lpi_at_et(model.planet, environment.ephemerides_model, shared, et)
+            else
+                ephemerides_frame_lpi(environment.ephemerides_model, model.planet, et)
             end
-            shared.harmonics_lpi[] = ephemerides_frame_lpi(ephemerides_model, model.planet, et)
             shared.harmonics_lpi_key[] = key
         end
         shared.harmonics_lpi[]

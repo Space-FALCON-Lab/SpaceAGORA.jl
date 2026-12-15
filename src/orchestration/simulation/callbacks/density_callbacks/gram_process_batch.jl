@@ -120,7 +120,7 @@ end
 
 # ---------------------------------------------------------------------------
 # Earned start under `auto`: the pool starts only when the run is long enough to
-# repay it. Same earn factor as the campaign dispatcher (`_POOL_EARN_FACTOR`).
+# repay it. This factor is this file's own; the campaign dispatcher no longer has one.
 # ---------------------------------------------------------------------------
 const _GRAM_PROCESS_EARN_FACTOR = 3.0
 # ponytail: a fixed share of the run before projecting; project from the recent

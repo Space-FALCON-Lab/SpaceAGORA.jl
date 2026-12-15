@@ -28,11 +28,75 @@ end
     @test r.samples[1].value == 7
 end
 
-@testset "a pool earns its start only when the threads would need three startups" begin
-    # 100 samples at 10 per second leave 10 s of thread work.
-    @test SC._pool_earned(100, 10.0, 10 / 3 - 0.01)
-    @test !SC._pool_earned(100, 10.0, 10 / 3 + 0.01)
-    @test SC._pool_earned(100, 10.0, 0.0)          # a warm pool is always earned
+@testset "the pool earns its start once the rent reaches one startup" begin
+    @test SC._pool_earned(15.0, 15.0)
+    @test !SC._pool_earned(14.99, 15.0)
+    @test SC._pool_earned(0.0, 0.0)          # a warm pool is always earned
+end
+
+# m one-wave campaigns of threaded time R, pool time beta*R, start price B. The
+# decision comes at each campaign's end; an unearned campaign adds R to the
+# rent, as `_dispatch_earned` does. Offline best: start at once, or never.
+function lifetime_costs(R, beta, B, m)
+    SC._POOL_RENT_S[] = 0.0
+    alg, bought = 0.0, false
+    for _ in 1:m
+        if bought
+            alg += beta * R
+            continue
+        end
+        alg += R
+        if SC._pool_earned(SC._pool_rent(R, 0, 1.0), B)
+            alg += B
+            bought = true
+        else
+            SC._POOL_RENT_S[] += R
+        end
+    end
+    return alg, min(m * R, B + beta * m * R)
+end
+
+@testset "the earn rule pays at most twice the best plan over a process's life" begin
+    saved = SC._POOL_RENT_S[]
+    try
+        worst = maximum(Iterators.product((0.0, 0.05, 0.43, 0.9), (0.1, 0.79, 5.0), 1:400)) do (beta, R, m)
+            alg, opt = lifetime_costs(R, beta, 15.0, m)
+            (alg - R) / opt        # one campaign's rent is paid before its decision
+        end
+        @test worst <= 2.0 + 1e-9    # the bound is reached (beta = 0), so allow rounding
+    finally
+        SC._POOL_RENT_S[] = saved
+    end
+end
+
+@testset "an unearned check is repeated at the next sample" begin
+    d = SC._EarnedDispatch(collect(1:20), 4)
+    d.done[] = 4
+    SC._earned_step!(d, (_, _) -> false)
+    @test d.phase === :threads
+    d.done[] = 5
+    SC._earned_step!(d, (_, _) -> true)
+    @test d.phase === :starting
+end
+
+@testset "a campaign that does not start the pool adds its time to the rent" begin
+    saved = (SC._POOL_RENT_S[], SC._POOL_STARTUP_S[])
+    SC._POOL_RENT_S[] = 0.0
+    SC._POOL_STARTUP_S[] = 1.0e9
+    try
+        tuning = PP.OuterRouteTuning(process_max_workers=2)
+        features = SC.campaign_route_features(samples=16, density_family="exponential", mission_time_s=1000.0)
+        r = withenv("SPACEAGORA_PERF_HARDWARE_CLASS" => "large") do
+            SC._run_campaign_adaptive(x -> x, 1:16; fail_fast=false, features=features, tuning=tuning)
+        end
+        if T > 1 && length(SC.campaign_process_pool().workers) < 2
+            @test SC._POOL_RENT_S[] == r.elapsed_s
+        else
+            @test_skip SC._POOL_RENT_S[] == r.elapsed_s   # serial or warm: no rent accrues
+        end
+    finally
+        SC._POOL_RENT_S[], SC._POOL_STARTUP_S[] = saved
+    end
 end
 
 @testset "samples keep their order when the pool is not earned" begin

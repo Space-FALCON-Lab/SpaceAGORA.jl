@@ -1183,7 +1183,8 @@ function _predictive_forced_plan(planning::PredictivePlanning, n::Int,
                                  inner_curve_unsplit::Union{Nothing, InnerSpeedupCurve};
                                  threads::Int, pool_workers::Int, local_cap::Int,
                                  allowed_routes::AbstractVector{Symbol})
-    raw = String(strip(get(ENV, "SPACEAGORA_PREDICTIVE_FORCE_PLAN", "")))
+    forced = ParallelProfiles.forced_plan().campaign
+    raw = String(strip(forced === nothing ? get(ENV, "SPACEAGORA_PREDICTIVE_FORCE_PLAN", "") : forced))
     isempty(raw) && return nothing
     key = _predictive_parse_plan_key(raw)
     key === nothing && throw(ArgumentError(

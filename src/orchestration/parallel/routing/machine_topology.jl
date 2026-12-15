@@ -370,7 +370,8 @@ when set, else the topology snapshot's `usable_memory` (the smaller of physical
 memory and the cgroup limit, less a reserve for the OS).
 """
 function memory_budget_bytes()::Int
-    gb = _positive_float_env("SPACEAGORA_MEMORY_BUDGET_GB")
+    forced = forced_plan().memory_gb
+    gb = forced === nothing ? _positive_float_env("SPACEAGORA_MEMORY_BUDGET_GB") : forced
     gb > 0.0 && return round(Int, gb * (1 << 30))
     return machine_topology().usable_memory
 end
@@ -655,7 +656,10 @@ end
 The number of cores an allocation may spend, as opposed to the number the host
 advertises. This is the quantity `w · k ≤ P` is written against.
 """
-@inline usable_core_budget()::Int = machine_topology().usable_cores
+@inline function usable_core_budget()::Int
+    forced = forced_plan().cores
+    return forced === nothing ? machine_topology().usable_cores : forced
+end
 
 """
     refresh_machine_topology!() -> NamedTuple

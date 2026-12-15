@@ -1022,6 +1022,8 @@ end
 end
 
 @inline function _rhs_execution_mode_env()::Symbol
+    forced = SimulationModel.ParallelPolicy.forced_plan().rhs_mode
+    forced === nothing || return forced
     raw = lowercase(strip(_engine_env_get("SPACEAGORA_RHS_EXECUTION_MODE", "auto")))
     if raw in ("auto", "")
         return :auto

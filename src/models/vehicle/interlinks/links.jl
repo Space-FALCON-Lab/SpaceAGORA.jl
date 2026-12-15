@@ -261,9 +261,6 @@ end
 
 # ---- The laser momentum link ---------------------------------------------------
 
-# The speed of light, the one the laser terminal's recoil uses.
-const SPEED_OF_LIGHT_MPS = _SPEED_OF_LIGHT_MPS
-
 """
     LaserMomentumLink(; power_w=10_000.0, magnification=100.0, range_m=200e3)
     LaserMomentumLink(terminal::LaserTerminal)
@@ -307,7 +304,7 @@ function link_force(link::LaserMomentumLink, a, b, ctx)
     separation = a.pos_ii - b.pos_ii
     distance = norm(separation)
     distance == 0 && return (zero(separation), zero(separation))
-    force = (link.magnification * link.power_w / SPEED_OF_LIGHT_MPS) * (separation / distance)
+    force = (link.magnification * link.power_w / _SPEED_OF_LIGHT_MPS) * (separation / distance)
     return (force, -force)
 end
 

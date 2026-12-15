@@ -322,13 +322,13 @@ end
     )
 
     SpaceAGORA.ParallelProfiles.with_forced_plan(; density=:off) do
-        @test callbacks._density_callback_use_threads(thread_safe_args, 4) == false
+        @test callbacks._density_callback_thread_decision(thread_safe_args, 4).use_threads == false
     end
     withenv_plan("SPACEAGORA_DENSITY_CALLBACK_ASSUME_THREADSAFE" => "0"; density=:on) do
-        @test callbacks._density_callback_use_threads(non_threadsafe_args, 2) == false
+        @test callbacks._density_callback_thread_decision(non_threadsafe_args, 2).use_threads == false
     end
     withenv_plan("SPACEAGORA_DENSITY_CALLBACK_THREAD_THRESHOLD" => "8"; density=:on) do
-        @test callbacks._density_callback_use_threads(thread_safe_args, 4) == true
+        @test callbacks._density_callback_thread_decision(thread_safe_args, 4).use_threads == true
     end
     # Pin the auto-mode budget floor (default 16 exceeds CI thread counts).
     # thread_safe_args uses NoAtmosphereModel, which routes through the
@@ -336,31 +336,31 @@ end
     # _density_callback_thread_decision), not the GRAM-locked one -- so the
     # lock-free-specific knob is what actually gates this decision.
     withenv_plan("SPACEAGORA_DENSITY_CALLBACK_THREAD_THRESHOLD" => "3", "SPACEAGORA_DENSITY_CALLBACK_LOCKFREE_AUTO_THREAD_MIN_BUDGET" => "2"; density=:auto) do
-        @test callbacks._density_callback_use_threads(thread_safe_args, 4) == true
+        @test callbacks._density_callback_thread_decision(thread_safe_args, 4).use_threads == true
     end
     withenv_plan("SPACEAGORA_DENSITY_CALLBACK_THREAD_THRESHOLD" => "1", "SPACEAGORA_DENSITY_CALLBACK_PARALLEL_ALLOW_WITH_OUTER" => "0"; density=:auto, outer_active=true) do
-        @test callbacks._density_callback_use_threads(thread_safe_args, 4) == false
+        @test callbacks._density_callback_thread_decision(thread_safe_args, 4).use_threads == false
     end
     withenv_plan("SPACEAGORA_DENSITY_CALLBACK_THREAD_THRESHOLD" => "1", "SPACEAGORA_DENSITY_CALLBACK_LOCKFREE_AUTO_THREAD_MIN_BUDGET" => "2", "SPACEAGORA_DENSITY_CALLBACK_PARALLEL_ALLOW_WITH_OUTER" => "1"; density=:auto, outer_active=true) do
-        @test callbacks._density_callback_use_threads(thread_safe_args, 4) == true
+        @test callbacks._density_callback_thread_decision(thread_safe_args, 4).use_threads == true
     end
 
     probe_control = ProbeControlModel(zeros(Int, 4))
     withenv_plan("SPACEAGORA_CONTROL_CALLBACK_ASSUME_THREADSAFE" => "0"; control=:on) do
-        @test callbacks._control_callback_use_threads(probe_control, 4) == false
+        @test callbacks._control_callback_thread_decision(nothing, probe_control, 4).use_threads == false
     end
     withenv_plan("SPACEAGORA_CONTROL_CALLBACK_ASSUME_THREADSAFE" => "1"; control=:on) do
-        @test callbacks._control_callback_use_threads(probe_control, 4) == true
+        @test callbacks._control_callback_thread_decision(nothing, probe_control, 4).use_threads == true
     end
     # Pin the default auto-mode budget floor (4) at the 2-thread CI probe budget.
     withenv_plan("SPACEAGORA_CONTROL_CALLBACK_THREAD_THRESHOLD" => "3", "SPACEAGORA_CONTROL_CALLBACK_ASSUME_THREADSAFE" => "1", "SPACEAGORA_AUTO_THREAD_MIN_BUDGET" => "2"; control=:auto) do
-        @test callbacks._control_callback_use_threads(probe_control, 4) == true
+        @test callbacks._control_callback_thread_decision(nothing, probe_control, 4).use_threads == true
     end
     withenv_plan("SPACEAGORA_CONTROL_CALLBACK_THREAD_THRESHOLD" => "1", "SPACEAGORA_CONTROL_CALLBACK_ASSUME_THREADSAFE" => "1", "SPACEAGORA_CONTROL_CALLBACK_PARALLEL_ALLOW_WITH_OUTER" => "0"; control=:auto, outer_active=true) do
-        @test callbacks._control_callback_use_threads(probe_control, 4) == false
+        @test callbacks._control_callback_thread_decision(nothing, probe_control, 4).use_threads == false
     end
     withenv_plan("SPACEAGORA_CONTROL_CALLBACK_THREAD_THRESHOLD" => "1", "SPACEAGORA_CONTROL_CALLBACK_ASSUME_THREADSAFE" => "1", "SPACEAGORA_AUTO_THREAD_MIN_BUDGET" => "2", "SPACEAGORA_CONTROL_CALLBACK_PARALLEL_ALLOW_WITH_OUTER" => "1"; control=:auto, outer_active=true) do
-        @test callbacks._control_callback_use_threads(probe_control, 4) == true
+        @test callbacks._control_callback_thread_decision(nothing, probe_control, 4).use_threads == true
     end
 
     # Density callback threaded branch (line with Threads.@threads).
@@ -1264,11 +1264,11 @@ end
     p_thermal_threaded.shared_buffers.densities .= 1e-6
     p_thermal_threaded.shared_buffers.temperatures .= 250.0
     withenv_plan("SPACEAGORA_THERMAL_CALLBACK_THREAD_THRESHOLD" => "1", "SPACEAGORA_THERMAL_CALLBACK_PARALLEL_ALLOW_WITH_OUTER" => "0"; thermal=:auto, outer_active=true) do
-        @test callbacks._thermal_callback_thread_decision(2).use_threads == false
+        @test callbacks._thermal_callback_thread_decision(nothing, 2).use_threads == false
     end
     # Pin the auto-mode budget floor (default 16 exceeds CI thread counts).
     withenv_plan("SPACEAGORA_THERMAL_CALLBACK_THREAD_THRESHOLD" => "1", "SPACEAGORA_THERMAL_CALLBACK_AUTO_THREAD_MIN_BUDGET" => "2", "SPACEAGORA_THERMAL_CALLBACK_PARALLEL_ALLOW_WITH_OUTER" => "1"; thermal=:auto, outer_active=true) do
-        @test callbacks._thermal_callback_thread_decision(2).use_threads == true
+        @test callbacks._thermal_callback_thread_decision(nothing, 2).use_threads == true
     end
     withenv_plan("SPACEAGORA_THERMAL_CALLBACK_THREAD_THRESHOLD" => "1"; thermal=:on) do
         thermal_cb_threaded = callbacks.get_thermal_callback(2, args_thermal_threaded)

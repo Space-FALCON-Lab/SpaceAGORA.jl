@@ -79,7 +79,6 @@ EM._gram_core_mean_is_history_dependent(::MeanHistoryCore) = true
         withenv_plan("SPACEAGORA_DENSITY_FREEZE_PER_STEP" => raw) do
             @test CB._density_freeze_per_step_mode() === mode
             # Without a run, auto keeps the historical default: no freeze.
-            @test CB._density_freeze_per_step_enabled() == (mode === :on)
             @test CB._density_freeze_per_step_enabled(false) == (mode === :on)
             @test CB._density_freeze_per_step_enabled(true) == (mode in (:auto, :on))
             # A history-dependent mean is frozen unless the user said `off`.

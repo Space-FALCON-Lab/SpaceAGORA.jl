@@ -583,6 +583,17 @@ end
     end
 end
 
+# The threaded reduction never paid in a measured case, so it stays off unless
+# the env var asks for it.
+@testset "RHS reduction is serial by default" begin
+    withenv_plan("SPACEAGORA_RHS_REDUCTION_MIN_SATS_PER_WORKER" => nothing) do
+        @test 4096 < RHSDA_SE._rhs_reduction_min_sats_per_worker() * 2
+    end
+    withenv_plan("SPACEAGORA_RHS_REDUCTION_MIN_SATS_PER_WORKER" => "64") do
+        @test RHSDA_SE._rhs_reduction_min_sats_per_worker() == 64
+    end
+end
+
 # SPACEAGORA_HARMONICS_BATCH_SPIN_BARRIER: 1/0 force the barrier, `auto` (the
 # default) probes both arms during the solve and keeps the faster.
 @testset "Spin barrier env modes" begin

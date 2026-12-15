@@ -1224,15 +1224,18 @@ end
 # kernel writes force only, so a model configured with `gravity_gradient=true`
 # (which needs the per-satellite quaternion) must keep going through the
 # per-satellite wrench path instead.
-# Below this many satellites per reduction worker the dispatch costs more than
-# the reduction saves, so the serial path is kept. Sized off the measured
-# persistent-pool dispatch (a few microseconds at realistic widths) against a
-# six-element-per-satellite accumulate.
+# The reduction is serial by default: it does about 0.01-0.02 s of work over a
+# whole solve, while waking and joining the region costs 63 us per call at 16
+# threads and 217 us at 32. Forcing it serial made the 4096-spacecraft SRP trace
+# 2% faster at 16 threads and 15% faster at 32 with identical final states, and
+# the threaded reduction paid in no measured case. The default floor is far
+# above any constellation size and low enough that `* 2` cannot overflow.
 #
-# SPACEAGORA_RHS_REDUCTION_MIN_SATS_PER_WORKER overrides it; setting it very
-# high forces the serial reduction, which is how the parallel path is A/B'd.
+# SPACEAGORA_RHS_REDUCTION_MIN_SATS_PER_WORKER overrides it; a small value
+# (e.g. 64) re-enables the threaded reduction, which is how it is A/B'd.
+const _RHS_REDUCTION_SERIAL_FLOOR = 1_000_000_000
 @inline function _rhs_reduction_min_sats_per_worker()::Int
-    raw = strip(_engine_env_get("SPACEAGORA_RHS_REDUCTION_MIN_SATS_PER_WORKER", "64"))
+    raw = strip(_engine_env_get("SPACEAGORA_RHS_REDUCTION_MIN_SATS_PER_WORKER", string(_RHS_REDUCTION_SERIAL_FLOOR)))
     v = try
         parse(Int, raw)
     catch

@@ -2537,7 +2537,9 @@ function _try_assign_flat_translational_rhs_direct_layout!(
     du_data = ComponentArrays.getdata(du)
     active_flags = p.is_active
     _rhs_region(p, :rhs_assembly_direct, assembly_allotment) do w
-        SimulationModel.ParallelPolicy.threaded_foreach(length(u.sc), w) do sat_idx
+        SimulationModel.ParallelPolicy.threaded_foreach_worker_persistent(
+            :rhs_assembly_direct, length(u.sc), w
+        ) do _, sat_idx
             _assign_rhs_direct_satellite!(du_data, u_data, totals, active_flags, stride, sat_idx)
             return nothing
         end
@@ -2788,7 +2790,9 @@ function _spacecraft_dynamics_flat_constellation_effector_queue!(
         _accumulate_dynamic_effectors_flat_batch!(sc_state, p, t, dynamic_effectors, plan; partition=partition)
         totals = p.shared_buffers.rhs_flat_effector_totals[]
         _rhs_region(p, :rhs_assembly, plan.allotment) do w
-            SimulationModel.ParallelPolicy.threaded_foreach(length(sc_state), w) do i
+            SimulationModel.ParallelPolicy.threaded_foreach_worker_persistent(
+                :rhs_assembly, length(sc_state), w
+            ) do _, i
                 _assemble_flat_satellite!(
                     sc_du, sc_state, du_data, u_data, p, t, totals, spacecraft,
                     debug_control, direct_stride, rhs_kind, i,
@@ -2806,7 +2810,7 @@ end
 
 # Final assembly of spacecraft i from its reduced totals: the direct layout's
 # raw writes when `direct_stride > 0`, otherwise the generic per-spacecraft
-# assembly. Shared by the unfused route's `threaded_foreach` and the fused
+# assembly. Shared by the unfused route's persistent-pool pass and the fused
 # harmonics route, so both run the same statements.
 @inline function _assemble_flat_satellite!(
     sc_du, sc_state, du_data, u_data, p, t::Float64, totals, spacecraft,

@@ -113,7 +113,7 @@ end
 end
 
 @inline _gram_density_perturbation_pass_reseed()::Bool =
-    _parse_bool_env("SPACEAGORA_GRAM_DENSITY_PERTURBATION_PASS_RESEED", false)
+    ParallelPolicy.parse_bool_env("SPACEAGORA_GRAM_DENSITY_PERTURBATION_PASS_RESEED", false)
 
 # Deterministic per-pass seed inside GRAM's documented seed range (1 .. 2^24-1).
 @inline _gram_pass_seed(base::Int, pass::Int)::Int =
@@ -316,7 +316,7 @@ function get_gram_density_perturbation_callback(num_sats::Int, args::SimulationC
     log_path == "results_directory" && (log_path = joinpath(
         args.simulation_settings.results_directory, "gram_density_perturbation_log.csv"))
     reseed = _gram_density_perturbation_pass_reseed()
-    wind_on = _parse_bool_env("SPACEAGORA_GRAM_WIND_PERTURBATION", false)
+    wind_on = ParallelPolicy.parse_bool_env("SPACEAGORA_GRAM_WIND_PERTURBATION", false)
     wind_on && mode !== :step && throw(ArgumentError(
         "SPACEAGORA_GRAM_WIND_PERTURBATION=1 needs SPACEAGORA_GRAM_DENSITY_PERTURBATION=step; got $(mode)."
     ))

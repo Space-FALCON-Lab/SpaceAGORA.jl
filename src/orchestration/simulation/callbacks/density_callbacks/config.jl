@@ -1,19 +1,9 @@
-@inline function _parse_bool_env(name::String, default::Bool)::Bool
-    raw = lowercase(strip(get(ENV, name, default ? "1" : "0")))
-    if raw in ("1", "true", "yes", "on")
-        return true
-    elseif raw in ("0", "false", "no", "off")
-        return false
-    end
-    throw(ArgumentError("Invalid $name='$raw'. Use one of: 1/0, true/false, yes/no, on/off."))
-end
-
 @inline function _gram_track_cache_ignore_time_window()::Bool
-    return _parse_bool_env("SPACEAGORA_GRAM_TRACK_CACHE_IGNORE_TIME_WINDOW", true)
+    return ParallelPolicy.parse_bool_env("SPACEAGORA_GRAM_TRACK_CACHE_IGNORE_TIME_WINDOW", true)
 end
 
 @inline function _gram_track_cache_target_use_j2()::Bool
-    return _parse_bool_env("SPACEAGORA_GRAM_TRACK_CACHE_TARGET_USE_J2", true)
+    return ParallelPolicy.parse_bool_env("SPACEAGORA_GRAM_TRACK_CACHE_TARGET_USE_J2", true)
 end
 
 # See CallbackEnvConfig.density_freeze_per_step docstring for the rationale.
@@ -36,7 +26,7 @@ end
     raw = lowercase(strip(get(ENV, "SPACEAGORA_DENSITY_FREEZE_PER_STEP", "")))
     isempty(raw) && return :model_default
     raw == "auto" && return :auto
-    return _parse_bool_env("SPACEAGORA_DENSITY_FREEZE_PER_STEP", false) ? :on : :off
+    return ParallelPolicy.parse_bool_env("SPACEAGORA_DENSITY_FREEZE_PER_STEP", false) ? :on : :off
 end
 
 # Resolution without a run to inspect: only an explicit `on` freezes.
@@ -113,7 +103,7 @@ end
 end
 
 @inline function _density_callback_allow_with_outer()::Bool
-    return _parse_bool_env("SPACEAGORA_DENSITY_CALLBACK_PARALLEL_ALLOW_WITH_OUTER", false)
+    return ParallelPolicy.parse_bool_env("SPACEAGORA_DENSITY_CALLBACK_PARALLEL_ALLOW_WITH_OUTER", false)
 end
 
 @inline function _density_batch_mode()::Symbol
@@ -181,7 +171,7 @@ end
 end
 
 @inline function _control_callback_allow_with_outer()::Bool
-    return _parse_bool_env("SPACEAGORA_CONTROL_CALLBACK_PARALLEL_ALLOW_WITH_OUTER", false)
+    return ParallelPolicy.parse_bool_env("SPACEAGORA_CONTROL_CALLBACK_PARALLEL_ALLOW_WITH_OUTER", false)
 end
 
 @inline function _thermal_callback_parallel_mode()::Symbol
@@ -198,7 +188,7 @@ end
 
 @inline function _thermal_callback_allow_with_outer()::Bool
     if haskey(ENV, "SPACEAGORA_THERMAL_CALLBACK_PARALLEL_ALLOW_WITH_OUTER")
-        return _parse_bool_env("SPACEAGORA_THERMAL_CALLBACK_PARALLEL_ALLOW_WITH_OUTER", false)
+        return ParallelPolicy.parse_bool_env("SPACEAGORA_THERMAL_CALLBACK_PARALLEL_ALLOW_WITH_OUTER", false)
     end
     return _density_callback_allow_with_outer()
 end
@@ -319,14 +309,14 @@ function _snapshot_callback_env_config(; history_dependent::Bool=false, mean_his
         _density_callback_parallel_mode(),
         _density_callback_thread_threshold(),
         _density_callback_allow_with_outer(),
-        _parse_bool_env("SPACEAGORA_DENSITY_CALLBACK_ASSUME_THREADSAFE", false),
+        ParallelPolicy.parse_bool_env("SPACEAGORA_DENSITY_CALLBACK_ASSUME_THREADSAFE", false),
         _density_batch_mode(),
         _density_batch_threshold(),
         _gram_isolated_pool_mode(),
         _control_callback_parallel_mode(),
         _control_callback_thread_threshold(),
         _control_callback_allow_with_outer(),
-        _parse_bool_env("SPACEAGORA_CONTROL_CALLBACK_ASSUME_THREADSAFE", false),
+        ParallelPolicy.parse_bool_env("SPACEAGORA_CONTROL_CALLBACK_ASSUME_THREADSAFE", false),
         _thermal_callback_parallel_mode(),
         _thermal_callback_thread_threshold(),
         _thermal_callback_allow_with_outer(),

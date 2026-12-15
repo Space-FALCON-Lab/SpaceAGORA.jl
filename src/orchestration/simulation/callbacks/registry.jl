@@ -97,7 +97,7 @@ const _gram_runtime_stats = Ref{GramRuntimeStats}(GramRuntimeStats())
 const _gram_runtime_stats_lock = ReentrantLock()
 
 @inline function _gram_runtime_stats_enabled()::Bool
-    return _parse_bool_env("SPACEAGORA_GRAM_PROFILE", false)
+    return ParallelPolicy.parse_bool_env("SPACEAGORA_GRAM_PROFILE", false)
 end
 
 function _gram_runtime_stats_reset!()

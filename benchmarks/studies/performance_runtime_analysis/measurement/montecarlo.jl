@@ -239,7 +239,6 @@ function run_montecarlo_batch!(rows::Vector{NamedTuple}, spec::ProfileSpec, plan
             append!(rows, seed_attempts[i])
             println(seed_msgs[i])
         end
-        _record_outer_route_feedback!(warmup_case, seed_rows; route=mc_backend)
     end
     return nothing
 end
@@ -316,7 +315,6 @@ function run_benchmarks(spec::ProfileSpec, cases::Vector{BenchmarkCase}, planet:
         end
 
         for idx in eachindex(case_rows)
-            _record_outer_route_feedback!(selected[idx], case_rows[idx]; route=chosen_routes[idx])
             append!(rows, case_rows[idx])
         end
     elseif backend == :process
@@ -327,7 +325,6 @@ function run_benchmarks(spec::ProfileSpec, cases::Vector{BenchmarkCase}, planet:
             perf_worker_run_case_batch(case, spec, idx, total, :process)
         end
         for idx in eachindex(case_rows)
-            _record_outer_route_feedback!(selected[idx], case_rows[idx]; route=:process)
             append!(rows, case_rows[idx])
         end
     elseif backend == :threads
@@ -359,14 +356,12 @@ function run_benchmarks(spec::ProfileSpec, cases::Vector{BenchmarkCase}, planet:
         end
         for idx in eachindex(case_rows)
             route = idx in serial_indices ? :none : :threads
-            _record_outer_route_feedback!(selected[idx], case_rows[idx]; route=route)
             append!(rows, case_rows[idx])
         end
     else
         for (idx, case) in enumerate(selected)
             local_rows = NamedTuple[]
             run_case_batch!(local_rows, case, spec, idx, total; outer_route=:none)
-            _record_outer_route_feedback!(case, local_rows; route=:none)
             append!(rows, local_rows)
         end
     end

@@ -456,13 +456,10 @@ end
 """
     _parallel_flag_prepare!()
 
-One-time work before the first parallel run: create this machine's cost
-constants if they are missing (never when a current file exists), and say once
-when Julia has a single thread, since the flag then has only the process pool
-to use.
+One-time work before the first parallel run: say once when Julia has a single
+thread, since the flag then has only the process pool to use.
 """
 function _parallel_flag_prepare!()::Nothing
-    SimulationModel.ParallelCost.ensure_machine_constants!()
     if Base.Threads.nthreads() == 1 && !Base.Threads.atomic_xchg!(_PARALLEL_FLAG_ONE_THREAD_NOTED, true)
         @info "SolverConfig(parallel=true) with a single Julia thread: only process-worker " *
               "campaign routes are available. Start Julia with `--threads=auto` to use threads."

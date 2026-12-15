@@ -11,9 +11,6 @@ Base.@kwdef struct PPCModeSpec
     multibody::String
     effector::String
     scheduler::String = "static"
-    # Retained for reporting only. Env construction derives persistent hints
-    # from the shipped profile; use persistent_override to change them.
-    persistent::Bool = false
     allow_inner_with_outer::Bool = false
     # Overrides the SPACEAGORA_RHS_CALIBRATE value that policy_adaptive would
     # otherwise imply. Exists so pre-solve plan calibration can be separated from
@@ -27,10 +24,6 @@ Base.@kwdef struct PPCModeSpec
     # selection, which is a separate axis. `nothing` keeps each mode's own
     # per-knob values and is what every shipped mode uses.
     inner_modes::Union{Nothing, String} = nothing
-    # `nothing` inherits the shipped profile's value; set only by attribution
-    # arms that need to isolate one of these knobs. See ppc_mode_env_pairs.
-    measured_reward::Union{Nothing, Bool} = nothing
-    persistent_override::Union{Nothing, Bool} = nothing
     # Appended last to the mode's environment. Empty for every shipped mode;
     # set only by the route-exploration arms below.
     extra_env::Vector{Pair{String, String}} = Pair{String, String}[]
@@ -121,95 +114,9 @@ function ppc_mode_specs()::Dict{String, PPCModeSpec}
             effector="auto",
             allow_inner_with_outer=true
         ),
-        "outer_inner_adaptive" => PPCModeSpec(
-            name="outer_inner_adaptive",
-            profile="R4",
-            # "auto" hands the outer-route choice to select_outer_route!, which
-            # is what R4 declares (profile_definitions.jl: outer_backend=:auto).
-            # It was pinned to "threads" here, which silently removed the
-            # process route from R4/R5's reachable set. See
-            # ppc_resolve_outer_backend.
-            backend="auto",
-            outer_active=true,
-            policy_adaptive=true,
-            rhs_batch="auto",
-            density="auto",
-            control="auto",
-            thermal="auto",
-            multibody="auto",
-            effector="auto",
-            # Mirrors profile_definitions.jl, which moved R4/R5 to the static
-            # scheduler after the dynamic default measured 7.0% slower on
-            # gravity-only constellations (paired probe, 21 pairs, p = 0.0072).
-            # The harness must not diverge from the shipped profile or it
-            # measures a configuration nobody actually runs. Dynamic is still
-            # reachable through calibration, which crosses both schedulers with
-            # the allotment ladder and pins whichever measurably wins.
-            scheduler="static",
-            allow_inner_with_outer=true
-        ),
-        "full_smart" => PPCModeSpec(
-            name="full_smart",
-            profile="R5",
-            # See outer_inner_adaptive above: R5 declares outer_backend=:auto.
-            backend="auto",
-            outer_active=true,
-            policy_adaptive=true,
-            rhs_batch="auto",
-            density="auto",
-            control="auto",
-            # Tracks R5's shipped thermal_mode, which is "auto".
-            #
-            # This table hard-coded "on" and so measured a profile SpaceAGORA
-            # does not ship. R5's thermal_mode was reverted to "auto" because
-            # forcing it was an unmeasured profile constant pre-empting a routed
-            # decision -- worth -16.2% on interact_256_aero and -25.3% on a
-            # 64-satellite aero constellation, paired probe, two independent
-            # runs. None of that could reach this harness while the value was
-            # duplicated here.
-            #
-            # This is the same drift the paired probe's header describes: it
-            # used to duplicate this table too, the duplicate went stale within
-            # the hour, and it now derives from
-            # ParallelProfiles.profile_env_pairs instead. This table should do
-            # the same; until it does, test/gates/ci_ppc_mode_profile_parity_gate.jl
-            # fails the build when a value here disagrees with the shipped profile.
-            thermal="auto",
-            multibody="auto",
-            effector="auto",
-            scheduler="static",
-            persistent=true,
-            allow_inner_with_outer=true
-        ),
-
-        # R6: full_smart with SPACEAGORA_PARALLEL_POLICY_V2. Every routing knob
-        # below is identical to full_smart by construction (profile_config
-        # derives R6 from R5's settings); the switch itself arrives through
-        # ppc_mode_env_pairs' profile_env_pairs(mode.profile) call, so it is not
-        # duplicated here. The parity gate checks this block against R6.
-        "policy_v2" => PPCModeSpec(
-            name="policy_v2",
-            profile="R6",
-            backend="auto",
-            outer_active=true,
-            policy_adaptive=true,
-            rhs_batch="auto",
-            density="auto",
-            control="auto",
-            thermal="auto",
-            multibody="auto",
-            effector="auto",
-            scheduler="static",
-            persistent=true,
-            allow_inner_with_outer=true
-        ),
-
-        # R7: policy_v2 with SPACEAGORA_CAMPAIGN_PLANNER=predictive. Same
-        # construction as policy_v2 above -- profile_config derives R7 from R6's
-        # settings, so every knob in this block is identical by construction and
-        # the planner switch arrives through ppc_mode_env_pairs' call to
-        # profile_env_pairs(mode.profile). The parity gate checks this block
-        # against R7.
+        # R7, the only adaptive profile. Its knobs arrive through
+        # ppc_mode_env_pairs' call to profile_env_pairs(mode.profile); the
+        # parity gate checks this block against R7.
         "predictive" => PPCModeSpec(
             name="predictive",
             profile="R7",
@@ -223,7 +130,6 @@ function ppc_mode_specs()::Dict{String, PPCModeSpec}
             multibody="auto",
             effector="auto",
             scheduler="static",
-            persistent=true,
             allow_inner_with_outer=true
         ),
         # `predictive` with mixed plans explicitly allowed (the adaptive-policy default is off).
@@ -240,7 +146,6 @@ function ppc_mode_specs()::Dict{String, PPCModeSpec}
             multibody="auto",
             effector="auto",
             scheduler="static",
-            persistent=true,
             allow_inner_with_outer=true,
             extra_env=["SPACEAGORA_PLANNER_ALLOW_MIXED" => "1"]
         ),
@@ -258,7 +163,6 @@ function ppc_mode_specs()::Dict{String, PPCModeSpec}
             multibody="auto",
             effector="auto",
             scheduler="static",
-            persistent=true,
             allow_inner_with_outer=true,
             extra_env=["SPACEAGORA_PLANNER_ALLOW_MIXED" => "0"]
         ),
@@ -276,7 +180,6 @@ function ppc_mode_specs()::Dict{String, PPCModeSpec}
             multibody="auto",
             effector="auto",
             scheduler="static",
-            persistent=true,
             allow_inner_with_outer=true,
             calibrate="off"
         ),
@@ -294,7 +197,6 @@ function ppc_mode_specs()::Dict{String, PPCModeSpec}
             multibody="auto",
             effector="auto",
             scheduler="static",
-            persistent=true,
             allow_inner_with_outer=true,
             calibrate="off",
             extra_env=["SPACEAGORA_RHS_REGION_WIDTH" => "off"]
@@ -313,7 +215,6 @@ function ppc_mode_specs()::Dict{String, PPCModeSpec}
             multibody="auto",
             effector="auto",
             scheduler="static",
-            persistent=true,
             allow_inner_with_outer=true,
             extra_env=["SPACEAGORA_RHS_REGION_WIDTH" => "off"]
         ),
@@ -332,7 +233,6 @@ function ppc_mode_specs()::Dict{String, PPCModeSpec}
             multibody="auto",
             effector="auto",
             scheduler="static",
-            persistent=true,
             allow_inner_with_outer=true,
             extra_env=["SPACEAGORA_RHS_REGION_WIDTH" => "off",
                        "SPACEAGORA_RHS_CALIBRATE_CONFIRM" => "1",
@@ -354,7 +254,6 @@ function ppc_mode_specs()::Dict{String, PPCModeSpec}
             multibody="auto",
             effector="auto",
             scheduler="static",
-            persistent=true,
             allow_inner_with_outer=true,
             extra_env=["SPACEAGORA_RHS_REGION_WIDTH" => "auto",
                        "SPACEAGORA_RHS_CALIBRATE_CONFIRM" => "0",
@@ -364,158 +263,16 @@ function ppc_mode_specs()::Dict{String, PPCModeSpec}
             name="force_" * key, profile="R7", backend="auto", outer_active=true,
             policy_adaptive=true, rhs_batch="auto", density="auto", control="auto",
             thermal="auto", multibody="auto", effector="auto", scheduler="static",
-            persistent=true, allow_inner_with_outer=true,
+            allow_inner_with_outer=true,
             extra_env=["SPACEAGORA_PREDICTIVE_FORCE_PLAN" => key])
          for key in PPC_FORCED_CAMPAIGN_PLANS)...,
         (("rhs_" * m) => PPCModeSpec(
             name="rhs_" * m, profile="R7", backend="auto", outer_active=true,
             policy_adaptive=true, rhs_batch="auto", density="auto", control="auto",
             thermal="auto", multibody="auto", effector="auto", scheduler="static",
-            persistent=true, allow_inner_with_outer=true, calibrate="off",
+            allow_inner_with_outer=true, calibrate="off",
             extra_env=["SPACEAGORA_RHS_EXECUTION_MODE" => m])
          for m in PPC_FORCED_RHS_PLANS)...,
-        # Attribution variants of policy_v2, mirroring the full_smart_* set:
-        "policy_v2_nocalib" => PPCModeSpec(
-            name="policy_v2_nocalib",
-            profile="R6", backend="auto", outer_active=true, policy_adaptive=true,
-            rhs_batch="auto", density="auto", control="auto", thermal="auto",
-            multibody="auto", effector="auto", scheduler="static", persistent=true,
-            allow_inner_with_outer=true,
-            # Only difference from policy_v2: no pre-solve plan sweep.
-            calibrate="off"
-        ),
-        "policy_v2_innermodes_off" => PPCModeSpec(
-            name="policy_v2_innermodes_off",
-            profile="R6", backend="auto", outer_active=true, policy_adaptive=true,
-            rhs_batch="auto", density="auto", control="auto", thermal="auto",
-            multibody="auto", effector="auto", scheduler="static", persistent=true,
-            allow_inner_with_outer=true,
-            # Only difference from policy_v2: the five inner parallel-mode knobs
-            # are off, so no inner decision or observation bookkeeping is entered
-            # at all. Outer route selection is untouched -- backend is still
-            # "auto" and SPACEAGORA_PERF_OUTER_ROUTE_ADAPTIVE is still 1 -- so
-            # this arm is still routing adaptively.
-            inner_modes="off"
-        ),
-
-        "policy_v2_nopersist" => PPCModeSpec(
-            name="policy_v2_nopersist",
-            profile="R6", backend="auto", outer_active=true, policy_adaptive=true,
-            rhs_batch="auto", density="auto", control="auto", thermal="auto",
-            multibody="auto", effector="auto", scheduler="static", persistent=true,
-            allow_inner_with_outer=true,
-            # Only difference from policy_v2: no persisted hints / state (and
-            # so no measured reward), on the coordinator and on every pool
-            # worker. Attribution arm for the process route's per-sample
-            # bookkeeping.
-            persistent_override=false
-        ),
-
-        # --- Attribution variants of full_smart -------------------------------
-        # Not part of any reported ladder. R5 on a process-routed Monte Carlo
-        # workload is ~60% slower per sample than the pinned process route, and
-        # three mechanisms are switched on together in R5 and off together in
-        # outer_process, so the raw pair cannot say which one costs. These two
-        # peel them apart one at a time against an otherwise identical R5.
-        "full_smart_nocalib" => PPCModeSpec(
-            name="full_smart_nocalib",
-            profile="R5", backend="auto", outer_active=true, policy_adaptive=true,
-            rhs_batch="auto", density="auto", control="auto", thermal="auto",
-            multibody="auto", effector="auto", scheduler="static", persistent=true,
-            allow_inner_with_outer=true,
-            # Only difference from full_smart: no pre-solve plan sweep.
-            calibrate="off"
-        ),
-        "full_smart_noinner" => PPCModeSpec(
-            name="full_smart_noinner",
-            profile="R5", backend="auto", outer_active=true, policy_adaptive=true,
-            rhs_batch="auto", density="auto", control="auto", thermal="auto",
-            multibody="auto", effector="auto", scheduler="static", persistent=true,
-            # Only difference from full_smart: the inner policy is not consulted
-            # while an outer split is active, which is what outer_process does.
-            allow_inner_with_outer=false
-        ),
-        # Third attribution arm. nocalib and noinner between them recovered only
-        # 2-3% of the 63.5% gap to the pinned process route, so neither plan
-        # calibration nor inner-policy consultation is the cost; both of those
-        # variants left policy_adaptive on. This one turns it off and changes
-        # nothing else, which isolates the adaptive decision machinery itself
-        # (SPACEAGORA_PARALLEL_POLICY_ADAPTIVE and MEASURED_REWARD, the latter
-        # timing candidate configurations rather than merely branching).
-        # Deliberately incoherent as a shipped profile -- an adaptive profile
-        # with adaptation disabled -- which is exactly what makes it a probe.
-        "full_smart_nopolicy" => PPCModeSpec(
-            name="full_smart_nopolicy",
-            profile="R5", backend="auto", outer_active=true,
-            policy_adaptive=false,
-            rhs_batch="auto", density="auto", control="auto", thermal="auto",
-            multibody="auto", effector="auto", scheduler="static", persistent=true,
-            allow_inner_with_outer=true,
-            # policy_adaptive=false would otherwise drag calibration off with it;
-            # pinning it to auto keeps this arm's only difference the policy itself.
-            calibrate="auto"
-        ),
-        # Fourth and fifth attribution arms, added for the post-fix re-run on
-        # montecarlo_heavy_aerobraking.
-        #
-        # The three arms above cannot separate the remaining gap on a
-        # *process-routed* workload, because every Distributed worker is launched
-        # with --threads=1 and therefore has inner thread budget 1. At budget 1
-        # pre-solve calibration returns immediately (rhs_calibration.jl:334) and
-        # allow_inner_with_outer cannot change any answer (thread_policy_decision
-        # forces use_threads=false), so `nocalib` and `noinner` are expected to be
-        # no-ops there by construction rather than by measurement. What is *not*
-        # a no-op at budget 1 is the per-callback bookkeeping: the decision path
-        # still records telemetry under a lock on every call, and
-        # record_policy_observation! -- which has no budget<=1 short-circuit --
-        # still runs its adaptive branch whenever the knob is "auto". Both are
-        # driven by the five inner mode knobs being non-"off", which is an axis
-        # none of the three arms above vary.
-        "full_smart_innermodes_off" => PPCModeSpec(
-            name="full_smart_innermodes_off",
-            profile="R5", backend="auto", outer_active=true, policy_adaptive=true,
-            rhs_batch="auto", density="auto", control="auto", thermal="auto",
-            multibody="auto", effector="auto", scheduler="static", persistent=true,
-            allow_inner_with_outer=true,
-            # Only difference from full_smart: the five inner parallel-mode knobs
-            # are off, so no inner decision or observation bookkeeping is entered
-            # at all. Outer route selection is untouched -- backend is still
-            # "auto" and SPACEAGORA_PERF_OUTER_ROUTE_ADAPTIVE is still 1 -- so
-            # this arm is still routing adaptively.
-            inner_modes="off"
-        ),
-        # Attribution arms. Env construction derives from the shipped profile,
-        # so an arm differs from full_smart in exactly the knob it names. The
-        # former full_smart_notailguard arm went with the AIMD controller
-        # (2026-09-03).
-        "full_smart_noreward" => PPCModeSpec(
-            name="full_smart_noreward",
-            profile="R5", backend="auto", outer_active=true, policy_adaptive=true,
-            rhs_batch="auto", density="auto", control="auto", thermal="auto",
-            multibody="auto", effector="auto", scheduler="static", persistent=true,
-            allow_inner_with_outer=true,
-            # Only difference from full_smart: measured-reward allotment
-            # selection, with the persistent hint store still loaded. Separates
-            # "timing candidate configurations" from "reusing what was learned",
-            # which full_smart_nohints removes together.
-            measured_reward=false
-        ),
-        "full_smart_nohints" => PPCModeSpec(
-            name="full_smart_nohints",
-            profile="R5", backend="auto", outer_active=true, policy_adaptive=true,
-            rhs_batch="auto", density="auto", control="auto", thermal="auto",
-            multibody="auto", effector="auto", scheduler="static",
-            # Only difference from full_smart: persistent hints (and with them
-            # the measured-reward branch, which requires persistent_hints_enabled)
-            # are off. Separates the hint/measured-reward machinery from the base
-            # per-callback decision+observation bookkeeping that innermodes_off
-            # removes wholesale.
-            #
-            # persistent_override, not persistent: the latter is now inert for
-            # env construction, which derives from the shipped profile.
-            persistent=true, persistent_override=false,
-            allow_inner_with_outer=true
-        )
     )
 end
 
@@ -549,28 +306,10 @@ function ppc_mode_env_pairs(
     # Start from what the profile actually ships, then override only what this
     # harness legitimately controls.
     #
-    # This table used to construct the whole environment by hand, and it got
-    # three knobs wrong in ways no test could see:
-    #
-    #   SPACEAGORA_PARALLEL_POLICY_WINDOW was never emitted at all, so R5's
-    #     shipped window of 4 was silently measured as the default 8.
-    #   SPACEAGORA_PARALLEL_POLICY_MEASURED_REWARD was derived from
-    #     policy_adaptive, so R4 -- which ships it OFF -- was measured with it on.
-    #   SPACEAGORA_PARALLEL_POLICY_CONTROL_TAIL_GUARD was keyed on the literal
-    #     string `mode.name == "full_smart"`, so every full_smart_* attribution
-    #     arm differed from full_smart in TWO knobs at once: the one it meant to
-    #     isolate, and the tail guard. Every attribution number taken with those
-    #     arms is confounded to that extent.
-    #
-    #   SPACEAGORA_PARALLEL_POLICY_HINT_EXPLORATION and _HINT_MIN_SAMPLES were
-    #     also never emitted (R5 ships 1.8/3, R4 1.5/2).
-    #
-    # scripts/calibration/paired_profile_probe.jl already derives from
-    # ParallelProfiles.profile_env_pairs for exactly this reason, and its header
-    # records that a duplicated table drifted within an hour of being written.
-    # This one drifted for longer because nothing compared it to the source of
-    # truth. ci_ppc_mode_profile_parity_gate now does, and this function now
-    # starts from the source of truth rather than re-deriving it.
+    # This table used to construct the whole environment by hand, and it drifted
+    # from the shipped profiles in ways no test could see. ci_ppc_mode_profile_parity_gate
+    # now compares every mode with its profile, and this function starts from
+    # the source of truth (profile_env_pairs) rather than re-deriving it.
     merged = Dict{String, Union{Nothing, String}}()
     order = String[]
     put!(k::String, v::Union{Nothing, String}) = begin
@@ -581,26 +320,11 @@ function ppc_mode_env_pairs(
         put!(String(k), String(v))
     end
 
-    # Persistent hints follow the profile unless an attribution arm overrides
-    # them. Turning them off also turns off measured reward, which depends on
-    # them (adaptive_measured_reward_enabled defaults to persistent_hints_enabled
-    # but an explicit profile value would otherwise keep it on).
-    if mode.persistent_override !== nothing
-        persist = mode.persistent_override ? "1" : "0"
-        put!("SPACEAGORA_PARALLEL_POLICY_PERSISTENT_HINTS", persist)
-        put!("SPACEAGORA_PARALLEL_POLICY_STATE_PERSIST", persist)
-        mode.persistent_override || put!("SPACEAGORA_PARALLEL_POLICY_MEASURED_REWARD", "0")
-    end
-    if mode.measured_reward !== nothing
-        put!("SPACEAGORA_PARALLEL_POLICY_MEASURED_REWARD", mode.measured_reward ? "1" : "0")
-    end
-
     for (k, v) in Pair{String, Union{Nothing, String}}[
         "SPACEAGORA_PARALLEL_PROFILE" => mode.profile,
         "SPACEAGORA_PERF_PARALLEL_BACKEND" => mode.backend,
         "SPACEAGORA_PERF_PROCS" => string(cfg.process_workers),
         "SPACEAGORA_OUTER_PARALLEL_ACTIVE" => (outer_active ? "1" : "0"),
-        "SPACEAGORA_PERF_OUTER_ROUTE_ADAPTIVE" => (mode.policy_adaptive ? "1" : "0"),
         "SPACEAGORA_PARALLEL_POLICY_ADAPTIVE" => (mode.policy_adaptive ? "1" : "0"),
         "SPACEAGORA_RHS_BATCH_PARALLEL" => mode.rhs_batch,
         "SPACEAGORA_DENSITY_CALLBACK_PARALLEL" => density_mode,

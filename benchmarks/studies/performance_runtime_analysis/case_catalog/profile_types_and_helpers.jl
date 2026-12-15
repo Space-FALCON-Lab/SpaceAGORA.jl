@@ -302,8 +302,6 @@ Base.@kwdef struct ParallelPriorityPlan
     multibody_mode::String = "off"
 end
 
-const _PERF_OUTER_ROUTE_STATE = Ref(ParallelProfiles.OuterRouteState())
-
 @inline function _priority_inner_sat_threshold()::Int
     return _parse_positive_int_env("SPACEAGORA_PERF_PRIORITY_INNER_SAT_THRESHOLD", 8)
 end
@@ -332,18 +330,6 @@ end
     return _parse_positive_int_env("SPACEAGORA_PERF_PRIORITY_SPICE_CONSTELLATION_MIN_SATS", 4)
 end
 
-@inline function _outer_route_adaptive_enabled()::Bool
-    return _parse_bool_env("SPACEAGORA_PERF_OUTER_ROUTE_ADAPTIVE", true)
-end
-
-@inline function _outer_route_min_samples()::Int
-    return _parse_positive_int_env("SPACEAGORA_PERF_OUTER_ROUTE_MIN_SAMPLES", 2)
-end
-
-@inline function _outer_route_failure_penalty_s()::Float64
-    return _parse_nonnegative_float_env("SPACEAGORA_PERF_OUTER_ROUTE_FAILURE_PENALTY_S", 120.0)
-end
-
 @inline function _outer_route_mc_process_min_samples()::Int
     return _parse_positive_int_env("SPACEAGORA_PERF_MC_PROCESS_MIN_SAMPLES", 16)
 end
@@ -354,14 +340,6 @@ end
 
 @inline function _outer_route_trace_enabled()::Bool
     return _parse_bool_env("SPACEAGORA_PERF_OUTER_ROUTE_TRACE", false)
-end
-
-@inline function _outer_route_state_persist_enabled()::Bool
-    return _parse_bool_env("SPACEAGORA_PERF_OUTER_ROUTE_STATE_PERSIST", true)
-end
-
-@inline function _outer_route_state_reset_requested()::Bool
-    return _parse_bool_env("SPACEAGORA_PERF_OUTER_ROUTE_STATE_RESET", false)
 end
 
 @inline function _control_stress_repeats_full()::Int
@@ -407,35 +385,10 @@ end
     return isempty(raw) ? gethostname() : raw
 end
 
-@inline function _active_parallel_profile_token()::String
-    raw = strip(get(ENV, "SPACEAGORA_PARALLEL_PROFILE", "default"))
-    return isempty(raw) ? "default" : raw
-end
-
-@inline function _active_parallel_machine_token()::String
-    raw = strip(get(ENV, "SPACEAGORA_PERF_MACHINE_LABEL", "default"))
-    return isempty(raw) ? "default" : raw
-end
-
 @inline function _safe_path_token(raw::AbstractString)::String
     token = lowercase(strip(String(raw)))
     token = replace(token, r"[^a-z0-9._-]+" => "_")
     return isempty(token) ? "default" : token
-end
-
-@inline function _outer_route_state_cache_path(spec::ProfileSpec, outdir::String)::String
-    override_raw = strip(get(ENV, "SPACEAGORA_PERF_OUTER_ROUTE_STATE_PATH", ""))
-    if !isempty(override_raw)
-        return normpath(isabspath(override_raw) ? override_raw : joinpath(REPO_ROOT, override_raw))
-    end
-    profile_token = _safe_path_token(spec.name)
-    machine_token = _safe_path_token(_machine_label())
-    hardware_token = _safe_path_token(_hardware_class_name())
-    return joinpath(
-        outdir,
-        "outer_route_state",
-        "outer_route_state_$(profile_token)_$(hardware_token)_$(machine_token).toml"
-    )
 end
 
 @inline function _cpu_name_string()::String

@@ -3,7 +3,7 @@
 # `SPACEAGORA_PARALLEL_POLICY_INNER_SCHEDULER` used to be the only input here:
 # every dispatch read it from ENV, and the `scheduler` field that RHS execution
 # plans already carried was dead. That made the static/dynamic choice a profile
-# constant rather than a routed decision -- R5 declares `dynamic`, so it paid
+# constant rather than a routed decision -- the deleted R5 profile declared `dynamic`, so it paid
 # an atomic RMW per chunk on work items that are uniform by construction (the
 # harmonics pre-pass slices, the flat effector queue), and the pre-solve
 # calibration sweep could not discover that `static` was faster because it held

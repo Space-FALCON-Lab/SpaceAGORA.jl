@@ -10,21 +10,12 @@ configure outer-routing and inner callback/RHS policy.
     R1_b
     R2
     R3
-    R4
-    R5
-    # R5 plus SPACEAGORA_PARALLEL_POLICY_V2. A separate profile rather than a
-    # change to R5, so the shipped algorithm and the revised one can be run
-    # side by side under the paired probe and the benchmark harness, and so
-    # either can be deleted cleanly once the comparison is settled.
-    R6
-    # R6 plus SPACEAGORA_CAMPAIGN_PLANNER=predictive. The same relationship R6
-    # has to R5: every other knob is identical, so a paired run of R6 against
-    # R7 measures the campaign planner and nothing else.
+    # The predictive profile that SolverConfig(parallel=true) applies: every
+    # inner mode on auto, the static inner scheduler, SPACEAGORA_PARALLEL_POLICY_V2,
+    # and threads-first campaign dispatch. R4-R6 were the earlier adaptive
+    # generations and were removed with the layers they exercised.
     R7
 end
-
-# Backward-compatible alias for historical profile naming.
-const R4_full_auto = R5
 
 """
     ParallelProfileConfig
@@ -37,21 +28,14 @@ Base.@kwdef struct ParallelProfileConfig
     label::String
     outer_backend::Symbol
     inner_adaptive::Bool
-    outer_route_adaptive::Bool
     density_mode::String
     control_mode::String
     thermal_mode::String
     multibody_mode::String
     effector_mode::String
     inner_scheduler::String = "static"
-    adaptive_measured_reward::Bool = false
-    persistent_hints::Bool = false
-    persistent_state_persist::Bool = false
-    # SPACEAGORA_PARALLEL_POLICY_V2; true for R6 and R7.
+    # SPACEAGORA_PARALLEL_POLICY_V2; true for R7.
     policy_v2::Bool = false
-    # SPACEAGORA_CAMPAIGN_PLANNER: which planner chooses the campaign route.
-    # "bandit" is the shipped behavior of R5 and R6; "predictive" is R7.
-    campaign_planner::String = "bandit"
 end
 
 """
@@ -70,12 +54,6 @@ Return the canonical string label for a `ParallelProfile`.
         return "R2"
     elseif profile == R3
         return "R3"
-    elseif profile == R4
-        return "R4"
-    elseif profile == R5
-        return "R5"
-    elseif profile == R6
-        return "R6"
     end
     return "R7"
 end
@@ -104,27 +82,11 @@ function parse_parallel_profile(raw::AbstractString)::ParallelProfile
         return R2
     elseif token in ("r3", "r3_outer_inner_static", "outer_inner_static", "process_static")
         return R3
-    elseif token in ("r4", "r4_outer_inner_adaptive", "outer_inner_adaptive", "auto_adaptive")
-        return R4
-    elseif token in (
-        "r5",
-        "r5_full_auto",
-        "r5fullauto",
-        "r5_calibration_full_auto",
-        "full_smart",
-        # Legacy aliases:
-        "r4_full_auto",
-        "r4fullauto",
-        "r4_calibration_full_auto"
-    )
-        return R5
-    elseif token in ("r6", "r6_policy_v2", "policy_v2")
-        return R6
     elseif token in ("r7", "r7_predictive", "predictive")
         return R7
     end
     throw(ArgumentError(
-        "Unsupported parallel profile '$raw'. Use one of: R0, R1_a, R1_b, R2, R3, R4, R5, R6, R7."
+        "Unsupported parallel profile '$raw'. Use one of: R0, R1_a, R1_b, R2, R3, R7."
     ))
 end
 
@@ -145,7 +107,6 @@ function profile_config(profile_in)::ParallelProfileConfig
             label="r0_true_serial",
             outer_backend=:none,
             inner_adaptive=false,
-            outer_route_adaptive=false,
             density_mode="off",
             control_mode="off",
             thermal_mode="off",
@@ -158,7 +119,6 @@ function profile_config(profile_in)::ParallelProfileConfig
             label="r1_a_outer_only",
             outer_backend=:threads,
             inner_adaptive=false,
-            outer_route_adaptive=false,
             density_mode="off",
             control_mode="off",
             thermal_mode="off",
@@ -171,7 +131,6 @@ function profile_config(profile_in)::ParallelProfileConfig
             label="r1_b_outer_only_process",
             outer_backend=:process,
             inner_adaptive=false,
-            outer_route_adaptive=false,
             density_mode="off",
             control_mode="off",
             thermal_mode="off",
@@ -184,7 +143,6 @@ function profile_config(profile_in)::ParallelProfileConfig
             label="r2_inner_only",
             outer_backend=:none,
             inner_adaptive=false,
-            outer_route_adaptive=false,
             density_mode="auto",
             control_mode="auto",
             thermal_mode="auto",
@@ -197,20 +155,6 @@ function profile_config(profile_in)::ParallelProfileConfig
             label="r3_outer_inner_static",
             outer_backend=:auto,
             inner_adaptive=false,
-            outer_route_adaptive=false,
-            density_mode="auto",
-            control_mode="auto",
-            thermal_mode="auto",
-            multibody_mode="auto",
-            effector_mode="auto"
-        )
-    elseif profile == R4
-        return ParallelProfileConfig(
-            profile=profile,
-            label="r4_outer_inner_adaptive",
-            outer_backend=:auto,
-            inner_adaptive=true,
-            outer_route_adaptive=true,
             density_mode="auto",
             control_mode="auto",
             thermal_mode="auto",
@@ -218,22 +162,18 @@ function profile_config(profile_in)::ParallelProfileConfig
             effector_mode="auto"
         )
     end
-    # R5, R6 and R7 share every setting below; R6 differs only in policy_v2 and
-    # R7 only in campaign_planner. That is deliberate -- the comparison each of
-    # them exists for is "the shipped algorithm against the revised one,
-    # everything else equal".
+    # R7: the only adaptive profile.
     return ParallelProfileConfig(
         profile=profile,
-        label=(profile == R7 ? "r7_predictive" : (profile == R6 ? "r6_policy_v2" : "r5")),
+        label="r7_predictive",
         outer_backend=:auto,
         inner_adaptive=true,
-        outer_route_adaptive=true,
         density_mode="auto",
         control_mode="auto",
         # Auto, not on, and this is the same reversal as the scheduler below.
         #
-        # R5 was the only profile that forced the thermal callback parallel:
-        # R2, R3 and R4 all declare "auto". A profile-level constant that
+        # An earlier adaptive profile was the only one that forced the thermal
+        # callback parallel: R2 and R3 declare "auto". A profile-level constant that
         # pre-empts a routed decision is exactly the defect the inner_scheduler
         # comment below describes, and this was its twin, three fields up in the
         # same constructor.
@@ -248,7 +188,7 @@ function profile_config(profile_in)::ParallelProfileConfig
         effector_mode="auto",
         # Static, not dynamic, and this is a measured reversal.
         #
-        # R5 hard-coded the dynamic scheduler, which pre-empts the very choice
+        # The earlier adaptive profile hard-coded the dynamic scheduler, which pre-empts the very choice
         # calibration now measures: the scheduler became part of the calibrated
         # RHS plan, and the dispatch sites honour that plan's scheduler. But when
         # calibration declines to override -- which the no-regret floor makes the
@@ -258,8 +198,8 @@ function profile_config(profile_in)::ParallelProfileConfig
         #
         # It cost 7.0% on gravity_4096sat_l50_vacuum_1hr (paired probe, 21 pairs,
         # 4 wins against 17, p = 0.0072), which was the last remaining
-        # statistically significant regression of R5 against the best static
-        # route. On interact_256 with a live flat queue, static is not worse
+        # statistically significant regression of R5 (since removed) against the
+        # best static route. On interact_256 with a live flat queue, static is not worse
         # (p = 0.30, not distinguishable), so nothing that currently wins depends
         # on the dynamic default.
         #
@@ -268,10 +208,6 @@ function profile_config(profile_in)::ParallelProfileConfig
         # measurably wins. What changes is that it must now be earned rather than
         # assumed.
         inner_scheduler="static",
-        adaptive_measured_reward=true,
-        persistent_hints=true,
-        persistent_state_persist=true,
-        policy_v2=(profile == R6 || profile == R7),
-        campaign_planner=(profile == R7 ? "predictive" : "bandit")
+        policy_v2=true
     )
 end

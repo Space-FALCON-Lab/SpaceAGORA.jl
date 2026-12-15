@@ -245,7 +245,6 @@ function generate_runtime_plots(
     entry_duration_summary_df::DataFrame=DataFrame();
     split_gate_df::Union{Nothing, DataFrame}=nothing,
     multirate_gate_df::Union{Nothing, DataFrame}=nothing,
-    inner_hint_layer_df::Union{Nothing, DataFrame}=nothing,
     density_backend_breakdown_df::Union{Nothing, DataFrame}=nothing
 )::Vector{String}
     !_plot_ready() && return String[]
@@ -962,42 +961,6 @@ function generate_runtime_plots(
                     _plot_margins(size=(2400, 760), bottom_mm=42, right_mm=42, legend=false)...
                 )
                 push!(panels, p_route)
-            end
-        end
-
-        if !(inner_hint_layer_df === nothing) &&
-           nrow(inner_hint_layer_df) > 0 &&
-           (:layer in propertynames(inner_hint_layer_df)) &&
-           (:confidence_mean in propertynames(inner_hint_layer_df)) &&
-           (:regret_mean_ns in propertynames(inner_hint_layer_df))
-            hint_df = inner_hint_layer_df[
-                .!ismissing.(inner_hint_layer_df.confidence_mean) .&
-                .!ismissing.(inner_hint_layer_df.regret_mean_ns), :
-            ]
-            if nrow(hint_df) > 0
-                labels = _plot_axis_label.(String.(hint_df.layer))
-                confidence = Float64.(hint_df.confidence_mean)
-                regret_ms = Float64.(hint_df.regret_mean_ns) ./ 1e6
-                p_hint = Plots.plot(
-                    labels,
-                    confidence;
-                    marker=:circle,
-                    color="#355070",
-                    label="Mean confidence width",
-                    title="Inner Adaptive Hint Confidence/Regret by Layer",
-                    xlabel="Inner Layer",
-                    ylabel="Confidence (lower is tighter)",
-                    _plot_margins(size=(2400, 760), bottom_mm=72, right_mm=62, legend=:outertopright)...
-                )
-                Plots.plot!(
-                    p_hint,
-                    labels,
-                    regret_ms;
-                    marker=:diamond,
-                    color="#bc4749",
-                    label="Mean regret [ms]"
-                )
-                push!(panels, p_hint)
             end
         end
 

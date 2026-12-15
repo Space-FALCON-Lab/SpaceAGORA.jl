@@ -15,7 +15,7 @@ const _FORCED_RHS_MODES = (:serial, :satellite_batch, :per_satellite_effector_re
 const _FORCED_GRAM_ROUTES = (:serial, :pool, :process)
 
 Base.@kwdef struct ForcedPlan
-    # A predictive_plan_key such as "process@w32+l4" or "threads@w8+l0+b4".
+    # A campaign plan key such as "process@w32+l4" or "threads@w8+l0+b4".
     campaign::Union{Nothing, String} = nothing
     rhs_mode::Union{Nothing, Symbol} = nothing
     # Inner thread budget, as SPACEAGORA_INNER_THREAD_BUDGET.

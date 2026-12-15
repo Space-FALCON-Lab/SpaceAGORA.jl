@@ -27,6 +27,25 @@ history; it does not verify the older record after the fact. Clearing a
 checkpoint also removes the active history file, and leaves the renamed
 copies in place.
 
+### Machine calibration constants are no longer measured
+
+The predictive campaign planner is removed, and with it the per-machine cost
+constants only it read. Campaigns started with `threads=:auto` or
+`SolverConfig(parallel=true)` start on threads and start the process pool only
+when the remaining work earns its startup, so there is nothing to calibrate:
+
+- `SolverConfig(parallel=true)` no longer measures constants on its first run,
+  and `scripts/calibration/calibrate_machine.jl` is deleted. Existing
+  `output/parallel_policy_state/cost_constants_*.toml` files are ignored and can
+  be removed.
+- `SPACEAGORA_COST_CONSTANTS_PATH`, `SPACEAGORA_CAMPAIGN_CORRECTIONS`,
+  `SPACEAGORA_CAMPAIGN_CORRECTIONS_PATH`, the
+  `SPACEAGORA_CAMPAIGN_CORRECTION_*` variables, the `SPACEAGORA_PREDICTIVE_*`
+  tuning variables (all except `SPACEAGORA_PREDICTIVE_FORCE_PLAN`) and
+  `SPACEAGORA_INNER_CURVE_SUPERLINEAR_SLACK` are no longer read.
+- `PredictivePlannerConfig`, `PredictivePlan`, `PredictivePlanning` and
+  `predictive_plan` are no longer exported from `SimulationCampaigns`.
+
 ### Maneuver corrections
 
 These corrections are new in 0.7.1.
@@ -280,29 +299,8 @@ loading the file without an error does not establish compatibility.
 
 ### Machine calibration constants are measured again
 
-The machine calibration measures only the two constants the predictive
-campaign planner reads, and the cost constants it saves move to schema 6.
-Constants saved by SpaceAGORA 0.6.0 or earlier are not read:
-
-- A `SolverConfig(parallel=true)` run measures them again by itself, once in
-  each working directory, with that session's thread count.
-- On a machine that uses the predictive campaign planner any other way
-  (profile R7, or `SPACEAGORA_CAMPAIGN_PLANNER=predictive` set by hand), rerun
-  the calibration after updating, with the thread count you run with. Until
-  then that planner runs without machine constants.
-- If you calibrated with the script at a job's thread count, rerun it as
-  well: otherwise the first `parallel=true` session in that working directory
-  measures with its own thread count.
-
-To rerun the calibration, replace `<T>` with the thread count you run with.
-Terminal, from the repository root:
-
-```text
-julia --project=. --threads=<T> scripts/calibration/calibrate_machine.jl
-```
-
-[Parallel Execution](parallel_execution.md#Turning-on-parallel-execution) says
-where the constants are kept.
+Superseded: machine calibration constants are no longer used. See
+[0.7.1](#Machine-calibration-constants-are-no-longer-measured).
 
 ### SpaceAGORA calls the EDG companion only through its two decisions
 
@@ -416,24 +414,8 @@ and what a resumed run refuses.
 
 ### Machine calibration constants are measured again
 
-The machine calibration no longer reads past its tables, and the cost
-constants it saves move to schema 5. Constants saved by SpaceAGORA 0.5.1 or
-earlier are not read:
-
-- A `SolverConfig(parallel=true)` run measures them again by itself, once in
-  each working directory, as on a machine without constants.
-- On a machine that uses the predictive campaign planner any other way
-  (profile R7, or `SPACEAGORA_CAMPAIGN_PLANNER=predictive` set by hand), rerun
-  the calibration after updating, with the thread count you run with. Until
-  then that planner runs without machine constants. Terminal, from the
-  repository root:
-
-  ```text
-  julia --project=. --threads=<T> scripts/calibration/calibrate_machine.jl
-  ```
-
-[Parallel Execution](parallel_execution.md#Turning-on-parallel-execution) says
-where the constants are kept.
+Superseded: machine calibration constants are no longer used. See
+[0.7.1](#Machine-calibration-constants-are-no-longer-measured).
 
 ### Interlink scheduling policies are types
 

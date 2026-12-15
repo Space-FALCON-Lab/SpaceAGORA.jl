@@ -115,8 +115,6 @@ function abp_env(mode::String, budget::Int)
         "SPACEAGORA_EFFECTOR_FLAT_MIN_EFFECTORS" => "1",
         "SPACEAGORA_DENSITY_FREEZE_PER_STEP" => nothing,
         "SPACEAGORA_VACUUM_GRAM_CACHE" => nothing,
-        "SPACEAGORA_PARALLEL_POLICY_PERSISTENT_HINTS" => "0",
-        "SPACEAGORA_PARALLEL_POLICY_STATE_PERSIST" => "0",
     ]
 end
 

@@ -15,8 +15,7 @@
 #
 # Startup cost: one controller process per stage (--points-file), so the package loads once per stage, not once per call.
 # Isolation: ONE harness call per point, SPACEAGORA_PPB_SHARED_PROCESS=0, so every point runs in its own fresh Julia
-# process (harness child) with its own FRESH RHS calibration store, snapshot dir and emptied policy-state dir
-# (cost constants of that stage's budget put back). No process, store or compiled-code sharing between points.
+# process (harness child) with its own FRESH RHS calibration store, snapshot dir and emptied policy-state dir. No process, store or compiled-code sharing between points.
 # Order and position balance: per stage, pairs (case, mode) are indexed i = 0..P-1 (cases in order, modes within case).
 # Round r runs pair i at position (i + SHIFT*r) mod P, SHIFT = P/3 when 3 divides P (gram P=3: SHIFT=1; mc P=6: SHIFT=2),
 # else 1. For P=3 and P=6 with 3 modes and 3 rounds this is exact: every pair (P=3) or every mode summed over the cases
@@ -52,7 +51,7 @@ unset JULIA_NUM_GC_THREADS JULIA_THREAD_SLEEP_THRESHOLD SPACEAGORA_RHS_CALIBRATE
       SPACEAGORA_RHS_CALIBRATE_PIN_MARGIN SPACEAGORA_RHS_REGION_WIDTH SPACEAGORA_RHS_CALIBRATE_CONFIRM \
       SPACEAGORA_RHS_CALIBRATE_CONFIRM_SOLVES SPACEAGORA_RHS_CALIBRATE_CONFIRM_MARGIN
 export SPACEAGORA_PPB_SHARED_PROCESS=0 SPACEAGORA_PPB_WARMUP_SPAN=0.1 SPACEAGORA_HARMONICS_BATCH_SPIN_BARRIER=auto
-export SPACEAGORA_CAMPAIGN_CORRECTIONS=off SPACEAGORA_CAMPAIGN_DISPATCH_TRACE=1 SPACEAGORA_PPB_NO_PLOTS=1
+export SPACEAGORA_CAMPAIGN_DISPATCH_TRACE=1 SPACEAGORA_PPB_NO_PLOTS=1
 export SPACEAGORA_PPC_EQUAL_CORE_BUDGET=1 OPENBLAS_NUM_THREADS=1
 
 say "job=$JOB host=$(hostname) commit=${GIT_COMMIT:-unknown} DRY=$DRY stages=[$STAGES] gram_budgets=[$GRAM_BUDGETS] mc_budget=$MC_BUDGET rounds=$ROUNDS warmup=$WARMUP gram_repeats=$GRAM_REPEATS mc_repeats=$MC_REPEATS"
@@ -130,23 +129,15 @@ stage() {
     awk -v m="$m" -v P="$P" -v s="${SEQ[*]}" 'BEGIN { n = split(s, a, " "); for (k = 1; k <= n; k++) { split(a[k], f, ":"); if (f[2] == m) { p = (k - 1) % P + 1; h[p]++; t += p; c++ } }
       printf "[pilot2] position histogram of %s: ", m; for (p = 1; p <= P; p++) printf "%d ", h[p]; printf " mean %.2f over %d processes\n", t / c, c }'
   done
-  local constants="$sdir/constants" pts="" points="$sdir/points.tsv" tag
-  [ "$DRY" = 1 ] || mkdir -p "$sdir/stores" "$sdir/calls" "$constants"
-  # Machine cost constants (usl_alpha_base, usl_beta_alloc), measured at this stage's thread count, put back into the
-  # emptied policy store before every call. Not timed.
-  if [ "${SKIP_CALIBRATE:-0}" != 1 ]; then
-    run env SPACEAGORA_CORE_BUDGET=$budget SPACEAGORA_PPC_PHYSICAL_CORES=$budget julia --project=. --threads=$budget scripts/calibration/calibrate_machine.jl
-    if [ "$DRY" != 1 ]; then
-      cp -p "$STORE"/cost_constants_*.toml "$constants"/ || { say "ERROR: calibration wrote no constants"; FAILED+=("$name:calibrate"); return 1; }
-    fi
-  fi
+  local pts="" points="$sdir/points.tsv" tag
+  [ "$DRY" = 1 ] || mkdir -p "$sdir/stores" "$sdir/calls"
   export SPACEAGORA_CORE_BUDGET=$budget SPACEAGORA_PPC_PHYSICAL_CORES=$budget
   # ONE controller process runs all calls of this stage. Points file: tag, case, mode, outdir, store, snapshot dir. Per call
   # the controller sets SPACEAGORA_RHS_CALIBRATION_PATH / SPACEAGORA_PPB_SNAPSHOT_DIR, runs the prep command (fresh policy-state
-  # dir and snapshot dir, cost constants put back, no store), then runs the same harness call as a single call would
+  # dir and snapshot dir, no store), then runs the same harness call as a single call would
   # (--cases=<case> --modes=<mode> --outdir=<outdir>) with a fresh child, logging to <outdir>.log. A call fails on a failed
   # child or a `Precompiling` line in its log.
-  export SPACEAGORA_PPC_POINT_PREP="rm -rf '$STORE' \"\$SPACEAGORA_PPB_SNAPSHOT_DIR\"; mkdir -p '$STORE' \"\$SPACEAGORA_PPB_SNAPSHOT_DIR\"; cp -p '$constants'/cost_constants_*.toml '$STORE'/ 2>/dev/null; rm -f \"\$SPACEAGORA_RHS_CALIBRATION_PATH\"; bash '$PWD/scripts/remote/expanse/node_snapshot.sh' \"\${SPACEAGORA_PPB_SNAPSHOT_DIR%_snap}_node_before.txt\""
+  export SPACEAGORA_PPC_POINT_PREP="rm -rf '$STORE' \"\$SPACEAGORA_PPB_SNAPSHOT_DIR\"; mkdir -p '$STORE' \"\$SPACEAGORA_PPB_SNAPSHOT_DIR\"; rm -f \"\$SPACEAGORA_RHS_CALIBRATION_PATH\"; bash '$PWD/scripts/remote/expanse/node_snapshot.sh' \"\${SPACEAGORA_PPB_SNAPSHOT_DIR%_snap}_node_before.txt\""
   for item in "${SEQ[@]}"; do
     cs=${item%%:*}; rest=${item#*:}; m=${rest%%:*}; tag="${cs}__${m}${rest#*:}"
     pts+="$tag\t$cs\t$m\t$sdir/calls/$tag\t$sdir/stores/$tag.toml\t$sdir/calls/${tag}_snap\n"

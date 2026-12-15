@@ -1,60 +1,3 @@
-function _inner_hint_layer_report_df(spec::ProfileSpec, hw)::DataFrame
-    rows = SimulationModel.ParallelPolicy.hint_layer_stats_snapshot(
-        profile=_active_parallel_profile_token(),
-        machine=_active_parallel_machine_token()
-    )
-    stamp_utc = string(now(UTC))
-    if isempty(rows)
-        return DataFrame(
-            runtime_profile=String[],
-            parallel_profile=String[],
-            hint_machine=String[],
-            hardware_class=String[],
-            machine_label=String[],
-            host_name=String[],
-            layer=String[],
-            signature_count=Int[],
-            choice_count=Int[],
-            samples_total=Int[],
-            successes_total=Int[],
-            failures_total=Int[],
-            elapsed_mean_ns=Float64[],
-            elapsed_std_ns=Float64[],
-            confidence_mean=Float64[],
-            regret_mean_ns=Float64[],
-            exploration_c=Float64[],
-            min_samples=Int[],
-            state_path=String[],
-            timestamp_utc=String[]
-        )
-    end
-    return DataFrame([
-        (
-            runtime_profile=spec.name,
-            parallel_profile=String(row.profile),
-            hint_machine=String(row.machine),
-            hardware_class=hw.hardware_class,
-            machine_label=hw.machine_label,
-            host_name=hw.host_name,
-            layer=String(row.layer),
-            signature_count=Int(row.signature_count),
-            choice_count=Int(row.choice_count),
-            samples_total=Int(row.samples_total),
-            successes_total=Int(row.successes_total),
-            failures_total=Int(row.failures_total),
-            elapsed_mean_ns=Float64(row.elapsed_mean_ns),
-            elapsed_std_ns=Float64(row.elapsed_std_ns),
-            confidence_mean=Float64(row.confidence_mean),
-            regret_mean_ns=Float64(row.regret_mean_ns),
-            exploration_c=Float64(row.exploration_c),
-            min_samples=Int(row.min_samples),
-            state_path=String(row.state_path),
-            timestamp_utc=stamp_utc
-        )
-        for row in rows
-    ])
-end
-
 @inline function _total_links(case::BenchmarkCase)::Int
     total = 0
     @inbounds for sc in case.args_template.dynamics_model.spacecraft
@@ -295,59 +238,6 @@ function _split_threadsafe_indices(
     return thread_indices, serial_indices
 end
 
-function _reset_outer_route_history!()
-    _PERF_OUTER_ROUTE_STATE[] = ParallelProfiles.OuterRouteState()
-    return nothing
-end
-
-function _load_outer_route_history!(spec::ProfileSpec, outdir::String)
-    _reset_outer_route_history!()
-    persist = _outer_route_state_persist_enabled() && _outer_route_adaptive_enabled()
-    path = _outer_route_state_cache_path(spec, outdir)
-    if !persist
-        return (persist=false, reset_requested=false, path=path, loaded_rows=0, loaded_signatures=0)
-    end
-    reset_requested = _outer_route_state_reset_requested()
-    if reset_requested
-        return (persist=true, reset_requested=true, path=path, loaded_rows=0, loaded_signatures=0)
-    end
-    loaded = try
-        ParallelProfiles.load_outer_route_state!(_PERF_OUTER_ROUTE_STATE[], path; replace=true)
-    catch err
-        @warn "[perf] Failed to load outer-route adaptive cache; starting with empty history." path=path exception=(err, catch_backtrace())
-        (path=path, rows=0, signatures=0)
-    end
-    return (
-        persist=true,
-        reset_requested=false,
-        path=loaded.path,
-        loaded_rows=loaded.rows,
-        loaded_signatures=loaded.signatures
-    )
-end
-
-function _save_outer_route_history!(spec::ProfileSpec, path::String, enabled::Bool)
-    enabled || return (path=path, rows=0, signatures=0)
-    metadata = Dict{String, Any}(
-        "profile" => spec.name,
-        "machine_label" => _machine_label(),
-        "hardware_class" => _hardware_class_name(),
-        "cpu_threads" => Sys.CPU_THREADS,
-        "julia_threads" => Threads.nthreads()
-    )
-    saved = try
-        ParallelProfiles.save_outer_route_state(
-            _PERF_OUTER_ROUTE_STATE[],
-            path;
-            metadata=metadata
-        )
-    catch err
-        @warn "[perf] Failed to persist outer-route adaptive cache." path=path exception=(err, catch_backtrace())
-        return (path=path, rows=0, signatures=0)
-    end
-    return saved
-end
-
 @inline function _outer_route_tuning()::ParallelProfiles.OuterRouteTuning
     return ParallelProfiles.OuterRouteTuning(
         inner_sat_threshold=_priority_inner_sat_threshold(),
@@ -357,9 +247,6 @@ end
         outer_light_mission_threshold_s=_priority_outer_light_mission_threshold_s(),
         spice_constellation_process_enabled=_priority_spice_constellation_process_enabled(),
         spice_constellation_min_sats=_priority_spice_constellation_min_sats(),
-        adaptive_enabled=_outer_route_adaptive_enabled(),
-        adaptive_min_samples=_outer_route_min_samples(),
-        failure_penalty_s=_outer_route_failure_penalty_s(),
         mc_process_min_samples=_outer_route_mc_process_min_samples(),
         mc_process_min_mission_s=_outer_route_mc_process_min_mission_s(),
         trace=_outer_route_trace_enabled()
@@ -446,53 +333,6 @@ end
 
 @inline function _outer_route_signature(case::BenchmarkCase)::String
     return ParallelProfiles.outer_route_signature(_outer_route_features(case))
-end
-
-@inline function _outer_route_stats_snapshot(signature::String)
-    return ParallelProfiles.outer_route_stats_snapshot(_PERF_OUTER_ROUTE_STATE[], signature)
-end
-
-function _record_outer_route_feedback!(
-    case::BenchmarkCase,
-    rows::AbstractVector{<:NamedTuple};
-    route::Symbol
-)
-    features = _outer_route_features(case)
-    successes = 0
-    failures = 0
-    elapsed_success_s = 0.0
-    elapsed_success_sq_sum_s = 0.0
-    for row in rows
-        # Routing observes the final outcome of each requested run, not its retries.
-        # Older supplied rows have no marker and retain their original meaning.
-        if hasproperty(row, :is_terminal_attempt) && row.is_terminal_attempt === false
-            continue
-        end
-        if !hasproperty(row, :solve_success)
-            continue
-        end
-        if row.solve_success === true
-            if hasproperty(row, :total_time_s) && row.total_time_s isa Real && isfinite(Float64(row.total_time_s))
-                elapsed_s = Float64(row.total_time_s)
-                successes += 1
-                elapsed_success_s += elapsed_s
-                elapsed_success_sq_sum_s += elapsed_s^2
-            end
-        elseif row.solve_success === false
-            failures += 1
-        end
-    end
-    ParallelProfiles.record_outer_route_feedback!(
-        _PERF_OUTER_ROUTE_STATE[],
-        features;
-        route=route,
-        successes=successes,
-        failures=failures,
-        elapsed_success_s=elapsed_success_s,
-        elapsed_success_sq_sum_s=elapsed_success_sq_sum_s,
-        tuning=_outer_route_tuning()
-    )
-    return nothing
 end
 
 @inline function _priority_outer_route(case::BenchmarkCase)::Symbol
@@ -625,14 +465,16 @@ function auto_backend_for_case(
     spec::Union{Nothing, ProfileSpec}=nothing
 )::Symbol
     features = _outer_route_features(case; spec=spec)
-    return ParallelProfiles.select_outer_route!(
-        _PERF_OUTER_ROUTE_STATE[],
-        features;
+    route_kwargs = (
         tuning=_outer_route_tuning(),
         machine_class=_machine_parallel_class(),
         threads_available=perf_threads_available(),
         parallel_enabled=perf_parallel_enabled()
     )
+    default_route = ParallelProfiles.default_outer_route(features; route_kwargs...)
+    candidates = ParallelProfiles.outer_route_candidates(features; route_kwargs...)
+    isempty(candidates) && return :none
+    return default_route in candidates ? default_route : first(candidates)
 end
 
 @inline function perf_process_workers_target()::Int

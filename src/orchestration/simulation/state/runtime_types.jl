@@ -640,14 +640,9 @@ export RhsEffectorDecision, RhsExecutionPlan
 
     # Feeds ParallelPolicy.thread_policy_decision and budget-dependent routing.
     #
-    # The policy knobs below (persistent_hints through hint_work_ratio) were
-    # previously read straight from ENV on every
-    # adaptive decision *and* every policy observation. Each read is a Dict
-    # lookup plus strip/lowercase/parse, all of which allocate, and the
-    # observation path fires once per RHS call on the flat-effector route --
-    # so an L50 constellation solve paid several thousand of them per second
-    # for values that cannot change inside a run. They are snapshotted here
-    # for the same reason inner_thread_budget already was.
+    # The policy knobs below are snapshotted once per run rather than read
+    # from ENV on every decision: each read allocates, the decision path fires
+    # once per RHS call, and the values cannot change inside a run.
     # Supertype for ParallelPolicy.PolicyContext, declared here so SharedBuffers
     # can carry the run's context with a concrete field type (see
     # SharedBuffers.policy_context). Only ParallelPolicy subtypes it.
@@ -661,19 +656,8 @@ export RhsEffectorDecision, RhsExecutionPlan
         auto_min_budget_density_lockfree::Int
         auto_min_budget_thermal::Int
         adaptive_enabled::Bool
-        persistent_hints::Bool
-        adaptive_measured_reward::Bool
-        # Multiple of one hint consultation that the work a decision guards must
-        # exceed before the hint layer is consulted. Read on every decision AND
-        # every observation, so it belongs in the snapshot rather than in ENV.
-        hint_work_ratio::Float64
-        # SPACEAGORA_PARALLEL_POLICY_V2. One switch for the revised inner-policy
-        # behaviours (fail-closed hint gate, std-scaled hint confidence, explicit
-        # observation context). Off reproduces the shipped R4/R5 algorithm
-        # exactly, which is what makes the two separable under a paired probe.
-        # Snapshotted because it is consulted on the decision and observation
-        # hot paths, where a live ENV read is the cost this struct exists to
-        # remove.
+        # SPACEAGORA_PARALLEL_POLICY_V2: the revised nested-inner gate, set by
+        # R7.
         policy_v2::Bool
     end
 

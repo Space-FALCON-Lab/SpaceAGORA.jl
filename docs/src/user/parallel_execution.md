@@ -24,8 +24,12 @@ Parallel execution is one switch in the solver setup:
 `SolverConfig(parallel=true)`. With it set, SpaceAGORA decides how to use the
 threads Julia was started with. A single run threads its callbacks, effectors
 and right-hand side where its adaptive policy expects threading to help. A
-campaign lets the predictive planner choose serial, threaded or process-worker
-execution for the campaign's shape before the first sample runs. Nothing else
+campaign starts on threads, one sample per thread, and starts the process-worker
+pool in the background only when its first samples show that the rest of the
+campaign is long enough to repay the pool's startup (at least three times it).
+The workers then join the same queue, and the pool is kept only if the campaign
+runs faster with it. A short campaign therefore never pays for a pool, and a
+pool already running from an earlier campaign is used at once. Nothing else
 needs configuring.
 
 For a single simulation, set the flag in the configuration; in this fragment
@@ -59,19 +63,6 @@ Requirements and behavior:
 - Start Julia with threads, for example `julia --threads=auto`. With a single
   thread the flag can only use process workers for campaigns, and says so
   once.
-- The first parallel run on a machine measures the machine's cost constants
-  and stores them in
-  `output/parallel_policy_state/cost_constants_<fingerprint>.toml` under the
-  working directory (`SPACEAGORA_COST_CONSTANTS_PATH` sets another path). How
-  long that takes depends on the machine, the thread count and what is
-  already compiled. Later runs reuse the constants while they are valid. A
-  file measured with fewer threads than the current session is measured
-  again, because the constants only reach the thread count of the session
-  that measured them, and so is a file that cannot be used. Processes that
-  start together in one working directory measure once: the others wait for
-  the file, and a `.lock` file beside it marks the measurement in progress. To
-  redo the measurement, delete the file or run
-  `julia --project=. --threads=<T> scripts/calibration/calibrate_machine.jl`.
 - The flag's settings apply only for the duration of the call. Nothing is
   left in the process environment afterwards, also when the run throws or when
   several flagged runs overlap on different tasks. While any flagged run is
@@ -154,7 +145,7 @@ first failure instead.
 
 ### Process-backend outer parallelism
 
-When the campaign planner picks `:process`, or when you want to control it
+When a campaign starts the process pool, or when you want to control it
 directly, campaigns dispatch to `SpaceAGORA.ParallelProcess`, a small worker
 pool built on `Distributed`:
 

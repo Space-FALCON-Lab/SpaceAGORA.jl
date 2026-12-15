@@ -72,14 +72,11 @@ choose how to use the threads Julia was started with, for this run only:
 - a single `run_simulation` call threads its callbacks, effectors and
   right-hand side where the adaptive inner policy predicts a gain;
 - `run_constellation_ensemble` (whose members carry this configuration) and
-  `run_monte_carlo(...; parallel=true)` let the predictive campaign planner
-  choose between serial, threaded and process-worker execution before the
-  first sample runs.
+  `run_monte_carlo(...; parallel=true)` start samples on threads and add process
+  workers only when the remaining work earns their startup.
 
 Start Julia with threads (`julia --threads=auto`) for the flag to have
-anything to use. On the first parallel run on a machine SpaceAGORA measures
-the machine's cost constants once (a few seconds) and stores them under
-`output/parallel_policy_state/`; later runs reuse them. Settings are scoped
+anything to use. Settings are scoped
 to the call: nothing is left behind in the process environment afterwards.
 With `parallel = false` (the default) behavior is unchanged: runs and
 campaigns are serial unless a thread count is given explicitly.

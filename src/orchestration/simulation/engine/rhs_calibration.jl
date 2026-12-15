@@ -74,7 +74,7 @@
 # The sweep covers (scheduler x allotment) for the flat route, not allotment
 # alone. The scheduler used to come from SPACEAGORA_PARALLEL_POLICY_INNER_SCHEDULER
 # and was therefore a profile constant the sweep held fixed while it optimised
-# around it: R5 declares `dynamic`, which costs an atomic RMW per chunk on work
+# around it: the deleted R5 profile declared `dynamic`, which costs an atomic RMW per chunk on work
 # items that are uniform by construction, and calibration could not discover
 # that `static` was faster for the same allotment.
 
@@ -302,21 +302,6 @@ function _rhs_calib_signature_stem_terms(active_sats::Int, dynamic_effectors, de
         "samp=$(_rhs_calib_sampling_token(freeze_per_step))",
         "code=$(_RHS_CALIB_CODE_TOKEN)",
     ]
-end
-
-"""
-    rhs_calibration_signature_stem(args) -> String
-
-The calibration store's signature stem for a simulation configuration: every
-signature term except the thread budget and the outer-split flag, sorted and
-joined with `|`. What [`rhs_inner_speedup_curve`](@ref) matches rows on.
-"""
-function rhs_calibration_signature_stem(args)::String
-    n = length(args.dynamics_model.spacecraft)
-    terms = _rhs_calib_signature_stem_terms(n, args.dynamics_model.dynamic_effectors,
-                                            args.environment_model.density_model,
-                                            SimulationModel.SimulationCallbacks._snapshot_callback_env_config(args).density_freeze_per_step)
-    return join(sort!(terms), "|")
 end
 
 function _rhs_calib_signature(p, dynamic_effectors, density_model)::String
@@ -560,99 +545,6 @@ function _rhs_calib_save!()::Nothing
     end
 end
 
-function _rhs_calib_signature_terms(sig::AbstractString)::Dict{String, String}
-    terms = Dict{String, String}()
-    for part in split(sig, '|')
-        kv = split(part, '='; limit = 2)
-        length(kv) == 2 && (terms[String(kv[1])] = String(kv[2]))
-    end
-    return terms
-end
-
-# Superlinear-speedup tolerance for `rhs_inner_speedup_curve`: a sweep whose
-# best w-thread timing beats t(1)/w by more than this factor is rejected.
-# ASSUMED, not measured: 2.0 leaves room for cache effects and is far below the
-# 17x (b = 4, per-thread) seen in the contaminated sweep. 1.0 rejects any
-# superlinear reading; keep it >= 1.
-function _rhs_inner_curve_superlinear_slack()::Float64
-    raw = strip(_engine_env_get("SPACEAGORA_INNER_CURVE_SUPERLINEAR_SLACK", "2.0"))
-    v = try parse(Float64, raw) catch; 2.0 end
-    return isfinite(v) && v > 0.0 ? v : 2.0
-end
-
-"""
-    rhs_inner_speedup_curve(stem; outer = nothing) -> Union{Nothing, Vector{Float64}}
-
-How much faster one RHS evaluation of the workload with this signature stem
-(see [`rhs_calibration_signature_stem`](@ref)) runs on `b` threads than on one,
-for `b = 1, 2, ..., B`, from the per-candidate timings the calibration sweep
-recorded in the store, over every row that shares the stem whatever its budget.
-
-`outer = true` (or `false`) keeps only the rows measured under (or outside) an
-enclosing outer split, `nothing` pools both. The two are different runtimes,
-not two samples of one: under an outer split the RHS heuristic clamps the flat
-routes to one thread and effector threading is off, so only a plan the sweep
-pinned there reaches `b` threads, and a single-simulation (`outer=0`) timing
-says nothing about what a sample inside a threaded split will get. A caller
-pricing a plan must ask for the rows that match how that plan's samples run.
-
-`curve[b] = t(1) / min(t(w) for w <= b)`, with `t(w)` the fastest recorded
-timing of any plan running `w` threads: a sample on `b` threads can run any plan
-up to that width, and the calibration exists to find the fastest one. `B` is the
-widest width recorded; nothing is extrapolated past it.
-
-`curve[b]` is clamped to `b`, and `nothing` is returned when any width beats
-`t(1)/w` by more than `SPACEAGORA_INNER_CURVE_SUPERLINEAR_SLACK` (default 2.0,
-assumed): a contradictory sweep carries no usable curve.
-
-`nothing` when no row has a one-thread timing to measure against (a shape whose
-candidate ladder has no serial rung) or nothing wider than one thread: without
-a measurement there is no curve, and the planner then assumes no inner gain.
-Rows written by older code do not match, since the stem carries the code token.
-"""
-function rhs_inner_speedup_curve(stem::AbstractString;
-                                 outer::Union{Nothing, Bool} = nothing)::Union{Nothing, Vector{Float64}}
-    want = _rhs_calib_signature_terms(stem)
-    isempty(want) && return nothing
-    outer === nothing || (want["outer"] = outer ? "1" : "0")
-    _rhs_calib_load!()
-    best = Dict{Int, Float64}()
-    lock(_rhs_calib_lock) do
-        for (sig, entry) in _rhs_calib_cache
-            startswith(sig, _IDENTIFY_SIGNATURE_PREFIX) && continue
-            timings = get(entry, "candidates", nothing)
-            timings isa AbstractVector || continue
-            have = _rhs_calib_signature_terms(sig)
-            all(kv -> get(have, kv.first, nothing) == kv.second, want) || continue
-            for t in timings
-                w = Int(get(t, "width", 0))
-                ns = Float64(get(t, "ns", Inf))
-                (w >= 1 && isfinite(ns) && ns > 0.0) || continue
-                best[w] = min(get(best, w, Inf), ns)
-            end
-        end
-    end
-    haskey(best, 1) || return nothing
-    widest = maximum(keys(best))
-    widest >= 2 || return nothing
-    # A w-thread RHS cannot beat t(1)/w. A reading that does by more than
-    # `slack` (a noisy or contaminated t(1), e.g. 2.98 ms against 0.08 ms in
-    # one tier-C sweep, giving 69x at b = 4) contradicts the rest of the sweep,
-    # so no curve is returned and the planner assumes no inner gain. Readings
-    # within the slack (cache effects) are clamped to b below.
-    slack = _rhs_inner_curve_superlinear_slack()
-    for (w, ns) in best
-        best[1] / ns > slack * w && return nothing
-    end
-    curve = Vector{Float64}(undef, widest)
-    fastest = best[1]
-    for b in 1:widest
-        haskey(best, b) && (fastest = min(fastest, best[b]))
-        curve[b] = min(best[1] / fastest, Float64(b))
-    end
-    return curve
-end
-
 # Three outcomes, not two: `nothing` is a MISS (sweep), a NamedTuple is a plan to
 # pin, and `:heuristic` is a cached decision to pin nothing and not sweep.
 function _rhs_calib_lookup(sig::String)::Union{Nothing, Symbol, NamedTuple}
@@ -703,8 +595,8 @@ end
 #
 # The sweep ranks arms from a handful of calls each and can pin a plan that is
 # slower than the heuristic over a whole solve (measured: +40% on 4096 sats at
-# 16 threads), and the regret guard compares against flat(1, static), not the
-# heuristic, so it never sees that. Confirmation measures the pin against the
+# 16 threads), and nothing else compares the pin against the heuristic.
+# Confirmation measures the pin against the
 # heuristic on real solves. State lives in memory only: samples are per-process
 # whole-solve wall times, a loaded pin without state simply re-enters
 # confirmation, and persisting a half-finished verdict would replay samples
@@ -1959,30 +1851,6 @@ function _rhs_calib_solve_exceeds_threshold(sig::String; est_evals::Float64 = 0.
     return solve_ns >= _rhs_calibrate_min_solve_seconds() * 1e9
 end
 
-# Regret-guard hook helpers (pure). The baseline is flat(1, static), the plan
-# the guard falls back to. `prev_solve_ns` is the entry's minimum earlier solve
-# of the policy-chosen plan, `elapsed_mean_ns` that plan's sweep time per RHS and
-# `ref_ns` the baseline's sweep time per RHS (same unit, same sweep), so
-# prev * ref / elapsed is the baseline's predicted solve time. Returns 0.0 (skip)
-# on any missing, zero or non-finite input.
-function _rhs_calib_regret_baseline_ns(prev_solve_ns::Real, ref_ns::Real, elapsed_mean_ns::Real)::Float64
-    all(x -> isfinite(x) && x > 0, (prev_solve_ns, ref_ns, elapsed_mean_ns)) || return 0.0
-    return Float64(prev_solve_ns) * Float64(ref_ns) / Float64(elapsed_mean_ns)
-end
-
-_rhs_calib_is_baseline_row(r)::Bool =
-    get(r, "mode", "") == "flat_constellation_effector_queue" &&
-    Int(get(r, "allotment", 1)) == 1 && get(r, "scheduler", "") == "static"
-
-function _rhs_calib_regret_ref_ns(entry)::Float64
-    timings = get(entry, "candidates", nothing)
-    timings isa AbstractVector || return 0.0
-    for t in timings
-        _rhs_calib_is_baseline_row(t) && return Float64(get(t, "ns", 0.0))
-    end
-    return 0.0
-end
-
 # Called once the solve is done. See the call in simulation/engine/execution.jl.
 function _rhs_calib_record_solve_time!()::Nothing
     now = time_ns()
@@ -2010,12 +1878,6 @@ function _rhs_calib_record_solve_time!()::Nothing
             # answer for it: it spent tens of seconds compiling, so the sweep's
             # ~0.1 s is a rounding error there anyway.
             prev = Float64(get(entry, "solve_ns", 0.0))
-            arm_running = (st = get(_rhs_confirm_state, sig, nothing)) === nothing ? :none : st.running
-            if arm_running !== :heur && SimulationModel.ParallelPolicy.regret_guard_enabled() && !_rhs_calib_is_baseline_row(entry)
-                base = _rhs_calib_regret_baseline_ns(
-                    prev, _rhs_calib_regret_ref_ns(entry), Float64(get(entry, "elapsed_mean_ns", 0.0)))
-                base > 0.0 && SimulationModel.ParallelPolicy.regret_guard_observe!(sig, sample, base)
-            end
             entry["solve_ns"] = (isfinite(prev) && prev > 0.0) ? min(prev, sample) : sample
             _rhs_confirm_sample!(sig, sample)
         end
@@ -2117,15 +1979,6 @@ function _calibrate_rhs_plan_if_needed!(p, u0, args)
         p, dynamic_effectors, args.environment_model.density_model
     )
     verbose = args.simulation_settings.verbose
-
-    # Regret guard fired: run the baseline plan, no sweep, no solve sample.
-    if SimulationModel.ParallelPolicy.regret_guard_enabled() &&
-       SimulationModel.ParallelPolicy.regret_guard_frozen()
-        p.shared_buffers.rhs_plan_override[] = _make_calib_flat_plan(1, :static)
-        SimulationModel.ParallelPolicy.record_rhs_plan_selection!(
-            :regret_guard, :flat_constellation_effector_queue, 1, :static)
-        return
-    end
 
     # Note the start unconditionally: whichever way the gate goes, the solve that
     # follows is the sample that decides the regime next time.

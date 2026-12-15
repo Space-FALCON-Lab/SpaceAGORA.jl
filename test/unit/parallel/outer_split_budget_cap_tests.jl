@@ -100,7 +100,6 @@ end
             harmonics_degree = 50, density_family = "exponential",
             dynamic_effector_count = 2, montecarlo_samples = 8,
         )
-        state = PPro.OuterRouteState()
         probe = seed -> (budget = PPolCap.effective_inner_thread_budget(),
                          outer = PPolCap.outer_parallel_active())
         withenv("SPACEAGORA_PARALLEL_POLICY_V2" => "1",
@@ -108,10 +107,9 @@ end
                 # exercises the threads route the collapse was observed on.
                 "SPACEAGORA_PERF_PROCS" => "1",
                 "SPACEAGORA_OUTER_PARALLEL_ACTIVE" => nothing,
-                "SPACEAGORA_INNER_THREAD_BUDGET" => string(4 * n),
-                "SPACEAGORA_OUTER_ROUTE_STATE_PATH" => tempname()) do
+                "SPACEAGORA_INNER_THREAD_BUDGET" => string(4 * n)) do
             r = SCampCap.run_monte_carlo(probe, collect(1:8); threads = :auto,
-                                         route_features = features, route_state = state)
+                                         route_features = features)
             @test all(s -> s.value.outer, r.samples)
             # Whatever width the router picked, no sample may claim more than
             # the pool divided by the number of samples running beside it.

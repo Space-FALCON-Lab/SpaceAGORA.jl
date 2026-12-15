@@ -34,19 +34,6 @@ end
     return :small
 end
 
-@inline function _inner_hint_defaults(cfg::ParallelProfileConfig)::NamedTuple{(:exploration, :min_samples), Tuple{Float64, Int}}
-    if !(cfg.profile in (R5, R6, R7))
-        return (exploration=1.5, min_samples=2)
-    end
-    machine_class = _machine_parallel_class()
-    if machine_class == :large
-        return (exploration=1.8, min_samples=3)
-    elseif machine_class == :medium
-        return (exploration=1.5, min_samples=2)
-    end
-    return (exploration=1.3, min_samples=2)
-end
-
 @inline function _env_or_default(name::String, fallback::String; preserve_existing::Bool)::String
     if !preserve_existing
         return fallback
@@ -67,7 +54,6 @@ function profile_env_pairs(
     outer_parallel_active::Bool=false
 )::Vector{Pair{String, String}}
     cfg = profile_config(profile_in)
-    hint_defaults = _inner_hint_defaults(cfg)
     rhs_batch_default = cfg.profile == R0 ? "off" : "auto"
     # R0 is defined as truly serial, so do not preserve a pre-existing RHS batch override.
     rhs_batch_preserve_existing = preserve_existing && cfg.profile != R0
@@ -80,11 +66,6 @@ function profile_env_pairs(
         "SPACEAGORA_PERF_PARALLEL_BACKEND" => _env_or_default(
             "SPACEAGORA_PERF_PARALLEL_BACKEND",
             _profile_outer_backend_token(cfg.outer_backend);
-            preserve_existing=preserve_existing
-        ),
-        "SPACEAGORA_PERF_OUTER_ROUTE_ADAPTIVE" => _env_or_default(
-            "SPACEAGORA_PERF_OUTER_ROUTE_ADAPTIVE",
-            _coerce_env_bool(cfg.outer_route_adaptive);
             preserve_existing=preserve_existing
         ),
         "SPACEAGORA_OUTER_PARALLEL_ACTIVE" => _env_or_default(
@@ -132,43 +113,9 @@ function profile_env_pairs(
             cfg.inner_scheduler;
             preserve_existing=preserve_existing
         ),
-        "SPACEAGORA_PARALLEL_POLICY_MEASURED_REWARD" => _env_or_default(
-            "SPACEAGORA_PARALLEL_POLICY_MEASURED_REWARD",
-            _coerce_env_bool(cfg.adaptive_measured_reward);
-            preserve_existing=preserve_existing
-        ),
-        "SPACEAGORA_PARALLEL_POLICY_PERSISTENT_HINTS" => _env_or_default(
-            "SPACEAGORA_PARALLEL_POLICY_PERSISTENT_HINTS",
-            _coerce_env_bool(cfg.persistent_hints);
-            preserve_existing=preserve_existing
-        ),
-        "SPACEAGORA_PARALLEL_POLICY_STATE_PERSIST" => _env_or_default(
-            "SPACEAGORA_PARALLEL_POLICY_STATE_PERSIST",
-            _coerce_env_bool(cfg.persistent_state_persist);
-            preserve_existing=preserve_existing
-        ),
         "SPACEAGORA_PARALLEL_POLICY_V2" => _env_or_default(
             "SPACEAGORA_PARALLEL_POLICY_V2",
             _coerce_env_bool(cfg.policy_v2);
-            preserve_existing=preserve_existing
-        ),
-        # Emitted by every profile, not only by the one that changes it: a
-        # profile that left it unset would inherit whatever the shell already
-        # held, which is how a paired R6/R7 comparison would silently run the
-        # same planner twice.
-        "SPACEAGORA_CAMPAIGN_PLANNER" => _env_or_default(
-            "SPACEAGORA_CAMPAIGN_PLANNER",
-            cfg.campaign_planner;
-            preserve_existing=preserve_existing
-        ),
-        "SPACEAGORA_PARALLEL_POLICY_HINT_EXPLORATION" => _env_or_default(
-            "SPACEAGORA_PARALLEL_POLICY_HINT_EXPLORATION",
-            string(round(hint_defaults.exploration; digits=3));
-            preserve_existing=preserve_existing
-        ),
-        "SPACEAGORA_PARALLEL_POLICY_HINT_MIN_SAMPLES" => _env_or_default(
-            "SPACEAGORA_PARALLEL_POLICY_HINT_MIN_SAMPLES",
-            string(hint_defaults.min_samples);
             preserve_existing=preserve_existing
         )
     ]
@@ -215,7 +162,7 @@ end
     PARALLEL_FLAG_PROFILE
 
 The profile `SolverConfig(parallel=true)` runs under: R7, the adaptive inner
-policy (V2) with the predictive campaign planner.
+policy (V2) with threads-first campaign dispatch.
 """
 const PARALLEL_FLAG_PROFILE = R7
 

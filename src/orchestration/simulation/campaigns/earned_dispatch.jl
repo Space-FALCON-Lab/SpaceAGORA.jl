@@ -1,0 +1,328 @@
+# Campaign allocation: threads first, the process pool only once it has
+# earned its startup.
+#
+# Independent samples start on this process's threads, one sample per thread.
+# When the first wave has finished, its rate gives the time the rest would take
+# on threads. If that is at least `_POOL_EARN_FACTOR` times what the pool costs
+# to start, the pool starts in the background while the threads keep working;
+# once it is ready its workers join the same queue and the coordinator parks
+# the threads they displace. After as many worker samples as workers have finished, the
+# mixed allocation's rate over one more round is compared with the
+# threads-only rate, and the pool is withdrawn if it is slower.
+#
+# Why measure rather than rule: Plan A measured the pool 1.2x to 12x faster
+# than threads on every campaign row (warm pool), and the 12-thread workstation
+# measured it 1.4x to 2.9x slower on analytic-density campaigns. A cold start
+# costs 9-13 s before the first worker is ready on trx50 (W = 1..30), which a
+# short campaign never earns back. So short campaigns never pay for a pool, and
+# long ones keep it only where it is faster on their own samples.
+
+# ponytail: one startup price per process, measured on the last start;
+# per-workload prices if the first start's default misprices real campaigns.
+const _POOL_STARTUP_DEFAULT_S = 15.0
+const _POOL_STARTUP_S = Base.Threads.Atomic{Float64}(NaN)  # written by the join task, read by every campaign
+const _POOL_EARN_FACTOR = 3.0
+const _POOL_KEEP_MARGIN = 1.1
+
+# The pool earns its start when the threads alone would need at least
+# `_POOL_EARN_FACTOR` startups to finish the remaining samples.
+_pool_earned(remaining::Int, rate::Float64, startup::Float64)::Bool =
+    remaining / rate >= _POOL_EARN_FACTOR * startup
+
+function _pool_startup_estimate(pool::ProcessPool, workers::Int)::Float64
+    lock(() -> length(pool.workers), pool.lock) >= workers && return 0.0
+    measured = _POOL_STARTUP_S[]
+    return isnan(measured) ? _POOL_STARTUP_DEFAULT_S : measured
+end
+
+mutable struct _EarnedDispatch
+    const jobs::Channel{Tuple{Int, Any}}
+    const samples::Vector{Union{Nothing, MonteCarloSampleResult}}
+    const locals::Int
+    const first_check::Int   # samples done before the earn check
+    const allowed_locals::Base.Threads.Atomic{Int}
+    const workers_open::Base.Threads.Atomic{Bool}
+    const stop::Base.Threads.Atomic{Bool}
+    const done::Base.Threads.Atomic{Int}
+    const worker_done::Base.Threads.Atomic{Int}
+    const live_feeders::Base.Threads.Atomic{Int}   # worker feeders that have not returned
+    const started_ns::UInt64
+    const lock::ReentrantLock
+    # Guarded by `lock` from here on.
+    phase::Symbol            # :threads, :starting, :joined, :compare, :final
+    threads_rate::Float64    # samples per second, threads only
+    window_ns::UInt64
+    window_done::Int
+    workers::Vector{Int}
+    pool_tasks::Vector{Task}
+    caching_pool::Union{Nothing, CachingPool}
+    kept::Bool
+    finished::Bool
+end
+
+function _EarnedDispatch(seeds::Vector, locals::Int; first_check::Int=locals)
+    jobs = Channel{Tuple{Int, Any}}(length(seeds))
+    for (index, seed) in enumerate(seeds)
+        put!(jobs, (index, seed))
+    end
+    close(jobs)
+    return _EarnedDispatch(
+        jobs, Vector{Union{Nothing, MonteCarloSampleResult}}(nothing, length(seeds)), locals, first_check,
+        Base.Threads.Atomic{Int}(locals), Base.Threads.Atomic{Bool}(true),
+        Base.Threads.Atomic{Bool}(false), Base.Threads.Atomic{Int}(0), Base.Threads.Atomic{Int}(0),
+        Base.Threads.Atomic{Int}(0), time_ns(), ReentrantLock(),
+        :threads, 0.0, UInt64(0), 0, Int[], Task[], nothing, false, false)
+end
+
+@inline _seconds_since(ns::UInt64)::Float64 = (time_ns() - ns) / 1.0e9
+
+# A feeder's remote call throws only for a transport or worker failure (a
+# killed worker, a closure that cannot be deserialized there): the sample
+# function's own exception is caught by `_run_monte_carlo_sample` on the worker
+# and comes back as a failed sample value. So any throw here is the pool's
+# fault, not the sample's, and the campaign finishes on threads.
+function _pool_failed!(d::_EarnedDispatch, err)
+    lock(d.lock) do
+        d.phase = :final
+        d.kept = false
+        if d.workers_open[]
+            d.workers_open[] = false
+            d.allowed_locals[] = d.locals
+            @warn "A process-pool worker failed; the campaign continues on threads." exception=err
+        end
+    end
+    return nothing
+end
+
+function _earned_consume!(d::_EarnedDispatch, run, class::Symbol, ordinal::Int, fail_fast::Bool, step;
+                          fallback=run)
+    try
+        _earned_consume_loop!(d, run, class, ordinal, fail_fast, step, fallback)
+    finally
+        if class === :worker && Base.Threads.atomic_sub!(d.live_feeders, 1) == 1 && isready(d.jobs)
+            # No feeder is left to drain the queue, so parked threads must.
+            d.allowed_locals[] = d.locals
+        end
+    end
+    return nothing
+end
+
+function _earned_consume_loop!(d::_EarnedDispatch, run, class::Symbol, ordinal::Int, fail_fast::Bool, step, fallback)
+    while true
+        fail_fast && d.stop[] && return nothing
+        if class === :local
+            # ponytail: a parked thread polls; use a Condition if it shows in profiles.
+            while ordinal > d.allowed_locals[]
+                isready(d.jobs) || return nothing
+                fail_fast && d.stop[] && return nothing
+                sleep(0.02)
+            end
+        else
+            d.workers_open[] || return nothing
+        end
+        job = try
+            take!(d.jobs)
+        catch
+            return nothing
+        end
+        index, seed = job
+        pool_failed = false
+        sample = try
+            _stamp_finished(run(index, seed))
+        catch err
+            class === :worker || rethrow()
+            pool_failed = true
+            _pool_failed!(d, err)
+            _stamp_finished(fallback(index, seed))
+        end
+        d.samples[index] = sample
+        Base.Threads.atomic_add!(d.done, 1)
+        class === :worker && !pool_failed && Base.Threads.atomic_add!(d.worker_done, 1)
+        if fail_fast && !sample.success
+            d.stop[] = true
+            return nothing
+        end
+        pool_failed && return nothing
+        step()
+        # A sample rarely yields, so without this the task that starts the
+        # pool, and the workers' feeders, would wait for the queue to drain.
+        yield()
+    end
+end
+
+# The decision points, run by the consumer that finished a sample.
+function _earned_step!(d::_EarnedDispatch, start_pool)
+    lock(d.lock) do
+        if d.phase === :threads && d.done[] >= d.first_check
+            remaining = Base.n_avail(d.jobs)
+            rate = d.done[] / _seconds_since(d.started_ns)
+            d.threads_rate = rate
+            d.phase = start_pool(remaining, rate) ? :starting : :final
+        elseif d.phase === :joined && d.worker_done[] >= length(d.workers)
+            # Each worker's first sample carries its compilation; the comparison
+            # window starts after it.
+            d.window_ns = time_ns()
+            d.window_done = d.done[]
+            d.phase = :compare
+        elseif d.phase === :compare &&
+               d.done[] - d.window_done >= length(d.workers) + d.allowed_locals[]
+            rate = (d.done[] - d.window_done) / _seconds_since(d.window_ns)
+            d.kept = rate * _POOL_KEEP_MARGIN >= d.threads_rate
+            if !d.kept
+                d.workers_open[] = false
+                d.allowed_locals[] = d.locals
+            end
+            _dispatch_trace_enabled() && println(
+                "[earned] compare mixed_rate=$(round(rate; digits=3))/s " *
+                "threads_rate=$(round(d.threads_rate; digits=3))/s kept=$(d.kept)")
+            d.phase = :final
+        end
+    end
+    return nothing
+end
+
+function _earned_join!(d::_EarnedDispatch, f, workers::Int, features::OuterRouteFeatures,
+                       tuning::OuterRouteTuning, fail_fast::Bool, step)
+    pool = campaign_process_pool()
+    grows = length(pool.workers) < workers
+    t0 = time_ns()
+    # The implicit first-sample warm-up of the static process route is skipped
+    # here: it runs serially per worker, and each worker's first sample is
+    # left out of the comparison instead. An explicit PROCESS_WARMUP still runs.
+    warm = PROCESS_WARMUP[]
+    warmup_fn = (warm === nothing || warm === false) ? nothing : warm
+    ids = try
+        ensure_process_workers!(pool, workers; warmup_fn=warmup_fn, warmup_concurrent=true)
+    catch err
+        @warn "The process pool could not start; the campaign continues on threads." exception=(err, catch_backtrace())
+        lock(() -> (d.phase = :final), d.lock)
+        return nothing
+    end
+    grows && (_POOL_STARTUP_S[] = _seconds_since(t0))
+    active = ids[1:min(workers, length(ids))]
+    lock(d.lock) do
+        if d.finished || !isready(d.jobs)
+            d.phase = :final
+            return nothing
+        end
+        runner = _make_dispatch_runner(f)
+        caching_pool = CachingPool(copy(active))
+        d.caching_pool = caching_pool
+        d.workers = active
+        d.allowed_locals[] = min(d.locals, ParallelProfiles.mixed_local_slots(features, tuning, length(active)))
+        d.phase = :joined
+        _dispatch_trace_enabled() && println(
+            "[earned] pool joined workers=$(length(active)) locals=$(d.allowed_locals[]) " *
+            "startup=$(round(_seconds_since(t0); digits=2))s remaining=$(Base.n_avail(d.jobs))")
+        d.live_feeders[] = length(active)
+        for (ordinal, _) in enumerate(active)
+            run = (index, seed) -> remotecall_fetch(runner, caching_pool, index, seed)
+            push!(d.pool_tasks, Base.Threads.@spawn _earned_consume!(d, run, :worker, ordinal, fail_fast, step; fallback=runner))
+        end
+    end
+    return nothing
+end
+
+function _dispatch_earned(f, seeds::Vector, locals::Int, pool_cap::Int,
+                          features::OuterRouteFeatures, tuning::OuterRouteTuning;
+                          fail_fast::Bool, first_check::Int=locals)
+    d = _EarnedDispatch(seeds, locals; first_check=first_check)
+    pool = campaign_process_pool()
+    trace = _dispatch_trace_enabled()
+    local step
+    start_pool = (remaining, rate) -> begin
+        workers = min(pool_cap, remaining)
+        workers >= 2 || return false
+        startup = _pool_startup_estimate(pool, workers)
+        earned = _pool_earned(remaining, rate, startup)
+        trace && println("[earned] wave done=$(d.done[]) rate=$(round(rate; digits=3))/s " *
+                         "remaining=$(remaining) startup_est=$(round(startup; digits=2))s earned=$(earned)")
+        earned || return false
+        Base.Threads.@spawn _earned_join!(d, f, workers, features, tuning, fail_fast, step)
+        return true
+    end
+    step = () -> _earned_step!(d, start_pool)
+    run_local = _make_dispatch_runner(f)
+    local_tasks = [Base.Threads.@spawn _earned_consume!(d, run_local, :local, k, fail_fast, step)
+                   for k in 1:locals]
+    foreach(wait, local_tasks)
+    # Locals end only when the queue is drained (or on fail_fast), so a feeder
+    # registered after this point finds nothing to take. A pool still starting
+    # is left to finish in the background: the next campaign finds it warm.
+    pool_tasks = lock(d.lock) do
+        d.finished = true
+        copy(d.pool_tasks)
+    end
+    foreach(wait, pool_tasks)
+    elapsed_s = _seconds_since(d.started_ns)
+    if d.caching_pool !== nothing
+        Distributed.clear!(d.caching_pool)
+        _collect_on_workers(d.workers)
+    end
+    _GC_DEBT[] = true
+    completed = MonteCarloSampleResult[s for s in d.samples if s !== nothing]
+    # Finished tasks can keep `d` reachable after the campaign (a worker thread
+    # holds its last task), and a merge that drops a member's rows from the
+    # returned samples must not find them still held here.
+    fill!(d.samples, nothing)
+    fail_fast && _throw_first_monte_carlo_failure(completed)
+    if d.kept
+        local_slots = d.allowed_locals[]
+        return MonteCarloResult(completed, elapsed_s, length(d.workers) + local_slots;
+                                route=:process, local_slots=local_slots)
+    end
+    return MonteCarloResult(completed, elapsed_s, locals)
+end
+
+# A forced plan, "threads@w8" or "process@w32+l4" (an optional "+bB" sets the
+# inner budget), replaces the decision. For studies; not a user setting. The
+# environment variable is the benchmark harness's force_<key> arms.
+function _forced_campaign_plan(n::Int)
+    raw = ParallelProfiles.forced_plan().campaign
+    raw === nothing && (raw = get(ENV, "SPACEAGORA_PREDICTIVE_FORCE_PLAN", ""))
+    isempty(strip(raw)) && return nothing
+    m = match(r"^(threads|process|none)@w(\d+)(?:\+l(\d+))?(?:\+b(\d+))?$", strip(raw))
+    m === nothing && throw(ArgumentError(
+        "A forced campaign plan looks like \"threads@w8\" or \"process@w32+l4\"; got \"$(raw)\"."))
+    route = Symbol(m[1])
+    workers = min(parse(Int, m[2]), n)
+    route === :process || (workers = min(workers, Base.Threads.nthreads()))
+    local_slots = m[3] === nothing ? 0 : parse(Int, m[3])
+    budget = m[4] === nothing ? max(1, fld(Base.Threads.nthreads(), workers + local_slots)) : parse(Int, m[4])
+    return (route=route, threads=workers, inner_thread_budget=budget,
+            local_slots=local_slots, gc_first=true)
+end
+
+function _run_campaign_earned(f, seeds::Vector, features::OuterRouteFeatures,
+                              tuning::OuterRouteTuning; fail_fast::Bool)::MonteCarloResult
+    n = length(seeds)
+    forced = _forced_campaign_plan(n)
+    if forced !== nothing
+        spec = MonteCarloSpec(seeds=seeds, threads=forced.threads, fail_fast=fail_fast)
+        return _run_campaign_with_route_env(f, spec, forced)
+    end
+    nthreads = Base.Threads.nthreads()
+    candidates = outer_route_candidates(
+        features; tuning=tuning, machine_class=ParallelProfiles._machine_parallel_class(),
+        threads_available=nthreads > 1, parallel_enabled=true)
+    pool_cap = :process in candidates ? min(ParallelProfiles.effective_process_workers(features, tuning), n) : 0
+    locals = min(n, nthreads)
+    # Native GRAM under the process-wide lock serializes its density calls across
+    # threads. A warm pool costs nothing to use, so such a campaign goes straight
+    # to it: a sample a thread has taken cannot move, and a one-wave campaign
+    # leaves nothing for a pool that joins later. Cold, the threads start and the
+    # earn check runs after the first sample.
+    serialized = ParallelProfiles._is_native_gram_point_density(features) && _gram_lock_scope() === :global
+    if n == 1 || (locals == 1 && pool_cap < 2)
+        return run_monte_carlo(f, MonteCarloSpec(seeds=seeds, threads=1, fail_fast=fail_fast))
+    end
+    if serialized && pool_cap >= 2 && _pool_startup_estimate(campaign_process_pool(), pool_cap) == 0.0
+        plan = (route=:process, threads=pool_cap, inner_thread_budget=max(1, fld(nthreads, pool_cap)),
+                local_slots=0, gc_first=true)
+        return _run_campaign_with_route_env(f, MonteCarloSpec(seeds=seeds, threads=pool_cap, fail_fast=fail_fast), plan)
+    end
+    return withenv(outer_split_env_pairs(locals)...) do
+        _dispatch_earned(f, seeds, locals, pool_cap, features, tuning;
+                         fail_fast=fail_fast, first_check=serialized ? 1 : locals)
+    end
+end

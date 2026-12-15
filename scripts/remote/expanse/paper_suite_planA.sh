@@ -25,7 +25,7 @@
 # DEFAULTS FOR THE OPEN SUB-DECISIONS (scope Section 7, the scope doc's recommendation unless marked):
 #   1. Plan A: n = 1 fresh Julia process per (row, mode), every mode of a row in the SAME job.
 #   2. GRAM look-ahead row (P6s) at the table's 32 threads, all five modes (not the 16-thread pilot data).
-#   3. Fresh process per mode (SPACEAGORA_PPB_SHARED_PROCESS=0), cold policy store, cost constants put back.
+#   3. Fresh process per mode (SPACEAGORA_PPB_SHARED_PROCESS=0), cold policy store.
 #   4. The scope's cuts (Section 3): no 16-thread rung of P6s, no P6s degree-50 duplicate (= P1 4096), no P6ps,
 #      no ladder rungs below the full budget (serial once), P5f only thread splits with w <= 8 and process w >= 8.
 #   5. MarsGRAM serial baseline (P4gs) at 5 repeats.
@@ -61,7 +61,6 @@
 #   MC_SAMPLES=n      replace the sample count of the numeric-sample rows (P3, P4, P4g, P6p, P4gs); smoke tests
 #   PROCESS_WORKERS=n pool size handed to the harness (default BUDGET); a smoke run on a small-memory host needs fewer
 #   PROFILE=smoke     harness profile (default full); smoke shortens every mission, for functional smoke tests only
-#   SKIP_CALIBRATE=1  skip the per-job machine-constant calibration
 #   P7_MISSION_S is the name suffix the sf3 audit resolved ([A]: not recomputed, check on sf3 first).
 #
 # OUTPUT: results/expanse_policy/<jobid>_paperA_<J>/
@@ -71,7 +70,6 @@
 #                                 per-point raw CSV (all repeats, final-state columns), log, per-solve snapshot
 #                                 (calibration store, plan source, confirm state), node state before the point
 #   c<NN>/controller.log          the controller's [points ...] START/END lines
-#   constants/                    machine cost constants measured at the start of the job
 #   summary_points.csv            ANALYSIS-READY: one row per point: job,row,case,mode,tag,repeats,n_timed,
 #                                 median_r2plus_s (median of repeats 2..n), min_r2plus_s, max_r2plus_s, repeat1_s,
 #                                 pos_norm_m, vel_norm_mps, mass_kg (final state, compare across modes of a row)
@@ -90,7 +88,6 @@
 #   controller call = 33.9 / 33.9 / 49.5 s per call (package load before the call [M]; high adds the 15.6 s after-cost)
 #   job overhead = 100 / 177 / 355 s (quiet-gate wait + untimed prelude; scope Section 2) [A low, D central, M high]
 #   walltime = overhead + sum(process) + sum(call);  core-h = walltime x 128 / 3600 (a full node is billed)
-# Calibration (calibrate_machine.jl, once per job) is NOT in the model: its duration is not in the scope doc.
 # DRY=1 result (walltime h low/central/high; billed core-h): J1 2.16/2.35/3.24 (277/301/415), J2 2.37/2.59/2.92
 # (304/332/374), J3 1.40/1.49/1.90 (179/190/243); three jobs 759/823/1032 core-h for the built plan. With the scope's own
 # 13-process P5f grid (SCOPE_P5F=1 DRY=1) 808/874/1087 = the scope's 780/846/1046 plus 28/28/41, which is the 23
@@ -265,7 +262,7 @@ run_job() {
         SPACEAGORA_RHS_CALIBRATE_PIN_MARGIN SPACEAGORA_RHS_REGION_WIDTH SPACEAGORA_RHS_CALIBRATE_CONFIRM \
         SPACEAGORA_RHS_CALIBRATE_CONFIRM_SOLVES SPACEAGORA_RHS_CALIBRATE_CONFIRM_MARGIN
   export SPACEAGORA_PPB_SHARED_PROCESS=0 SPACEAGORA_PPB_WARMUP_SPAN=0.1 SPACEAGORA_HARMONICS_BATCH_SPIN_BARRIER=auto
-  export SPACEAGORA_CAMPAIGN_CORRECTIONS=off SPACEAGORA_CAMPAIGN_DISPATCH_TRACE=1 SPACEAGORA_PPB_NO_PLOTS=1
+  export SPACEAGORA_CAMPAIGN_DISPATCH_TRACE=1 SPACEAGORA_PPB_NO_PLOTS=1
   export SPACEAGORA_PPC_EQUAL_CORE_BUDGET=1 OPENBLAS_NUM_THREADS=1
   say "job=$JOB part=$j host=$(hostname) commit=${GIT_COMMIT:-unknown} DRY=$DRY budget=$BUDGET warmup=$WARMUP repeats=$REP_SERIAL/$REP_STATIC/$REP_ADAPT/$REP_P7 rows=[${ROWS:-all}]"
   # GRAM prerequisites (read-only checks): J1 has the Earth GRAM look-ahead row, J2 MarsGRAM and Earth GRAM rows.
@@ -305,18 +302,9 @@ run_job() {
       grep -q Precompiling "$OUT/prelude_gram.log" && say "WARNING: GRAM extension precompiled on the exclusive node; add it to precompile_tree.sh"
     fi
   fi
-  # Machine cost constants at the budget, measured once per job, put back into the emptied policy store before every point.
-  local constants="$OUT/constants"
-  if [ "${SKIP_CALIBRATE:-0}" != 1 ]; then
-    run mkdir -p "$constants"
-    run env SPACEAGORA_CORE_BUDGET=$BUDGET SPACEAGORA_PPC_PHYSICAL_CORES=$BUDGET julia --project=. --threads=$BUDGET scripts/calibration/calibrate_machine.jl
-    if [ "$DRY" != 1 ]; then
-      cp -p "$STORE"/cost_constants_*.toml "$constants"/ || { say "ERROR: calibration wrote no constants"; exit 5; }
-    fi
-  fi
   export SPACEAGORA_CORE_BUDGET=$BUDGET SPACEAGORA_PPC_PHYSICAL_CORES=$BUDGET
-  # Per point (controller): fresh policy-state dir and snapshot dir, constants put back, no calibration store, node snapshot.
-  export SPACEAGORA_PPC_POINT_PREP="rm -rf '$STORE' \"\$SPACEAGORA_PPB_SNAPSHOT_DIR\"; mkdir -p '$STORE' \"\$SPACEAGORA_PPB_SNAPSHOT_DIR\"; cp -p '$constants'/cost_constants_*.toml '$STORE'/ 2>/dev/null; rm -f \"\$SPACEAGORA_RHS_CALIBRATION_PATH\"; bash '$PWD/scripts/remote/expanse/node_snapshot.sh' \"\${SPACEAGORA_PPB_SNAPSHOT_DIR%_snap}_node_before.txt\""
+  # Per point (controller): fresh policy-state dir and snapshot dir, no calibration store, node snapshot.
+  export SPACEAGORA_PPC_POINT_PREP="rm -rf '$STORE' \"\$SPACEAGORA_PPB_SNAPSHOT_DIR\"; mkdir -p '$STORE' \"\$SPACEAGORA_PPB_SNAPSHOT_DIR\"; rm -f \"\$SPACEAGORA_RHS_CALIBRATION_PATH\"; bash '$PWD/scripts/remote/expanse/node_snapshot.sh' \"\${SPACEAGORA_PPB_SNAPSHOT_DIR%_snap}_node_before.txt\""
   [ "$DRY" = 1 ] && say "prep: $SPACEAGORA_PPC_POINT_PREP"
   local FAILED=() c ncalls cdir pts line smp reps cmd rc t cs m tag
   ncalls=$(echo "$plan" | awk -F'\t' '$1 == "C" { n++ } END { print n + 0 }')

@@ -256,15 +256,4 @@ end
                         "SPACEAGORA_RHS_CALIBRATE_SWEEP_NS_FLOOR" => "1")) == c
 end
 
-@testset "other adaptive profiles keep the former defaults" begin
-    specs = ppc_mode_specs()
-    cfg = PPCConfig(process_workers=4)
-    for m in ("outer_inner_adaptive", "full_smart", "policy_v2")
-        e = Dict(ppc_mode_env_pairs(specs[m], cfg))
-        @test e["SPACEAGORA_RHS_REGION_WIDTH"] == "auto"
-        @test e["SPACEAGORA_RHS_CALIBRATE_CONFIRM"] == "0"
-        @test e["SPACEAGORA_RHS_CALIBRATE_SWEEP_NS_FLOOR"] == "0"
-    end
-end
-
 end # module

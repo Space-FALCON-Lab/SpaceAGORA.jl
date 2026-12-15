@@ -222,9 +222,9 @@ earlier, `sat_1_id_1`) resumes from that folder and keeps writing to it.
 
 # Parallel execution
 
-When `args.solver_config` is `SolverConfig(parallel=true)`, the ensemble lets the
-predictive planner choose serial, threaded or process-worker execution for its
-members, under the flag's settings for the duration of the call:
+When `args.solver_config` is `SolverConfig(parallel=true)`, the ensemble starts its
+members on threads and adds process workers only when the remaining work earns
+their startup, under the flag's settings for the duration of the call:
 
 ```julia
 args = SimulationConfiguration(...; solver_config=SolverConfig(parallel=true))
@@ -248,7 +248,7 @@ between concurrent members. The copy replaces (not adds to) `run_simulation`'s o
 `isolate_state=false` is ignored under parallel execution. With `threads=1` the
 keyword is forwarded to [`run_simulation`](@ref) unchanged.
 
-`threads=:auto`, `route_state` and `route_tuning` drive the internal routing machinery
+`threads=:auto` and `route_tuning` drive the internal routing machinery
 the benchmark harness measures (see `SpaceAGORA.ParallelProfiles`); they are not the
 supported way to parallelize an ensemble.
 
@@ -309,7 +309,6 @@ function run_constellation_ensemble(
     fail_fast::Bool=false,
     allow_gnc_effectors::Bool=false,
     merge_results::Bool=false,
-    route_state::Union{Nothing, OuterRouteState}=nothing,
     route_tuning::Union{Nothing, OuterRouteTuning}=nothing,
     run_kwargs...
 )
@@ -348,19 +347,19 @@ function run_constellation_ensemble(
     parallel = _campaign_parallel_flag(member_configs)
     threads_resolved = _campaign_threads(threads, parallel, "run_constellation_ensemble")
     run_members() = _run_constellation_members(args, member_configs, threads_resolved, fail_fast,
-                                               route_state, route_tuning, run_kwargs, merge_results)
+                                               route_tuning, run_kwargs, merge_results)
     campaign = parallel ? SimulationEngine._with_parallel_flag(run_members, true) : run_members()
     merge_results || return campaign
     return _constellation_ensemble_result(args, member_configs, campaign)
 end
 
 function _run_constellation_members(args::SimulationConfiguration, member_configs, threads, fail_fast::Bool,
-                                    route_state, route_tuning, run_kwargs, merge_results::Bool=false)
+                                    route_tuning, run_kwargs, merge_results::Bool=false)
     if threads isa Symbol
         threads === :auto || throw(ArgumentError(
             "run_constellation_ensemble threads must be a positive integer or :auto; got :$(threads)."
         ))
-        # The bandit may route this campaign to threaded execution, so members
+        # The planner may route this campaign to threaded execution, so members
         # must be isolated exactly as in the fixed-thread parallel path below:
         # a per-member deepcopy inside the worker replaces run_simulation's own
         # isolate_state copy (cost-equivalent when the route is serial, required
@@ -373,20 +372,18 @@ function _run_constellation_members(args::SimulationConfiguration, member_config
         # Each ensemble member propagates one satellite, so the routed workload
         # is single-sat per sample regardless of the constellation size.
         features = campaign_route_features(args; samples=length(member_configs), n_sats=1)
-        state = route_state === nothing ? campaign_outer_route_state() : route_state
         tuning = route_tuning === nothing ? _campaign_route_tuning() : route_tuning
         return _run_campaign_adaptive(
             run_member_isolated,
             1:length(member_configs);
             fail_fast=fail_fast,
             features=features,
-            state=state,
             tuning=tuning
         )
     end
-    if !(route_state === nothing && route_tuning === nothing)
+    if route_tuning !== nothing
         throw(ArgumentError(
-            "run_constellation_ensemble route_state/route_tuning are only consulted with threads=:auto."
+            "run_constellation_ensemble route_tuning is only consulted with threads=:auto."
         ))
     end
     spec = MonteCarloSpec(seeds=1:length(member_configs), threads=threads, fail_fast=fail_fast)

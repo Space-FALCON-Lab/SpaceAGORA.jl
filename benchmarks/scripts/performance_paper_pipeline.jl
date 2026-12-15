@@ -175,7 +175,6 @@ function run_mode(
     report_path = joinpath(mode_outdir, "runtime_report_$(config.profile.name)_$(mode)_$(stamp).md")
     plot_stamp = "$(mode)_$(stamp)"
     hw = _runtime_hardware_snapshot()
-    inner_hint_layer_df = _inner_hint_layer_report_df(config.profile, hw)
     plot_paths = generate_runtime_plots(
         mode_outdir,
         config.profile,
@@ -185,7 +184,6 @@ function run_mode(
         orbit_summary_df,
         entry_duration_summary_df;
         split_gate_df=split_gate_df,
-        inner_hint_layer_df=inner_hint_layer_df,
         density_backend_breakdown_df=density_backend_breakdown_df
     )
 

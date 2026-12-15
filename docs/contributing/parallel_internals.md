@@ -20,30 +20,27 @@ The parallel runtime is controlled along these axes:
 | RHS execution mode | `auto`, `serial`, `satellite`, `per_satellite`, `flat` | `SPACEAGORA_RHS_EXECUTION_MODE` | The dominant threading strategy of the right-hand side |
 | Inner scheduler | `static`, `dynamic` | `SPACEAGORA_PARALLEL_POLICY_INNER_SCHEDULER` | Fixed worker assignment or dynamic work stealing |
 | Adaptive policy | `0`, `1` | `SPACEAGORA_PARALLEL_POLICY_ADAPTIVE` | Lets measured run times adjust worker counts and route choices |
-| Persistent hints | `0`, `1` | `SPACEAGORA_PARALLEL_POLICY_PERSISTENT_HINTS` | Reuses measured policy choices across repeated runs when state persistence is on |
 
-`SPACEAGORA_PERF_PARALLEL_BACKEND` and `SPACEAGORA_PERF_OUTER_ROUTE_ADAPTIVE`
-are read only by the benchmark harness
-(`benchmarks/studies/performance_runtime_analysis/`); a profile sets them for
+`SPACEAGORA_PERF_PARALLEL_BACKEND` is read only by the benchmark harness
+(`benchmarks/studies/performance_runtime_analysis/`); a profile sets it for
 it. The package itself takes the outer route from the campaign runners'
 keywords.
 
 On a machine with many cores running a multi-satellite campaign, start with
 `auto` outer routing, `auto` inner modes and the default `auto` RHS execution
-mode. Turn on the adaptive policy and persistent hints for repeated
-performance studies only after checking the results against a forced serial
-run.
+mode. Check the results against a forced serial run before using them in a
+performance study.
 
 ## Parallel profiles
 
 A profile is a named bundle of the settings above, defined in
 `src/orchestration/parallel/routing/profile_definitions.jl`.
 `SolverConfig(parallel=true)` runs under `R7`. Apply a profile explicitly with
-`SpaceAGORA.ParallelProfiles.with_parallel_profile(f, "R6")`, or with
-`ParallelConfig(profile="R6")` in a `SimulationEngineConfig`; both expand the
+`SpaceAGORA.ParallelProfiles.with_parallel_profile(f, "R7")`, or with
+`ParallelConfig(profile="R7")` in a `SimulationEngineConfig`; both expand the
 whole bundle. Setting `SPACEAGORA_PARALLEL_PROFILE` on its own does not apply
-a profile. Alone it only names the persisted policy state files and, for
-`R0`, forces a serial right-hand side.
+a profile. Alone it only names the profile in the telemetry and, for `R0`,
+forces a serial right-hand side.
 
 | Profile | Outer route | Inner modes | What it adds |
 |---|---|---|---|
@@ -52,10 +49,12 @@ a profile. Alone it only names the persisted policy state files and, for
 | `R1_b` | process | off | Outer parallelism only, on worker processes |
 | `R2` | serial | auto | Inner parallelism only |
 | `R3` | auto | auto | Heuristic outer route with static inner widths |
-| `R4` | auto, adaptive | auto | The outer-route bandit and the adaptive inner policy |
-| `R5` | auto, adaptive | auto | R4 plus persistent hints and the measured-reward width chooser |
-| `R6` | auto, adaptive | auto | R5 plus `SPACEAGORA_PARALLEL_POLICY_V2` |
-| `R7` | auto, adaptive | auto | R6 plus `SPACEAGORA_CAMPAIGN_PLANNER=predictive` |
+| `R7` | auto, adaptive | auto | Campaigns start on threads and a process pool only when it earns its startup (see below), and `SPACEAGORA_PARALLEL_POLICY_V2` |
+
+`R4`, `R5` and `R6`, the earlier adaptive generations (the outer-route bandit,
+persistent hints with a measured-reward width chooser, and the V2 switch on
+top of them), were removed together with those layers. Measurements recorded
+under them stay valid as history but cannot be reproduced from this source.
 
 Pre-solve RHS plan calibration is not part of any profile. It runs, unless
 `SPACEAGORA_RHS_CALIBRATE=off`, on every run with more than one inner thread,
@@ -63,32 +62,25 @@ some dynamic effectors and at least two active spacecraft
 (`_calibrate_rhs_plan_if_needed!` in `engine/rhs_calibration.jl`), and reuses
 a cached result when one exists.
 
-### R6: the revised policy
+### The V2 switch
 
-Everything `R6` changes sits behind one switch,
-`SPACEAGORA_PARALLEL_POLICY_V2`, so that with the switch off it is exactly
-`R5`, and a paired comparison of the two measures the switch alone. Under the
-switch:
+`R7` sets `SPACEAGORA_PARALLEL_POLICY_V2`; the static profiles leave it off, so
+a paired comparison of `R3` against `R7` includes the switch. Under it:
 
-- A Monte Carlo campaign goes to the outer route that finishes it in fewer
+- A Monte Carlo campaign defaults to the outer route that finishes it in fewer
   rounds of concurrent samples. The process route counts its affordable
   workers plus the coordinator's spare threads, which it also fills with
   samples (mixed dispatch; `SPACEAGORA_PARALLEL_MIXED_DISPATCH=0` turns that
   off); the threads route counts the thread budget. `SPACEAGORA_PERF_PROCS`
-  caps the pool. A tie goes to the process route, and the router then spends
-  two campaigns measuring the other route; that is the only trial it forces.
-  Otherwise it does not spend campaigns trying the other route and switches
-  only on history it already holds. With mixed dispatch off, the process route
-  wins when its workers match or exceed the thread budget. A campaign too small
-  to amortize a dispatch round stays on threads, and native GRAM point density
-  takes the process route, as it does without the switch.
+  caps the pool. A campaign too small to amortize a dispatch round stays on
+  threads, and native GRAM point density takes the process route, as it does
+  without the switch.
 - The process pool is sized by memory as well as cores. Each worker is
   charged the coordinator's own resident set (never under 2 GiB) plus a
   per-spacecraft term for native GRAM (2 MiB by default, nothing for the
   offline surrogate), against the machine's memory or its cgroup limit, less
   a reserve and less what the coordinator already holds. The process route is
-  offered only when at least two workers fit, and the split ladder stops at
-  the number that fit. `SPACEAGORA_MEMORY_BUDGET_GB`,
+  offered only when at least two workers fit. `SPACEAGORA_MEMORY_BUDGET_GB`,
   `SPACEAGORA_PERF_WORKER_MEMORY_GB` and `SPACEAGORA_GRAM_SAT_MEMORY_MB`
   override the three terms. The per-spacecraft default comes from short
   missions that did not return their solutions
@@ -96,57 +88,38 @@ switch:
   longer missions, denser saving or samples that return their solutions it
   can be too low, so on a tight memory budget measure a worker and set the
   overrides.
-- On the threads route, the outer split width is learned by racing the
-  candidate widths inside the first campaign of a new workload, with at least
-  three samples per worker per width (`_SPLIT_RACE_ROUNDS`). A campaign too
-  small to race, and every process or mixed campaign, takes the widest split.
-  Widths are never explored one per campaign.
 - A cached "the heuristic won" verdict from RHS plan calibration is honoured
   on long solves instead of re-running the sweep in every process.
-- Callback and effector widths take the static `min(items, budget)`. The
-  density callback also gets a short pre-solve width sweep, and a narrower
-  width is pinned only if it beats the static one by the calibration margin.
+- Callback and effector widths take the static `min(items, budget)`, and an
+  inner split nested under an outer split is declined when its budget cannot
+  cover the items. The density callback also gets a short pre-solve width
+  sweep, and a narrower width is pinned only if it beats the static one by the
+  calibration margin.
 - The coordinator collects garbage before dispatching a campaign, so a
   threaded campaign's heap does not stall the next campaign's process
   dispatch.
 
-Whether `R6` is faster than `R5` depends on the workload, the launch
-configuration and the machine; the lab's recorded comparisons include slower
-cases as well as faster ones. Compare the routes for your workload and
+Whether these are faster than the static profiles depends on the workload, the
+launch configuration and the machine; the lab's recorded comparisons include
+slower cases as well as faster ones. Compare the routes for your workload and
 machine with `scripts/calibration/paired_profile_probe.jl` and
 `scripts/calibration/paired_campaign_probe.jl --src-runner --profile=full`,
 and keep the source revision, configuration, calibration state, the cold or
 warm distinction and the run records with any timing you report. Use paired
 measurements and their observed spread rather than a single number.
 
-### R7: the predictive planner
+### R7: threads first, a process pool when it earns its startup
 
-`R7` is `R6` with the campaign route chosen by a predictive planner instead of
-the bandit. The planner scores the candidate routes for the campaign in front
-of it (its sample count, spacecraft count, force model and mission length)
-against per-machine calibration constants, and dispatches the route it prices
-as cheapest. The plan is chosen before the first sample. The dispatch guard
-can then narrow a mixed plan: it closes consumers before their next job,
-without interrupting a running sample or starting a second dispatch. The
-[planner and guard contract](../architecture/predictive_routing_r7.md#the-guard)
-explains those conditions and the route switch, which is off by default.
-`SPACEAGORA_CAMPAIGN_PLANNER` (`bandit`, the default, or `predictive`) is the
-only difference between `R6` and `R7`, so a paired run of the two measures the
-planner and nothing else.
-
-The calibration constants are created automatically on the first
-`parallel=true` run on a machine, or explicitly with
-
-```bash
-julia --project=. --threads=<T> scripts/calibration/calibrate_machine.jl
-```
-
-run once per machine, at the thread count you intend to simulate at. It writes
-`output/parallel_policy_state/cost_constants_<fingerprint>.toml`, which every
-later run on that machine reads instead of measuring anything itself. `R7`
-applied through a profile, without the flag, does not calibrate; it then
-prices the routes with no model of contention, so run the script before
-comparing `R7` with `R6` on a new machine.
+`R7` runs a campaign's first wave of samples on this process's threads, one
+sample per thread. From that wave's rate it prices the rest of the campaign on
+threads. If that time is at least three times what starting the process pool
+costs, the pool starts in the background and its workers join the same queue.
+After every worker has finished a sample, the mixed rate over one more round is
+compared with the threads-only rate, and the pool is withdrawn if it is more
+than 10% slower. Short campaigns therefore never pay for a pool. The decision
+uses only this campaign's own measurements; nothing is calibrated per machine or
+persisted between runs. The dispatcher is
+`src/orchestration/simulation/campaigns/earned_dispatch.jl`.
 
 ## Environment variables
 
@@ -227,10 +200,8 @@ and thermal samples, quaternion projection) add no saves of their own.
 ## Adaptive campaign routing (`threads=:auto`)
 
 `parallel=true` passes `threads=:auto` to the campaign runners under `R7`.
-Passed directly, without the flag, `threads=:auto` uses the campaign planner
-the environment selects: `SPACEAGORA_CAMPAIGN_PLANNER`, by default the
-outer-route bandit `SpaceAGORA.ParallelProfiles.select_outer_route!`, which
-keeps runtime statistics per workload signature. In the fragment below,
+Passed directly, without the flag, `threads=:auto` uses the same dispatcher
+(see the R7 section above). In the fragment below,
 `make_config_for_seed` and `args` stand for your own configuration code:
 
 ```julia
@@ -250,18 +221,9 @@ result = run_constellation_ensemble(args; threads=:auto, return_solution=true)
 `SpaceAGORA.SimulationCampaigns.campaign_route_features` describes the
 campaign shape (sample count, satellites per sample, density-model family,
 mission length); its `SimulationConfiguration` method derives those fields
-from the configuration. After every campaign the runner records per-sample
-success and amortized wall-clock time with
-`SpaceAGORA.ParallelProfiles.record_outer_route_feedback!`, so later campaigns
-of the same shape can adapt their choice. What they choose depends on the
-workload, host load and available history; nothing guarantees convergence to
-the fastest route. The history accumulates in the process-global
-`SpaceAGORA.SimulationCampaigns.campaign_outer_route_state()`. Inspect it with
-`SpaceAGORA.ParallelProfiles.outer_route_stats_snapshot`, reset it with
-`SpaceAGORA.ParallelProfiles.reset_outer_route_state!`, or pass an isolated
-`SpaceAGORA.ParallelProfiles.OuterRouteState()` through `route_state` (useful
-for tests and one-off studies). These names are internal: they are not
-exported and may change without notice.
+from the configuration. What the dispatcher does depends on the workload
+and the machine; nothing guarantees it picks the fastest route. These
+names are internal: they are not exported and may change without notice.
 
 While the adaptive route runs threaded workers, the runner sets
 `SPACEAGORA_OUTER_PARALLEL_ACTIVE=1` and, unless you exported one yourself, an
@@ -269,8 +231,7 @@ While the adaptive route runs threaded workers, the runner sets
 threading and the outer campaign split the thread pool instead of
 oversubscribing it. A nested adaptive campaign (an `:auto` campaign running
 inside another campaign's worker, where `SPACEAGORA_OUTER_PARALLEL_ACTIVE` is
-already set) yields to the enclosing split: it runs serially and records no
-feedback, so contended timings never enter the shared route statistics.
+already set) yields to the enclosing split: it runs serially.
 
 The spherical-harmonics gravity SIMD batch runs on every right-hand-side
 evaluation rather than once per sample, and its own nested worker batch
@@ -278,25 +239,6 @@ contends with outer workers. It therefore runs serially whenever outer
 parallelism is active. `SPACEAGORA_HARMONICS_BATCH_ALLOW_WITH_OUTER=1` lets it
 split the thread budget with the outer workers; set it only after measuring
 that this is faster for your workload.
-
-## Persistent performance hints
-
-Persistent hints let the adaptive inner scheduler record wall-clock
-measurements and reuse them on later calls, which saves calibration on the
-second and later runs. The state file defaults to
-`output/parallel_policy_state/inner_policy_state_<profile>_<machine>_t<threads>.toml`
-under the working directory; set a fixed path to keep the hints across Julia
-sessions and working directories:
-
-```bash
-export SPACEAGORA_PARALLEL_POLICY_STATE_PATH=/path/to/hints.toml
-export SPACEAGORA_PARALLEL_POLICY_PERSISTENT_HINTS=1
-export SPACEAGORA_PARALLEL_POLICY_STATE_PERSIST=1
-export SPACEAGORA_PARALLEL_POLICY_MEASURED_REWARD=1
-```
-
-`SPACEAGORA_PARALLEL_POLICY_STATE_RESET=1` discards the accumulated hints and
-restarts calibration.
 
 ## Auditing active controls
 
@@ -336,13 +278,3 @@ allocations with it on, on the same warmed-up workload; the correctness tests
 do not measure its effect on run time. Set the value to `"0"` or remove the
 variable to restore the default. As with the other runtime controls, set it
 before the simulation starts.
-
-## Regret guard (off by default)
-
-`SPACEAGORA_POLICY_REGRET_GUARD=1` freezes the process to the baseline plan once
-the policy-chosen plan's measured cost exceeds the caller-supplied baseline
-prediction by more than `SPACEAGORA_POLICY_REGRET_MARGIN` (relative, required
-when the guard is on; no default) after `SPACEAGORA_POLICY_REGRET_MIN_SOLVES`
-solves (default 3). The rule uses the minimum sample, so one cold or JIT-slowed
-solve cannot fire it. The firing is recorded in
-`ParallelPolicy.regret_guard_snapshot()`. Source: `regret_guard.jl`.

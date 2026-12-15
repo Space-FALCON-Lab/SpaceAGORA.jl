@@ -592,6 +592,41 @@ end
     withenv_plan("SPACEAGORA_RHS_REDUCTION_MIN_SATS_PER_WORKER" => "64") do
         @test RHSDA_SE._rhs_reduction_min_sats_per_worker() == 64
     end
+
+    # The floor only governs the reduction that is its own region. A harmonics-only
+    # stack reduces inside its fused slice, so it never opens that region and the
+    # floor cannot move it (4096 spacecraft, degree 50 vacuum, 16 threads measured
+    # 1.08 with the serial default, which no code path explains).
+    n = 37
+    planet = Earth()
+    gravity_file = joinpath(normpath(joinpath(@__DIR__, "..", "..", "..")),
+        "data", "planets", "gravity", "EarthGGM05C.csv")
+    plan = (
+        mode=:flat_constellation_effector_queue, allotment=max(2, Threads.nthreads()),
+        scheduler=:static, dominant_axis=:flat_effector, policy_applied=false,
+        effector_decision=(use_threads=false, allotment=1, mode=:off, policy_applied=false),
+    )
+    function opened_regions(effectors, floor)
+        args = _rhs_direct_assembly_config(n_sats=n, effectors=effectors)
+        u = RHSDA_SE.build_initial_conditions(args)
+        p = ODEParams(n_sats=n, args=args)
+        p.is_active .= true
+        p.shared_buffers.rhs_region_tuning[] = true
+        withenv_plan("SPACEAGORA_RHS_REDUCTION_MIN_SATS_PER_WORKER" => floor) do
+            RHSDA_SE._spacecraft_dynamics_flat_constellation_effector_queue!(
+                fill!(zero(u), 99.0), u, p, 30.0, plan; rhs_kind=:full)
+        end
+        return keys(p.shared_buffers.rhs_region_tuners)
+    end
+    harmonics = (GravitationalHarmonicsModel(6, 6, gravity_file, planet),)
+    for floor in (nothing, "1")
+        @test :rhs_flat_reduce ∉ opened_regions(harmonics, floor)
+    end
+    unfused = (InverseSquaredGravityModel(),)
+    @test :rhs_flat_reduce ∉ opened_regions(unfused, nothing)
+    @test :rhs_flat_reduce ∈ opened_regions(unfused, "1")
+    SpaceAGORA.SimulationModel.ParallelPolicy._destroy_persistent_foreach_scope!(
+        SpaceAGORA.SimulationModel.ParallelPolicy._active_policy_scope_id())
 end
 
 # SPACEAGORA_HARMONICS_BATCH_SPIN_BARRIER: 1/0 force the barrier, `auto` (the

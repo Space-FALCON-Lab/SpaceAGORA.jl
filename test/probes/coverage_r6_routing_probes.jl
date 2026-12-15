@@ -94,38 +94,26 @@ end
 
 @testset "R6 coverage: GRAM process-batch gates" begin
     GPB = _R6_CB
-    withenv("SPACEAGORA_GRAM_PROCESS_POOL_THRESHOLD" => nothing) do
-        @test GPB._gram_process_pool_threshold() == 64
-    end
-    withenv("SPACEAGORA_GRAM_PROCESS_POOL_THRESHOLD" => "abc") do
-        @test GPB._gram_process_pool_threshold() == 64
-    end
-    withenv("SPACEAGORA_GRAM_PROCESS_POOL_THRESHOLD" => "0") do
-        @test GPB._gram_process_pool_threshold() == 1
-    end
-    withenv("SPACEAGORA_GRAM_PROCESS_POOL_THRESHOLD" => "7") do
-        @test GPB._gram_process_pool_threshold() == 7
-    end
-    withenv("SPACEAGORA_GRAM_PROCESS_POOL" => "off", "SPACEAGORA_OUTER_PARALLEL_ACTIVE" => nothing) do
-        @test !GPB._gram_process_pool_enabled(1024)
+    withenv_plan("SPACEAGORA_GRAM_PROCESS_POOL" => "off") do
+        @test !GPB._gram_process_pool_enabled()
     end
     # Nested inside an outer process split the pool always declines.
-    withenv("SPACEAGORA_GRAM_PROCESS_POOL" => "on", "SPACEAGORA_OUTER_PARALLEL_ACTIVE" => "1") do
-        @test !GPB._gram_process_pool_enabled(1024)
+    withenv_plan("SPACEAGORA_GRAM_PROCESS_POOL" => "on"; outer_active=true) do
+        @test !GPB._gram_process_pool_enabled()
     end
     if GPB.ParallelProcess !== nothing
-        withenv("SPACEAGORA_GRAM_PROCESS_POOL" => "on", "SPACEAGORA_OUTER_PARALLEL_ACTIVE" => nothing) do
-            @test GPB._gram_process_pool_enabled(1)
+        withenv_plan("SPACEAGORA_GRAM_PROCESS_POOL" => "on") do
+            @test GPB._gram_process_pool_enabled()
         end
-        withenv("SPACEAGORA_GRAM_PROCESS_POOL" => "auto", "SPACEAGORA_OUTER_PARALLEL_ACTIVE" => nothing,
-                "SPACEAGORA_GRAM_PROCESS_POOL_THRESHOLD" => "8") do
-            @test GPB._gram_process_pool_enabled(8)
-            @test !GPB._gram_process_pool_enabled(7)
+        # Under auto the callback's trial decides, not the caller.
+        withenv_plan("SPACEAGORA_GRAM_PROCESS_POOL" => "auto") do
+            @test !GPB._gram_process_pool_enabled()
+            @test GPB._gram_process_pool_enabled(true)
         end
     end
     # A non-GRAM density model is never a service candidate, whatever the mode.
     _, p_gpb, _ = _r6_fixture()
-    withenv("SPACEAGORA_GRAM_PROCESS_POOL" => "on", "SPACEAGORA_OUTER_PARALLEL_ACTIVE" => nothing) do
+    withenv_plan("SPACEAGORA_GRAM_PROCESS_POOL" => "on") do
         @test !GPB._rhs_density_service_candidate(p_gpb, 4)
         @test !GPB._rhs_density_service_candidate(p_gpb, 0)
     end
@@ -133,40 +121,10 @@ end
 
 @testset "R6 coverage: RHS calibration buckets, env guards and store parsing" begin
     for (n, bucket) in ((1, "1"), (3, "2_4"), (6, "5_8"), (12, "9_16"), (20, "17_32"),
-                        (40, "33_64"), (100, "65_128"), (200, "129_256"), (300, "257p"))
+                        (40, "33_64"), (100, "65_128"), (200, "129_256"), (257, "257"), (1024, "1024"), (4096, "4096"))
         @test _R6_SE._calib_sat_bucket(n) == bucket
     end
 
-    withenv("SPACEAGORA_RHS_CALIBRATE_OVERRIDE_MARGIN" => "x") do
-        @test_throws ArgumentError _R6_SE._rhs_calibrate_override_margin()
-    end
-    withenv("SPACEAGORA_RHS_CALIBRATE_TIE_MARGIN" => "x") do
-        @test_throws ArgumentError _R6_SE._rhs_calibrate_tie_margin()
-    end
-    withenv("SPACEAGORA_RHS_CALIBRATE_MIN_SOLVE_S" => "x") do
-        @test_throws ArgumentError _R6_SE._rhs_calibrate_min_solve_seconds()
-    end
-    withenv("SPACEAGORA_RHS_CALIBRATE_REVERIFY_SHARE" => "x") do
-        @test_throws ArgumentError _R6_SE._rhs_calibrate_reverify_share()
-    end
-    withenv("SPACEAGORA_RHS_CALIBRATE_REVERIFY_SHARE" => "-0.5") do
-        @test _R6_SE._rhs_calibrate_reverify_share() == 0.0
-    end
-    withenv("SPACEAGORA_RHS_CALIBRATE_REVERIFY_SHARE" => "0.25") do
-        @test _R6_SE._rhs_calibrate_reverify_share() == 0.25
-    end
-    withenv("SPACEAGORA_RHS_CALIBRATE_SCORE" => "best") do
-        @test _R6_SE._rhs_calibrate_score_statistic() === :min
-    end
-    withenv("SPACEAGORA_RHS_CALIBRATE_SCORE" => "bogus") do
-        @test_throws ArgumentError _R6_SE._rhs_calibrate_score_statistic()
-    end
-    withenv("SPACEAGORA_RHS_CALIBRATE_HEURISTIC_VOTES" => "abc") do
-        @test _R6_SE._rhs_calibrate_heuristic_votes_needed() == 3
-    end
-    withenv("SPACEAGORA_RHS_CALIBRATE_HEURISTIC_VOTES" => "0") do
-        @test _R6_SE._rhs_calibrate_heuristic_votes_needed() == 1
-    end
     withenv("SPACEAGORA_RHS_CALIBRATE_SCHEDULERS" => "dynamic, static") do
         @test _R6_SE._rhs_calibrate_schedulers() == Symbol[:dynamic, :static]
     end
@@ -212,7 +170,7 @@ end
             "  7,",
             "  { mode = \"satellite_batch\" },",
             "  { signature = \"r6cov_row\", mode = \"flat_constellation_effector_queue\", allotment = 2, " *
-                "scheduler = \"static\", elapsed_mean_ns = 1234.0, solve_ns = 5.0e9, plan_votes = 2 },",
+                "scheduler = \"static\", elapsed_mean_ns = 1234.0, solve_ns = 5.0e9, plan_votes = 2 },   # plan_votes: removed field, still loads",
             "  { signature = \"r6cov_heur\", mode = \"heuristic\", allotment = 1, heuristic_votes = 3 },",
             "]",
         ], "\n") * "\n")
@@ -223,8 +181,7 @@ end
             @test plan !== nothing && plan !== :heuristic
             @test plan.mode === :flat_constellation_effector_queue
             @test plan.allotment == 2
-            @test _R6_SE._rhs_calib_heuristic_votes("r6cov_heur") == 3
-            @test _R6_SE._rhs_calib_heuristic_votes("r6cov_row") == 0
+            @test _R6_SE._rhs_calib_lookup("r6cov_heur") === :heuristic
             @test _R6_SE._rhs_calib_lookup("no_such_signature") === nothing
             # A re-pin keeps the shape's solve length and restarts the honoured clock.
             _R6_SE._rhs_calib_store!("r6cov_row", plan, 999.0; sweep_ns = 10.0)
@@ -253,17 +210,7 @@ end
     effs = args_v.dynamics_model.dynamic_effectors
     dir = mktempdir()
     try
-        withenv(
-            "SPACEAGORA_RHS_CALIBRATE" => "force",
-            "SPACEAGORA_RHS_CALIBRATE_N_WARMUP" => "1",
-            "SPACEAGORA_RHS_CALIBRATE_N_TIMED" => "2",
-            "SPACEAGORA_RHS_CALIBRATE_INTERLEAVE" => "1",
-            "SPACEAGORA_RHS_CALIBRATE_SCORE" => "min",
-            "SPACEAGORA_RHS_CALIBRATE_OVERRIDE_MARGIN" => "0.0",
-            "SPACEAGORA_HARMONICS_BATCH_MIN_SATS_PER_WORKER" => "1",
-            "SPACEAGORA_RHS_CALIBRATION_PATH" => joinpath(dir, "sweep.toml"),
-            "SPACEAGORA_PARALLEL_POLICY_V2" => nothing,
-        ) do
+        withenv_plan("SPACEAGORA_RHS_CALIBRATE" => "force", "SPACEAGORA_RHS_CALIBRATE_N_WARMUP" => "1", "SPACEAGORA_RHS_CALIBRATE_N_TIMED" => "2", "SPACEAGORA_HARMONICS_BATCH_MIN_SATS_PER_WORKER" => "1", "SPACEAGORA_RHS_CALIBRATION_PATH" => joinpath(dir, "sweep.toml"); adaptive = false) do
             _r6_reset_calib_cache!()
             # The sweep itself, verbose: the ladder print-out and the ranking.
             plan, elapsed, verdict, rival_ns, rival_plan = _R6_SE._run_rhs_sweep!(p_v, u_v, effs, true, args_v)
@@ -285,21 +232,19 @@ end
                 sig = _R6_SE._rhs_calib_signature(p_v, effs, args_v.environment_model.density_model)
                 @test _R6_SE._rhs_calib_lookup(sig) !== nothing
                 @test isfile(joinpath(dir, "sweep.toml"))
-                # A verdict whose solve length was never recorded (solve_ns 0
-                # reads as "sweep regime") is re-verified on the next solve: the
-                # second call may sweep again or honour the entry, but the store
-                # keeps an entry for the shape either way.
+                # The second call may sweep again or honour the entry, but the
+                # store keeps an entry for the shape either way.
                 p_v.shared_buffers.rhs_plan_override[] = nothing
                 _R6_SE._calibrate_rhs_plan_if_needed!(p_v, u_v, args_v)
                 second_override = p_v.shared_buffers.rhs_plan_override[]
                 @test second_override === nothing ||
                       second_override.mode in (:satellite_batch, :flat_constellation_effector_queue)
                 @test _R6_SE._rhs_calib_lookup(sig) !== nothing
-                # Stamp a short measured solve on the entry: in auto mode a short
-                # solve honours whatever verdict is cached, with no sweep (force
+                # In auto mode a fresh verdict is honoured with no sweep (force
                 # mode, used above to make the sweep run, never honours one).
                 lock(_R6_SE._rhs_calib_lock) do
-                    _R6_SE._rhs_calib_cache[sig]["solve_ns"] = 0.5e9
+                    _R6_SE._rhs_calib_cache[sig]["honoured_ns"] = 0.0
+                    _R6_SE._rhs_calib_cache[sig]["sweep_ns"] = 1.0e9
                 end
                 cached = _R6_SE._rhs_calib_lookup(sig)
                 p_v.shared_buffers.rhs_plan_override[] = nothing
@@ -398,21 +343,15 @@ end
     args_c, p_c, u_c = _r6_fixture(n_sats = 8, mission_time = 3600.0)
     dir = mktempdir()
     try
-        withenv(
-            "SPACEAGORA_PARALLEL_POLICY_V2" => "1",
-            "SPACEAGORA_CALLBACK_WIDTH_CALIBRATE" => "1",
-            "SPACEAGORA_CALLBACK_WIDTH_CALIBRATE_MIN_STEPS" => "0",
-            "SPACEAGORA_CALLBACK_WIDTH_CALIBRATE_N_TIMED" => "2",
-            "SPACEAGORA_RHS_CALIBRATION_PATH" => joinpath(dir, "cbw.toml"),
-        ) do
+        withenv_plan("SPACEAGORA_CALLBACK_WIDTH_CALIBRATE" => "1", "SPACEAGORA_CALLBACK_WIDTH_CALIBRATE_MIN_STEPS" => "0", "SPACEAGORA_CALLBACK_WIDTH_CALIBRATE_N_TIMED" => "2", "SPACEAGORA_RHS_CALIBRATION_PATH" => joinpath(dir, "cbw.toml")) do
             @test _R6_SE._callback_width_calibrate_enabled()
             @test _R6_SE._callback_width_n_timed() == 2
             @test _R6_SE._callback_width_min_steps() == 0.0
             @test _R6_SE._callback_width_candidates(1) == [1]
             @test _R6_SE._callback_width_candidates(6) == [1, 2, 4, 6]
-            @test _R6_SE._choose_callback_width(Dict(1 => 10.0, 2 => 4.0), 2, 0.1) == 0
-            @test _R6_SE._choose_callback_width(Dict(1 => 4.0, 2 => 10.0), 2, 0.1) == 1
-            @test _R6_SE._choose_callback_width(Dict(1 => 4.0), 2, 0.1) == 1
+            @test _R6_SE._choose_callback_width(Dict(1 => 10.0, 2 => 4.0), 2) == 2
+            @test _R6_SE._choose_callback_width(Dict(1 => 4.0, 2 => 10.0), 2) == 1
+            @test _R6_SE._choose_callback_width(Dict(1 => 4.0), 2) == 1
             @test _R6_SE._estimated_accepted_steps(p_c) > 0.0
             _R6_SE._initialize_runtime_env_config!(p_c)
             penv = p_c.shared_buffers.policy_env_config[]
@@ -433,13 +372,12 @@ end
     end
 end
 
-@testset "R6 coverage: lock width cap and identification inside a solve" begin
+@testset "R6 coverage: identification inside a solve" begin
     args_s, _, _ = _r6_fixture(mission_time = 60.0)
     dir = mktempdir()
     try
         withenv(
             "SPACEAGORA_RHS_CALIBRATE" => "off",
-            "SPACEAGORA_RHS_LOCK_WIDTH_CAP" => "1",
             "SPACEAGORA_RHS_IDENTIFY" => "1",
             "SPACEAGORA_RHS_IDENTIFY_ROUNDS" => "2",
             "SPACEAGORA_RHS_IDENTIFY_MIN_RATIO" => "0.001",
@@ -447,7 +385,6 @@ end
             "SPACEAGORA_HARMONICS_BATCH_MIN_SATS_PER_WORKER" => "1",
             "SPACEAGORA_RHS_CALIBRATION_PATH" => joinpath(dir, "solve.toml"),
         ) do
-            @test _R6_SE._rhs_lock_width_cap_enabled()
             @test_nowarn run_simulation(args_s)
             @test !isfile(joinpath(dir, "solve.toml"))
         end
@@ -456,59 +393,13 @@ end
     end
 end
 
-@testset "R6 coverage: campaign route state path, persistence and density families" begin
-    tn = Base.Threads.nthreads()
-    withenv("SPACEAGORA_OUTER_ROUTE_STATE_PATH" => nothing, "SPACEAGORA_PARALLEL_PROFILE" => "R6",
-            "SPACEAGORA_PERF_MACHINE_LABEL" => "r6cov") do
-        path = _R6_SC.campaign_route_state_path()
-        @test isabspath(path)
-        @test occursin("outer_route_state_", basename(path))
-        @test occursin("r6cov", basename(path))
-        @test endswith(basename(path), "_t$(tn).toml")
-    end
-    withenv("SPACEAGORA_OUTER_ROUTE_STATE_PATH" => joinpath("rel", "state.toml")) do
-        path = _R6_SC.campaign_route_state_path()
-        @test isabspath(path)
-        @test endswith(path, joinpath("rel", "state.toml"))
-    end
-
-    dir = mktempdir()
-    st = _R6_PP.OuterRouteState()
-    try
-        bad = joinpath(dir, "bad.toml")
-        write(bad, "not = [toml\n")
-        withenv("SPACEAGORA_PARALLEL_POLICY_STATE_PERSIST" => "1", "SPACEAGORA_OUTER_ROUTE_STATE_PATH" => bad) do
-            _R6_SC.reset_campaign_route_state_persistence!()
-            @test _R6_SC.ensure_campaign_route_state_loaded!(st) === nothing   # malformed: cold start
-            @test _R6_SC.ensure_campaign_route_state_loaded!(st) === nothing   # loaded once per process
-        end
-        good = joinpath(dir, "good.toml")
-        feat = _R6_SC.campaign_route_features(samples = 8, n_sats = 1, density_family = "none", mission_time_s = 60.0)
-        _R6_PP.record_outer_route_feedback!(st, feat; route = :threads, successes = 8, failures = 0,
-                                            elapsed_success_s = 1.0, discard_cold_observation = false)
-        sig = _R6_PP.outer_route_signature(feat)
-        @test haskey(_R6_PP.outer_route_stats_snapshot(st, sig), :threads)
-        withenv("SPACEAGORA_PARALLEL_POLICY_STATE_PERSIST" => "1", "SPACEAGORA_OUTER_ROUTE_STATE_PATH" => good) do
-            @test _R6_SC.save_campaign_route_state(st) === nothing
-            @test isfile(good)
-            st2 = _R6_PP.OuterRouteState()
-            _R6_SC.reset_campaign_route_state_persistence!()
-            @test _R6_SC.ensure_campaign_route_state_loaded!(st2) === nothing
-            @test haskey(_R6_PP.outer_route_stats_snapshot(st2, sig), :threads)
-        end
-        withenv("SPACEAGORA_PARALLEL_POLICY_STATE_PERSIST" => "0") do
-            @test _R6_SC.save_campaign_route_state(st) === nothing
-        end
-    finally
-        _R6_SC.reset_campaign_route_state_persistence!()
-    end
-
+@testset "R6 coverage: campaign density families" begin
     surrogate = _R6_ENV.GRAMAtmosphereModelSurrogate(ExponentialAtmosphereModel(EARTH), "surrogate.toml", nothing)
     @test _R6_SC._campaign_density_family(surrogate) == "gram_surrogate"
     @test _R6_SC._campaign_density_family(ExponentialAtmosphereModel(EARTH)) == "exponential"
     @test _R6_SC._campaign_density_family(NoAtmosphereModel()) == "none"
     # Each shipped model family has its own route-signature label, so campaigns
-    # on different atmospheres never share route statistics.
+    # on different atmospheres never share a planner signature.
     @test _R6_SC._campaign_density_family(_R6_ENV.GRAMAtmosphereModel(Ref{Any}(nothing))) == "gram_point"
     @test _R6_SC._campaign_density_family(_R6_ENV.PolynomialFitAtmosphereModel([0.0, -1.0])) == "polyfit"
     @test _R6_SC._campaign_density_family(_R6_ENV.NRLMSISE00AtmosphereModel()) == "nrlmsise00"

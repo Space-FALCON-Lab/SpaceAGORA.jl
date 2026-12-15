@@ -52,8 +52,7 @@ end
         @test r_off === :threads
     end
     # With mixed dispatch on the rule counts rounds (mc_route_rounds): the pool
-    # wins outright when it saves a round and is the cold answer at a tie
-    # (which is then measured, see mc_route_tie_tests).
+    # wins outright when it saves a round and is the answer at a tie.
     rounds = PPr.mc_route_rounds(f, t_on)
     if n > 1 && rounds !== nothing
         @test r_on === (rounds.process <= rounds.threads ? :process : :threads)
@@ -76,11 +75,11 @@ end
 end
 
 @testset "MonteCarloResult carries the route it ran" begin
-    r = SCamp.run_monte_carlo(identity, 1:3; threads = 1)
+    r = SCamp.run_monte_carlo(identity, SCamp.MonteCarloSpec(seeds = 1:3, threads = 1))
     @test r.route === :none
     @test r.local_slots == 0
     if Base.Threads.nthreads() >= 2
-        r2 = SCamp.run_monte_carlo(identity, 1:4; threads = 2)
+        r2 = SCamp.run_monte_carlo(identity, SCamp.MonteCarloSpec(seeds = 1:4, threads = 2))
         @test r2.route === :threads
         @test r2.local_slots == 0
     end

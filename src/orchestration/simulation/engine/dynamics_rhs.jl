@@ -169,13 +169,12 @@ end
     # it records takes the solve's context lock -- under V2 one context is
     # captured at setup and shared by all of them, so a 32-spacecraft sample on
     # 12 threads contended on that lock ~1.5 million times per solve. The
-    # per-satellite EMA the observation maintains is read only by the shipped
-    # hint layer, which V2's static width rule never consults; the one reading
-    # V2 does use, the effector cost model, is fed from satellite 1 alone (see
+    # per-satellite observation feeds only the telemetry totals, which no
+    # width rule reads; the one reading V2 does use, the effector cost model, is
+    # fed from satellite 1 alone (see
     # below). Measured on B15 mcgrid_32sat_4mc, four concurrent samples at 12
     # threads, RHS route held fixed: 5.06 s per sample with the per-satellite
     # observation, 3.20 s for the same route without any policy observation.
-    # The shipped profiles keep the per-satellite observation.
     penv = _policy_env_config(p)
     needs_timing = effector_decision.policy_applied &&
         (penv === nothing || !penv.policy_v2 || sat_idx == 1)
@@ -2600,7 +2599,7 @@ function _prefill_environment_samples!(p, t::Float64, sc_state; atmosphere::Bool
         resize!(planet_lon, num_sats)
     end
 
-    decision = SimulationModel.SimulationCallbacks._density_callback_thread_decision(p.args, num_sats)
+    decision = SimulationModel.SimulationCallbacks._density_callback_thread_decision(p, p.args, num_sats)
     worker_allotment = decision.use_threads ? decision.allotment : 1
 
     # Whether the atmosphere half of this pass goes to the distributed density
@@ -2612,8 +2611,9 @@ function _prefill_environment_samples!(p, t::Float64, sc_state; atmosphere::Bool
     # the loop below already computes every satellite's planet frame before any
     # force is accumulated, so all N density queries for this evaluation are
     # available together, at the true stage state. Nothing is frozen or reused.
-    batch_atmosphere = atmosphere &&
-        SimulationModel.SimulationCallbacks._rhs_density_service_candidate(p, num_sats)
+    gram_route = atmosphere ?
+        SimulationModel.SimulationCallbacks._rhs_gram_prefill_route(p, num_sats) : :serial
+    batch_atmosphere = gram_route !== :serial
     # Analytic atmospheres shared by the whole constellation take one batched
     # density query after the planet frames are in (see
     # _uniform_light_density_model); everything else keeps the per-spacecraft
@@ -2649,7 +2649,7 @@ function _prefill_environment_samples!(p, t::Float64, sc_state; atmosphere::Bool
 
     if batch_atmosphere
         served = SimulationModel.SimulationCallbacks._rhs_density_service_fill!(
-            p, t, num_sats, planet_alt, planet_lat, planet_lon
+            p, t, num_sats, planet_alt, planet_lat, planet_lon; route=gram_route
         )
         if !served
             # Service declined or a worker failed. The planet frames above are
@@ -2779,21 +2779,23 @@ function _spacecraft_dynamics_flat_constellation_effector_queue!(
         return nothing
     end
 
+    # The prefilled samples stay marked valid through the assembly, whose heat
+    # rates read the same atmosphere the effectors did.
     try
         _accumulate_dynamic_effectors_flat_batch!(sc_state, p, t, dynamic_effectors, plan; partition=partition)
+        totals = p.shared_buffers.rhs_flat_effector_totals[]
+        _rhs_region(p, :rhs_assembly, plan.allotment) do w
+            SimulationModel.ParallelPolicy.threaded_foreach(length(sc_state), w) do i
+                _assemble_flat_satellite!(
+                    sc_du, sc_state, du_data, u_data, p, t, totals, spacecraft,
+                    debug_control, direct_stride, rhs_kind, i,
+                )
+            end
+        end
     finally
         if needs_planet_frame_prefill
             p.shared_buffers.rhs_planet_frame_prefilled[] = false
             p.shared_buffers.rhs_atmosphere_prefilled[] = false
-        end
-    end
-    totals = p.shared_buffers.rhs_flat_effector_totals[]
-    _rhs_region(p, :rhs_assembly, plan.allotment) do w
-        SimulationModel.ParallelPolicy.threaded_foreach(length(sc_state), w) do i
-            _assemble_flat_satellite!(
-                sc_du, sc_state, du_data, u_data, p, t, totals, spacecraft,
-                debug_control, direct_stride, rhs_kind, i,
-            )
         end
     end
     return nothing
@@ -2846,7 +2848,7 @@ end
                 sc_view,
                 i,
                 t;
-                use_buffered_density=false,
+                use_buffered_density=p.shared_buffers.rhs_atmosphere_prefilled[],
             )
             SimulationModel.DynamicsTranslational.assign_slow_translational_rhs!(
                 du_view,
@@ -2878,7 +2880,7 @@ end
                 sc_view,
                 i,
                 t;
-                use_buffered_density=false,
+                use_buffered_density=p.shared_buffers.rhs_atmosphere_prefilled[],
             )
             SimulationModel.DynamicsTranslational.assign_full_translational_rhs!(
                 du_view,
@@ -3558,7 +3560,7 @@ forward dynamics for the root accelerations and the joint accelerations.
     rw_torque_body = MVector{3, Float64}(0.0, 0.0, 0.0)
     mass_rate = _accumulate_control_effectors!(forces, torques, rw_torque_body, sc_view, p, sat_idx, t, debug_control)
     heat_rates = SimulationModel.SimulationCallbacks._compute_stage_heat_rates!(
-        p, sc_view, sat_idx, t; use_buffered_density=false,
+        p, sc_view, sat_idx, t; use_buffered_density=p.shared_buffers.rhs_atmosphere_prefilled[],
     )
     _assign_articulated_rhs!(du_view, sc_view, art, p, sat_idx, t, forces, torques, mass_rate, dynamic_effectors)
     _assign_heat_rate_derivative!(du_view.heat_loads, heat_rates)
@@ -3837,7 +3839,7 @@ Base.@propagate_inbounds function _spacecraft_full_rhs!(sc_du, sc_state, p, i, t
             sc_view,
             i,
             t;
-            use_buffered_density=false,
+            use_buffered_density=p.shared_buffers.rhs_atmosphere_prefilled[],
         )
 
         SimulationModel.DynamicsTranslational.assign_full_translational_rhs!(
@@ -3885,18 +3887,44 @@ function _spacecraft_dynamics_dispatch!(du::ComponentVector, u::ComponentVector,
     if use_rhs_batch
         _prefill_shared_body_samples!(p, t, sc_state, dynamic_effectors)
     end
-    if use_rhs_batch
-        minbatch = _rhs_batch_minbatch(p, length(spacecraft))
-        @batch minbatch=minbatch for i in eachindex(sc_state)
-            _spacecraft_full_rhs!(sc_du, sc_state, p, i, t, spacecraft, dynamic_effectors, effector_decision, debug_control)
+    atmosphere_prefilled = _density_service_prefill!(p, t, sc_state, dynamic_effectors)
+    try
+        if use_rhs_batch
+            minbatch = _rhs_batch_minbatch(p, length(spacecraft))
+            @batch minbatch=minbatch for i in eachindex(sc_state)
+                _spacecraft_full_rhs!(sc_du, sc_state, p, i, t, spacecraft, dynamic_effectors, effector_decision, debug_control)
+            end
+        else
+            @inbounds for i in eachindex(sc_state)
+                _spacecraft_full_rhs!(sc_du, sc_state, p, i, t, spacecraft, dynamic_effectors, effector_decision, debug_control)
+            end
         end
-    else
-        @inbounds for i in eachindex(sc_state)
-            _spacecraft_full_rhs!(sc_du, sc_state, p, i, t, spacecraft, dynamic_effectors, effector_decision, debug_control)
+    finally
+        if atmosphere_prefilled
+            p.shared_buffers.rhs_planet_frame_prefilled[] = false
+            p.shared_buffers.rhs_atmosphere_prefilled[] = false
         end
     end
     _apply_interlink_rhs!(du, u, p, t)
 end # function spacecraft_dynamics!
+
+# The per-satellite routes query the atmosphere inside each satellite's RHS, one
+# native GRAM call at a time, so neither the density service nor the in-process
+# clone pool sees a batch there. When one of them is this step's route
+# (`_rhs_gram_prefill_route`), hand it every satellite's query up front, as the
+# flat route does, and let the effectors read the buffered samples. Without this, the RHS router's switch from the flat route to
+# :satellite_batch sent every GRAM call back to the coordinator's one instance.
+function _density_service_prefill!(p, t::Float64, sc_state, dynamic_effectors)::Bool
+    needs_atmosphere = any(dynamic_effectors) do eff
+        _wrench_method_available(eff) && SimulationModel.environment_requirements(eff).atmosphere
+    end
+    needs_atmosphere || return false
+    SimulationModel.SimulationCallbacks._rhs_gram_prefill_route(p, length(sc_state)) === :serial && return false
+    _prefill_environment_samples!(p, t, sc_state; atmosphere=true)
+    p.shared_buffers.rhs_planet_frame_prefilled[] = true
+    p.shared_buffers.rhs_atmosphere_prefilled[] = true
+    return true
+end
 
 Base.@propagate_inbounds function _spacecraft_slow_rhs!(sc_du, sc_state, p, i, t, spacecraft, dynamic_effectors, effector_decision)
     if !p.is_active[i]
@@ -3915,7 +3943,7 @@ Base.@propagate_inbounds function _spacecraft_slow_rhs!(sc_du, sc_state, p, i, t
             sc_view,
             i,
             t;
-            use_buffered_density=false,
+            use_buffered_density=p.shared_buffers.rhs_atmosphere_prefilled[],
         )
 
         SimulationModel.DynamicsTranslational.assign_slow_translational_rhs!(
@@ -4109,7 +4137,7 @@ Base.@propagate_inbounds function _spacecraft_explicit_rhs!(sc_du, sc_state, p, 
             sc_view,
             i,
             t;
-            use_buffered_density=false,
+            use_buffered_density=p.shared_buffers.rhs_atmosphere_prefilled[],
         )
 
         SimulationModel.DynamicsTranslational.assign_full_translational_rhs!(

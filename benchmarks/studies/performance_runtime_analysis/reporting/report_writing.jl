@@ -15,8 +15,6 @@ function write_report(
     multirate_gate_csv_path::Union{Nothing, String}=nothing,
     multirate_gate_report_path::Union{Nothing, String}=nothing,
     stage_timing_df::Union{Nothing, DataFrame}=nothing,
-    inner_hint_layer_df::Union{Nothing, DataFrame}=nothing,
-    inner_hint_layer_csv_path::Union{Nothing, String}=nothing,
     density_backend_breakdown_df::Union{Nothing, DataFrame}=nothing,
     density_backend_breakdown_csv_path::Union{Nothing, String}=nothing,
     entry_duration_summary_csv_path::Union{Nothing, String}=nothing
@@ -338,29 +336,6 @@ function write_report(
                     "$(_fmt(row.planet_pxform_total_calls_mean)) | $(_fmt(row.spice_calls_total_mean)) | $(_fmt(row.spice_calls_per_wall_second_mean)) |"
                 )
             end
-        end
-        println(io)
-
-        println(io, "## Inner Hint Layer Stats")
-        println(io)
-        hint_rows = inner_hint_layer_df === nothing ? 0 : nrow(inner_hint_layer_df)
-        if hint_rows == 0
-            println(io, "- No persistent inner-hint rows matched the active parallel profile/machine filter.")
-        else
-            println(io, "| Layer | Signatures | Choices | Samples | Mean elapsed (ns) | Mean confidence | Mean regret (ns) |")
-            println(io, "|---|---:|---:|---:|---:|---:|---:|")
-            hint_table = copy(inner_hint_layer_df)
-            sort!(hint_table, :regret_mean_ns, rev=true)
-            for row in eachrow(hint_table)
-                println(
-                    io,
-                    "| $(row.layer) | $(row.signature_count) | $(row.choice_count) | $(row.samples_total) | " *
-                    "$(_fmt(row.elapsed_mean_ns)) | $(_fmt(row.confidence_mean)) | $(_fmt(row.regret_mean_ns)) |"
-                )
-            end
-        end
-        if !(inner_hint_layer_csv_path === nothing)
-            println(io, "- Inner hint CSV: `$(inner_hint_layer_csv_path)`")
         end
         println(io)
 

@@ -46,11 +46,9 @@ end
 function gts_pool_env(workers::Int)
     workers < 0 && return Pair{String, String}[]
     workers == 0 && return ["SPACEAGORA_GRAM_ISOLATED_POOL" => "off"]
-    return [
-        "SPACEAGORA_GRAM_ISOLATED_POOL" => "on",
-        "SPACEAGORA_GRAM_ISOLATED_POOL_MAX_WORKERS" => string(workers),
-        "SPACEAGORA_GRAM_ISOLATED_POOL_THRESHOLD" => "1",
-    ]
+    # The pool's width is the callback's thread allotment, so `workers` is set
+    # by the Julia thread count of the run, not by an environment variable.
+    return ["SPACEAGORA_GRAM_ISOLATED_POOL" => "on"]
 end
 
 """

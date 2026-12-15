@@ -454,18 +454,18 @@ end
 
     # Aerodynamic helper branches and threaded accumulation branch. The mode
     # is cached per solve, so each `withenv` refreshes it explicitly.
-    refresh_mode! = dyn.AerodynamicEffectors.refresh_multibody_parallel_mode!
+    refresh_mode! = SimulationModel.ParallelPolicy.refresh_multibody_parallel_mode!
     withenv_plan("SPACEAGORA_MULTIBODY_THREAD_THRESHOLD" => "2", "SPACEAGORA_MULTIBODY_PARALLEL_ALLOW_WITH_OUTER" => "0"; multibody=:auto, outer_active=true) do
         refresh_mode!()
-        @test dyn._multibody_use_threads(8) == false
+        @test SimulationModel.ParallelPolicy._multibody_use_threads(8) == false
     end
     withenv_plan("SPACEAGORA_MULTIBODY_THREAD_THRESHOLD" => "2", "SPACEAGORA_MULTIBODY_PARALLEL_HEAVY_ONLY" => "1"; multibody=:auto, outer_active=false) do
         refresh_mode!()
-        @test dyn._multibody_use_threads(8; heavy_work=false) == false
+        @test SimulationModel.ParallelPolicy._multibody_use_threads(8; heavy_work=false) == false
     end
     withenv_plan("SPACEAGORA_MULTIBODY_THREAD_THRESHOLD" => "2", "SPACEAGORA_AUTO_THREAD_MIN_BUDGET" => "2", "SPACEAGORA_MULTIBODY_PARALLEL_HEAVY_ONLY" => "0"; multibody=:auto, outer_active=false) do
         refresh_mode!()
-        @test dyn._multibody_use_threads(8; heavy_work=true) == true
+        @test SimulationModel.ParallelPolicy._multibody_use_threads(8; heavy_work=true) == true
     end
     refresh_mode!()
 

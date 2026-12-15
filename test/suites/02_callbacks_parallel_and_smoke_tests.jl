@@ -843,8 +843,8 @@ end
     # (refresh_multibody_parallel_mode!); each case here changes it, so read it
     # the way a solve start would before deciding.
     use_threads = n -> begin
-        SimulationModel.DynamicEffectors.AerodynamicEffectors.refresh_multibody_parallel_mode!()
-        SimulationModel.DynamicEffectors._multibody_use_threads(n)
+        SimulationModel.ParallelPolicy.refresh_multibody_parallel_mode!()
+        SimulationModel.ParallelPolicy._multibody_use_threads(n)
     end
     has_worker_threads = Threads.nthreads() > 1
 
@@ -859,7 +859,7 @@ end
     SpaceAGORA.ParallelProfiles.with_forced_plan(; multibody=:on, outer_active=true) do
         @test use_threads(64) == has_worker_threads
     end
-    SimulationModel.DynamicEffectors.AerodynamicEffectors.refresh_multibody_parallel_mode!()
+    SimulationModel.ParallelPolicy.refresh_multibody_parallel_mode!()
 end
 
 @testset "Parallel Policy Adaptive Controller" begin
@@ -1090,16 +1090,17 @@ end
 
 @testset "Aerodynamic Helper Branch Coverage" begin
     dynamic_effectors = SimulationModel.DynamicEffectors
+    policy = SimulationModel.ParallelPolicy
 
-    @test dynamic_effectors._parse_bool_env("SPACEAGORA_TEST_BOOL_PARSE", false) == false
+    @test policy._parse_bool_env("SPACEAGORA_TEST_BOOL_PARSE", false) == false
     withenv("SPACEAGORA_TEST_BOOL_PARSE" => "yes") do
-        @test dynamic_effectors._parse_bool_env("SPACEAGORA_TEST_BOOL_PARSE", false) == true
+        @test policy._parse_bool_env("SPACEAGORA_TEST_BOOL_PARSE", false) == true
     end
     withenv("SPACEAGORA_TEST_BOOL_PARSE" => "off") do
-        @test dynamic_effectors._parse_bool_env("SPACEAGORA_TEST_BOOL_PARSE", true) == false
+        @test policy._parse_bool_env("SPACEAGORA_TEST_BOOL_PARSE", true) == false
     end
     withenv("SPACEAGORA_TEST_BOOL_PARSE" => "invalid") do
-        @test_throws ArgumentError dynamic_effectors._parse_bool_env("SPACEAGORA_TEST_BOOL_PARSE", false)
+        @test_throws ArgumentError policy._parse_bool_env("SPACEAGORA_TEST_BOOL_PARSE", false)
     end
 
     # `_multibody_parallel_mode` answers from a per-solve cache rather than
@@ -1109,66 +1110,66 @@ end
     # where a withenv can have changed the value, so each case here refreshes
     # the way a solve would before asserting.
     SpaceAGORA.ParallelProfiles.with_forced_plan(; multibody=:off) do
-        @test dynamic_effectors.refresh_multibody_parallel_mode!() == :off
-        @test dynamic_effectors._multibody_parallel_mode() == :off
+        @test SimulationModel.ParallelPolicy.refresh_multibody_parallel_mode!() == :off
+        @test SimulationModel.ParallelPolicy._multibody_parallel_mode() == :off
     end
     SpaceAGORA.ParallelProfiles.with_forced_plan(; multibody=:on) do
-        @test dynamic_effectors.refresh_multibody_parallel_mode!() == :on
-        @test dynamic_effectors._multibody_parallel_mode() == :on
+        @test SimulationModel.ParallelPolicy.refresh_multibody_parallel_mode!() == :on
+        @test SimulationModel.ParallelPolicy._multibody_parallel_mode() == :on
     end
     SpaceAGORA.ParallelProfiles.with_forced_plan(; multibody=:auto) do
-        @test dynamic_effectors.refresh_multibody_parallel_mode!() == :auto
-        @test dynamic_effectors._multibody_parallel_mode() == :auto
+        @test SimulationModel.ParallelPolicy.refresh_multibody_parallel_mode!() == :auto
+        @test SimulationModel.ParallelPolicy._multibody_parallel_mode() == :auto
     end
     @test_throws ArgumentError SpaceAGORA.ParallelProfiles.ForcedPlan(multibody=:invalid)
     # Leave the cache agreeing with the ambient environment for later testsets.
-    dynamic_effectors.refresh_multibody_parallel_mode!()
+    policy.refresh_multibody_parallel_mode!()
 
     withenv("SPACEAGORA_MULTIBODY_THREAD_THRESHOLD" => "4") do
-        @test dynamic_effectors._multibody_thread_threshold() == 4
+        @test policy._multibody_thread_threshold() == 4
     end
     withenv("SPACEAGORA_MULTIBODY_THREAD_THRESHOLD" => "0") do
-        @test dynamic_effectors._multibody_thread_threshold() == 1
+        @test policy._multibody_thread_threshold() == 1
     end
     withenv("SPACEAGORA_MULTIBODY_THREAD_THRESHOLD" => "oops") do
-        @test_throws ArgumentError dynamic_effectors._multibody_thread_threshold()
+        @test_throws ArgumentError policy._multibody_thread_threshold()
     end
     withenv("SPACEAGORA_MULTIBODY_MAX_THREADS" => "3") do
-        @test dynamic_effectors._multibody_max_threads() == 3
+        @test policy._multibody_max_threads() == 3
     end
     withenv("SPACEAGORA_MULTIBODY_MAX_THREADS" => "oops") do
-        @test_throws ArgumentError dynamic_effectors._multibody_max_threads()
+        @test_throws ArgumentError policy._multibody_max_threads()
     end
 
     SpaceAGORA.ParallelProfiles.with_forced_plan(; outer_active=true) do
-        @test dynamic_effectors._multibody_outer_parallel_hint() == true
+        @test SimulationModel.ParallelPolicy._multibody_outer_parallel_hint() == true
     end
     SpaceAGORA.ParallelProfiles.with_forced_plan(; outer_active=false) do
-        @test dynamic_effectors._multibody_outer_parallel_hint() == false
+        @test SimulationModel.ParallelPolicy._multibody_outer_parallel_hint() == false
     end
 
-    @test dynamic_effectors._multibody_use_threads(1) == false
+    @test policy._multibody_use_threads(1) == false
     if Threads.nthreads() > 1
         # Each case sets SPACEAGORA_MULTIBODY_PARALLEL, so it refreshes the
         # cached mode inside its withenv the way a solve start would; without
         # the refresh the decision reads the ambient mode instead.
         SpaceAGORA.ParallelProfiles.with_forced_plan(; multibody=:on) do
-            dynamic_effectors.refresh_multibody_parallel_mode!()
-            @test dynamic_effectors._multibody_use_threads(64) == true
+            SimulationModel.ParallelPolicy.refresh_multibody_parallel_mode!()
+            @test SimulationModel.ParallelPolicy._multibody_use_threads(64) == true
         end
         withenv_plan("SPACEAGORA_MULTIBODY_THREAD_THRESHOLD" => "2", "SPACEAGORA_MULTIBODY_PARALLEL_ALLOW_WITH_OUTER" => "0"; multibody=:auto, outer_active=true) do
-            dynamic_effectors.refresh_multibody_parallel_mode!()
-            @test dynamic_effectors._multibody_use_threads(64) == false
+            SimulationModel.ParallelPolicy.refresh_multibody_parallel_mode!()
+            @test SimulationModel.ParallelPolicy._multibody_use_threads(64) == false
         end
         withenv_plan("SPACEAGORA_MULTIBODY_THREAD_THRESHOLD" => "2", "SPACEAGORA_MULTIBODY_PARALLEL_HEAVY_ONLY" => "1"; multibody=:auto, outer_active=false) do
-            dynamic_effectors.refresh_multibody_parallel_mode!()
-            @test dynamic_effectors._multibody_use_threads(64; heavy_work=false) == false
+            SimulationModel.ParallelPolicy.refresh_multibody_parallel_mode!()
+            @test SimulationModel.ParallelPolicy._multibody_use_threads(64; heavy_work=false) == false
         end
         # Leave the cache agreeing with the ambient environment for later testsets.
-        dynamic_effectors.refresh_multibody_parallel_mode!()
+        policy.refresh_multibody_parallel_mode!()
     end
 
-    @test dynamic_effectors._threadid_capacity() >= Threads.maxthreadid()
+    @test policy._threadid_capacity() >= Threads.maxthreadid()
 
     body_a = Link(root=true)
     body_b = Link(root=false)

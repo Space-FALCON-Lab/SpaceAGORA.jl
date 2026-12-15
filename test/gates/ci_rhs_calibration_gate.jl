@@ -116,7 +116,7 @@ first(dynamics_pos) < first(calib_pos) ||
 
 # ── §9: calibration phase stays between Jacobian preparation and solving ───
 
-phase_call = "_prepare_run_execution_policy!(p, u_start, args)"
+phase_call = "_prepare_run_execution_policy!(p, u_engine, args)"
 occursin(phase_call, exec_src) || error("Execution-policy preparation is not called in execution.jl")
 phase_match = match(r"function _prepare_run_execution_policy!\(.*?\nend"s, setup_src)
 phase_match !== nothing || error("Execution-policy preparation has no setup owner")

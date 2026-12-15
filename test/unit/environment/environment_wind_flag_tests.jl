@@ -14,6 +14,7 @@ module EnvironmentWindFlagTests
 # SPACEAGORA_REQUIRE_NATIVE_GRAM_PROBES=1, in which case a missing GRAM fails.
 using Test
 using SpaceAGORA
+include(joinpath(@__DIR__, "..", "..", "helpers", "withenv_plan.jl"))
 using SpaceAGORA.SimulationModel
 using StaticArrays
 
@@ -94,8 +95,6 @@ end
 const WF_RUN_ENV = (
     "SPACEAGORA_RHS_CALIBRATE" => "off",
     "SPACEAGORA_RHS_IDENTIFY" => "0",
-    "SPACEAGORA_PARALLEL_POLICY_PERSISTENT_HINTS" => "0",
-    "SPACEAGORA_PARALLEL_POLICY_STATE_PERSIST" => "0",
     "SPACEAGORA_GRAM_ISOLATED_POOL" => "off",
     "SPACEAGORA_GRAM_PROCESS_POOL" => "off",
 )
@@ -257,11 +256,7 @@ end
             Dict{Symbol, Any}(:planet_name => "earth"))
         args = wf_config(model; wind=wind, n_sats=4)
         p = SM.ODEParams(n_sats=4, args=args)
-        withenv("SPACEAGORA_GRAM_PROCESS_POOL" => mode,
-                "SPACEAGORA_GRAM_PROCESS_POOL_THRESHOLD" => "1",
-                "SPACEAGORA_OUTER_PARALLEL_ACTIVE" => nothing,
-                "SPACEAGORA_VACUUM_GRAM_CACHE" => nothing,
-                "SPACEAGORA_GRAM_TRACK_CACHE" => "off") do
+        withenv_plan("SPACEAGORA_GRAM_PROCESS_POOL" => mode, "SPACEAGORA_VACUUM_GRAM_CACHE" => nothing, "SPACEAGORA_GRAM_TRACK_CACHE" => "off") do
             p.shared_buffers.callback_env_config[] = CB._snapshot_callback_env_config()
             return CB._rhs_density_service_candidate(p, 4)
         end
@@ -269,14 +264,17 @@ end
     for wind in (false, true), history in (false, true)
         @test !candidate("off"; wind=wind, history=history)
         @test candidate("on"; wind=wind, history=history)
-        @test candidate("auto"; wind=wind, history=history) == !(wind && history)
+        # The RHS prefill has no in-run trial, so `auto` keeps the in-process
+        # path there; the callback's earned start is covered in
+        # gram_process_earned_start_tests.jl.
+        @test !candidate("auto"; wind=wind, history=history)
+        @test CB._gram_process_pool_declines(:auto, wind, EM.GRAMAtmosphereModel(
+            WindHistoryCore(history, 0), ReentrantLock(), Dict{Symbol, Any}(:planet_name => "earth"))) == (wind && history)
     end
 
     # The batch evaluator declines under auto before it asks for workers or
     # writes an output.
-    withenv("SPACEAGORA_GRAM_PROCESS_POOL" => "auto",
-            "SPACEAGORA_GRAM_PROCESS_POOL_THRESHOLD" => "1",
-            "SPACEAGORA_OUTER_PARALLEL_ACTIVE" => nothing) do
+    withenv_plan("SPACEAGORA_GRAM_PROCESS_POOL" => "auto") do
         model = EM.GRAMAtmosphereModel(WindHistoryCore(true, 0), ReentrantLock(),
             Dict{Symbol, Any}(:planet_name => "earth"))
         p = SM.ODEParams(n_sats=4, args=wf_config(model; wind=true, n_sats=4))
@@ -295,28 +293,24 @@ end
 # The two fixes compose: a history-dependent GRAM model in a run with
 # `wind = false` is not history-dependent for that run, so the run-scoped
 # snapshot (the one `setup.jl` installs) leaves the explicit `auto` freeze off,
-# and both pools stay eligible under `auto`. Winds on engage both pool guards;
-# freezing additionally requires an explicit sampling opt-in.
+# and both pools stay eligible under `auto`. Winds on engage both pool guards.
+# Unset, native GRAM is frozen per step whatever the winds (the model default),
+# so the density service declines there and `off` is what keeps it eligible.
 @testset "wind=false lifts the freeze and the pool guard for a history-dependent model" begin
     n = 4
-    for wind in (false, true), freeze in (nothing, "auto")
+    for wind in (false, true), freeze in (nothing, "off", "auto")
         model = EM.GRAMAtmosphereModel(WindHistoryCore(true, 0), ReentrantLock(),
             Dict{Symbol, Any}(:planet_name => "earth"))
         args = wf_config(model; wind=wind, n_sats=n)
         p = SM.ODEParams(n_sats=n, args=args)
-        withenv("SPACEAGORA_DENSITY_FREEZE_PER_STEP" => freeze,
-                "SPACEAGORA_GRAM_PROCESS_POOL" => "auto",
-                "SPACEAGORA_GRAM_PROCESS_POOL_THRESHOLD" => "1",
-                "SPACEAGORA_GRAM_ISOLATED_POOL" => "auto",
-                "SPACEAGORA_OUTER_PARALLEL_ACTIVE" => nothing,
-                "SPACEAGORA_VACUUM_GRAM_CACHE" => nothing,
-                "SPACEAGORA_GRAM_TRACK_CACHE" => "off") do
+        withenv_plan("SPACEAGORA_DENSITY_FREEZE_PER_STEP" => freeze, "SPACEAGORA_GRAM_PROCESS_POOL" => "auto", "SPACEAGORA_GRAM_ISOLATED_POOL" => "auto", "SPACEAGORA_VACUUM_GRAM_CACHE" => nothing, "SPACEAGORA_GRAM_TRACK_CACHE" => "off") do
             cfg = CB._snapshot_callback_env_config(args)
             p.shared_buffers.callback_env_config[] = cfg
             @test EM.density_model_history_dependent(model)
             @test cfg.density_history_dependent == wind
-            @test cfg.density_freeze_per_step == (wind && freeze == "auto")
-            @test CB._rhs_density_service_candidate(p, n) == !wind
+            frozen = freeze === nothing || (freeze == "auto" && wind)
+            @test cfg.density_freeze_per_step == frozen
+            @test !CB._gram_process_pool_declines(:auto, wind, model) == !wind
 
             # The isolated pool's callers pass the run's wind flag to the
             # shared guard (`gram_isolated_pool_tests.jl` covers the batch

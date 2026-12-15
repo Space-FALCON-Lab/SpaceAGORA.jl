@@ -12,11 +12,11 @@ const _MULTIBODY_MODE_CACHE = Ref{Union{Nothing, Symbol}}(nothing)
 """
     refresh_multibody_parallel_mode!() -> Symbol
 
-Re-read `SPACEAGORA_MULTIBODY_PARALLEL` into the per-solve cache the
+Re-read the multibody thread mode into the per-solve cache the
 per-satellite thread decision consults. Called by the engine at solve start.
 """
 function refresh_multibody_parallel_mode!()::Symbol
-    mode = ParallelPolicy.parse_parallel_mode_env("SPACEAGORA_MULTIBODY_PARALLEL")
+    mode = ParallelPolicy.policy_mode(:multibody)
     _MULTIBODY_MODE_CACHE[] = mode
     return mode
 end

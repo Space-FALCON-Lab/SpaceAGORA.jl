@@ -1,0 +1,496 @@
+# Mixed-regime Mars constellation: 4 aerobrakers and 4 vacuum spacecraft in one
+# 6-DOF solve, with every perturbation on, MarsGRAM, energy-depletion guidance
+# on the aerobrakers' panels and a reaction-wheel attitude hold on all eight.
+#
+# `build_scenario` returns the configuration, its save fields and an `info` record
+# the pilot's checks read. Values marked ASSUMED are design choices of this study,
+# not measurements or data-file values.
+#
+# Load order (see run_pilot.jl): SpaceAGORA, GRAMSuite and SpaceAGORAEDG must be
+# imported at top level before `build_scenario` is called, so the extension
+# methods it uses are in the caller's world.
+module MarsMixedConstellation
+
+using LinearAlgebra
+using Random
+using StaticArrays
+using SpaceAGORA
+
+const SM = SpaceAGORA.SimulationModel
+using .SM
+
+const REPO_ROOT = normpath(joinpath(@__DIR__, "..", "..", ".."))
+const SPICE_PATH = joinpath(REPO_ROOT, "data", "GRAMSuite.jl", "GRAM Suite 2.0", "SPICE")
+const MARS_HARMONICS_FILE = joinpath(REPO_ROOT, "data", "planets", "gravity", "Mars50c.csv")
+
+# Third bodies: the Sun, Phobos and Deimos. GMs in m^3/s^2 are NAIF gm_de440.tpc
+# BODY10_GM, BODY401_GM and BODY402_GM (lines 125-126 for the moons; the file gives
+# km^3/s^2) times 1e9, which also match the GM table of the satellite kernel's
+# comments file, mar099s.cmt.
+const GM_SUN_M3S2 = 1.3271244004127942e20
+const GM_PHOBOS_M3S2 = 7.087546066894452e5
+const GM_DEIMOS_M3S2 = 9.615569648120313e4
+
+# NAIF's mar099s.bsp (bodies 3, 4, 10, 399, 401, 402, 499; 1995 to 2050) places the
+# moons; the GRAM kernel the repository ships has no 401/402. The kernel is not part
+# of the repository: the path comes from this environment variable.
+const MARS_SATELLITE_SPK_ENV = "SPACEAGORA_MARS_SATELLITE_SPK"
+
+# CSPICE answers overlapping segments from the kernel loaded last. mar099s repeats
+# the planet segments (3, 4, 10, 399, 499) that the planet kernels `Mars()` loads
+# already hold, so it is furnished BEFORE them: they keep the planets and only the
+# moons come from it. Must run before the first `Mars(...)` of the process.
+function furnish_mars_satellite_kernel!()
+    path = get(ENV, MARS_SATELLITE_SPK_ENV, "")
+    isfile(path) || error("Set $MARS_SATELLITE_SPK_ENV to NAIF's mar099s.bsp (Phobos and Deimos ephemeris); got \"$path\".")
+    # `_furnsh_once` is the planet constructors' own loader (it tracks the kernel pool);
+    # it has no public equivalent.
+    SM.Planets._furnsh_once(path)
+    return path
+end
+
+const INITIAL_TIME = InitialTime(year=2001, month=11, day=6, hour=19, minute=0, second=0.0)
+const EI_KM = 160.0
+const CONTROL_PERIOD_S = 1 / 3          # the EDG example's 3 Hz tick; the attitude loop shares it (ASSUMED)
+
+# ABTS Odyssey control-test limits (examples/AGORA_Odyssey_Energy_Depletion_Control_Test.jl).
+const HEAT_RATE_LIMIT_W_CM2 = 0.15
+const HEAT_LOAD_LIMIT_J_CM2 = 30.0
+const STRUCTURAL_LOAD_LIMIT_PA = 0.5
+
+# Spacecraft 1-4 are aerobrakers, 5-8 vacuum spacecraft. Apoapsis radius is shorter
+# than the example's 9800 km so one orbit takes about 3 h and 20 orbits about 60 h
+# (ASSUMED). Mean anomalies are staggered by 30 degrees (about 900 s) so the four
+# periapsis passes, each about 330 s above the 160 km interface, interleave
+# instead of overlapping.
+const N_AEROBRAKERS = 4
+const N_SPACECRAFT = 8
+const APOAPSIS_RADIUS_M = 6_500e3
+const AEROBRAKER_PERIAPSIS_ALT_M = 100e3      # the example's periapsis altitude
+const VACUUM_PERIAPSIS_ALT_M = 500e3          # far above the 160 km interface
+const PHASE_SPACING_DEG = 30.0
+const MAX_PHASE_DEG = PHASE_SPACING_DEG * (N_AEROBRAKERS - 1)
+
+is_aerobraker(k::Integer) = k <= N_AEROBRAKERS
+
+# Orbit of spacecraft k (1-8) before dispersion: periapsis altitude [m], inclination,
+# argument of periapsis, RAAN [deg] and mean anomaly [deg].
+function nominal_orbit(k::Integer)
+    if is_aerobraker(k)
+        return (rp_alt=AEROBRAKER_PERIAPSIS_ALT_M, i=93.6, ω=0.0, Ω=0.0, M=180.0 - PHASE_SPACING_DEG * (k - 1))
+    end
+    return (rp_alt=VACUUM_PERIAPSIS_ALT_M, i=75.0, ω=90.0, Ω=60.0, M=180.0 - PHASE_SPACING_DEG * (k - N_AEROBRAKERS - 1))
+end
+
+# One-sigma scatter of a sample's initial conditions (ASSUMED): periapsis altitude
+# [m], apoapsis radius [m] and mean anomaly [deg]. The vacuum spacecraft's
+# periapsis scatter is larger because it cannot reach the atmosphere anyway.
+dispersion_sigma(k::Integer) = (rp_alt=is_aerobraker(k) ? 3e3 : 5e3, ra=50e3, M=2.0)
+
+# GRAM's seed for a sample; sample 0 is the undispersed nominal initial condition
+# with seed 1000, the base the parallelization study's Monte Carlo cases use too.
+gram_seed(sample_index::Integer) = 1000 + Int(sample_index)
+
+"""
+    set_gram_environment!()
+
+Environment the run reads when its callbacks are built: GRAM's nominal winds and the
+per-pass density perturbation reseeded at every entry, logged to the run's results
+directory. The vacuum-predicted density
+cache is off: the density callback takes its batch route for two or more spacecraft
+(callbacks/density_callbacks/runtime.jl, `_density_batch_enabled`, threshold 2) and
+that route never consults the cache, so with eight spacecraft the cache would be
+silently unused, while a one-spacecraft subset would use it and differ by about
+0.4% in a pass's energy change. Off gives the exact density on every route and makes
+the subset and the full constellation comparable.
+"""
+function set_gram_environment!()
+    ENV["SPACEAGORA_GRAM_WIND_MODE"] = "nominal"
+    ENV["SPACEAGORA_GRAM_DENSITY_PERTURBATION"] = "pass"
+    ENV["SPACEAGORA_GRAM_DENSITY_PERTURBATION_PASS_RESEED"] = "1"
+    ENV["SPACEAGORA_GRAM_DENSITY_PERTURBATION_PASS_DT_S"] = "1.0"
+    ENV["SPACEAGORA_GRAM_DENSITY_PERTURBATION_LOG"] = "results_directory"
+    ENV["SPACEAGORA_VACUUM_GRAM_CACHE"] = "0"
+    return nothing
+end
+
+# One GRAM model per seed and process: a second construction for the same planet
+# hits the vendored GRAMSuite's world-age problem (see
+# benchmarks/studies/parallelization_performance/cases.jl, ppc_gram_atmosphere_model).
+# Built at the run's epoch so run_simulation does not rebuild it.
+const _GRAM_MODELS = Dict{Int, Any}()
+const _GRAM_MODELS_LOCK = ReentrantLock()   # campaign samples build models from several threads
+function gram_atmosphere_model(seed::Int)
+    return lock(_GRAM_MODELS_LOCK) do
+        get!(_GRAM_MODELS, seed) do
+            SM.GRAMAtmosphereModel(planet_name="mars", initial_time=INITIAL_TIME, seed=seed,
+                                   gram_perturbation_scales=(1.0, 0.0, 0.0, 0.0))
+        end
+    end
+end
+
+# The Odyssey example's spacecraft and EDG configuration.
+function edg_config()
+    return AerobrakingEnergyDepletionConfig(
+        guidance_modes=(:max_energy_depletion,),
+        max_energy_submodes=(:heat_rate, :structural_load, :heat_load),
+        heat_load_switch_solver=:closed_form,
+        controlled_panel_links=(2, 3),
+        target_apoapsis_radius_m=APOAPSIS_RADIUS_M - 45e3,   # unused by :max_energy_depletion alone
+        max_alpha_rad=pi / 2,
+        min_alpha_rad=0.0,
+        heat_rate_limit_w_cm2=HEAT_RATE_LIMIT_W_CM2,
+        heat_load_limit_j_cm2=HEAT_LOAD_LIMIT_J_CM2,
+        structural_load_limit_pa=STRUCTURAL_LOAD_LIMIT_PA,
+    )
+end
+
+const _BUS_DIMS = (2.2, 2.6, 1.7)
+const _PANEL_DIMS = (0.01, 3.76 / 2.0, 1.93)
+
+# SRP optical properties of every facet: diffuse and specular coefficients (ASSUMED;
+# SRP is a coast-arc perturbation here, orders below drag in a pass).
+const SRP_DIFFUSE = 0.1
+const SRP_SPECULAR = 0.1
+
+# Both faces of the panels and all six faces of the bus, so the plate facing the Sun
+# is always one of them.
+function add_srp_facets!(sc)
+    for link in sc.links
+        d = link.dims
+        faces = link.root ?
+            ((SVector(1.0, 0.0, 0.0), d[2] * d[3], d[1] / 2), (SVector(0.0, 1.0, 0.0), d[1] * d[3], d[2] / 2),
+             (SVector(0.0, 0.0, 1.0), d[1] * d[2], d[3] / 2)) :
+            ((SVector(1.0, 0.0, 0.0), d[2] * d[3], d[1] / 2),)
+        for (n, area, offset) in faces, s in (1.0, -1.0)
+            SM.add_facet!(link, SM.Facet(area=area, normal_vector=MVector{3, Float64}(s * n),
+                cp=MVector{3, Float64}(s * offset * n), ρ=SRP_DIFFUSE, δ=SRP_SPECULAR))
+        end
+    end
+    return sc
+end
+
+# make_three_body_spacecraft stores the bus inertia alone as the spacecraft's.
+# Panels at +-2.24 m add about a third to Ixx and Izz, so the spacecraft's inertia is
+# the bus plus the panels about the (symmetric, hence bus-centered) center of mass.
+# Panel rotation about their offset axis changes it by less than 3 kg m^2 (under 1%),
+# which is neglected.
+function composite_inertia(sc)
+    J = zero(SMatrix{3, 3, Float64, 9})
+    for link in sc.links
+        R = link.root ? SMatrix{3, 3, Float64, 9}(I) : SM.rot(SVector{4, Float64}(link.q...))'
+        d = SVector{3, Float64}(link.r)
+        J += R * link.inertia * R' + link.m * (dot(d, d) * I - d * d')
+    end
+    return J
+end
+
+# Body axes equal the LVLH axes (x forward, y opposite the angular momentum, z
+# nadir): the inertial-to-body quaternion and body rate that hold the target of the
+# attitude controller exactly.
+function lvlh_attitude(r::SVector{3, Float64}, v::SVector{3, Float64})
+    z = -r / norm(r)
+    y = normalize(cross(z, v))
+    x = cross(y, z)
+    R_li = SMatrix{3, 3, Float64, 9}(x[1], y[1], z[1], x[2], y[2], z[2], x[3], y[3], z[3])
+    return SM.dcm_to_quaternion(R_li), R_li * (cross(r, v) / dot(r, r))
+end
+
+const TARGET_Q_LB = SVector{4, Float64}(0.0, 0.0, 0.0, 1.0)   # body = LVLH
+
+# Random draws of a sample: three orbit scatter draws per spacecraft, then one
+# center-of-pressure direction angle per spacecraft, all eight made in a fixed order
+# so a subset run of the same sample starts every member from the same state.
+function sample_draws(sample_index::Integer)
+    rng = MersenneTwister(20261215 + 1009 * Int(sample_index))
+    orbit = [(randn(rng), randn(rng), randn(rng)) for _ in 1:N_SPACECRAFT]
+    cop_angle = [2pi * rand(rng) for _ in 1:N_SPACECRAFT]
+    return (orbit=orbit, cop_angle=cop_angle)
+end
+
+# Initial condition of spacecraft k for a sample, attitude aligned with the target.
+function initial_condition(planet, k::Integer, sample_index::Integer)
+    orbit = nominal_orbit(k)
+    σ = dispersion_sigma(k)
+    z = sample_index == 0 ? (0.0, 0.0, 0.0) : sample_draws(sample_index).orbit[k]
+    rp = planet.Rp_e + orbit.rp_alt + z[1] * σ.rp_alt
+    ra = APOAPSIS_RADIUS_M + z[2] * σ.ra
+    elements = (ra=ra, rp=rp, i=orbit.i, ω=orbit.ω, Ω=orbit.Ω, M=orbit.M + z[3] * σ.M)
+    unoriented = InitialCondition(; elements...)
+    r, v = SpaceAGORA.orbital_elements_to_cartesian(unoriented, planet)
+    q, ω_body = lvlh_attitude(SVector{3, Float64}(r), SVector{3, Float64}(v))
+    return InitialCondition(; elements..., q=q, ang_vel=ω_body)
+end
+
+# The bus's center of pressure sits COP_OFFSET_M from the center of mass, in the
+# plane perpendicular to the flow (the body x axis in the LVLH hold), so drag has a
+# lever arm about both y and z. The magnitude is ASSUMED (0.10 m, about 5% of the bus
+# length); the direction is 45 degrees from y in the y-z plane for sample 0 and a
+# uniform angle per sample and spacecraft otherwise. It is modeled as the root
+# link's `cop_offset_b`, the aerodynamic model's own center-of-pressure input: a
+# center-of-mass shift would also move the inertia, gravity-gradient and SRP levers
+# and the builder has no support for it.
+const COP_OFFSET_M = 0.10
+function cop_offset(k::Integer, sample_index::Integer)
+    φ = sample_index == 0 ? pi / 4 : sample_draws(sample_index).cop_angle[k]
+    return SVector{3, Float64}(0.0, COP_OFFSET_M * cos(φ), COP_OFFSET_M * sin(φ))
+end
+
+function build_spacecraft(planet, k::Integer, sample_index::Integer)
+    sc = make_three_body_spacecraft(
+        bus_dims=_BUS_DIMS,
+        panel_dims=_PANEL_DIMS,
+        bus_mass=391.0,
+        panel_mass_each=10.0,
+        panel_offset_y=2.6 / 2.0 + 3.76 / 4.0,
+        ic=initial_condition(planet, k, sample_index),
+        reflection_coefficient=0.9,
+        prop_mass=50.0,
+        id=(is_aerobraker(k) ? 100 : 200) + (is_aerobraker(k) ? k : k - N_AEROBRAKERS),
+    )
+    add_srp_facets!(sc)
+    sc.inertia_tensor = composite_inertia(sc)
+    sc.links[1].cop_offset_b .= cop_offset(k, sample_index)
+    return sc
+end
+
+# Momentum unloading by thrusters (ASSUMED): a proportional law of gain 0.3 1/s
+# (3 s time constant) and a per-axis torque limit of 2.0 N m, above the 1.0-1.3 N m
+# peak aerodynamic torque the 0.10 m center-of-pressure offset produces. The
+# first choice, 0.01 1/s and 0.5 N m, let the wheel momentum reach 70 N m s;
+# 0.3 and 2.0 hold it to 3.3 N m s (aerobraker 1, sample 0, run_pilot.jl).
+const UNLOAD_GAIN_NMS_PER_NMS = 0.3
+const THRUSTER_TORQUE_MAX_NM = 2.0
+
+"""
+    attitude_controller(sc, index)
+
+The reaction-wheel LVLH attitude hold of spacecraft `index`. The one place that
+builds it, so momentum unloading is a change here. Gains are ASSUMED: a closed
+loop J*theta'' + c*theta' + k*theta with natural frequency 0.5 rad/s (the
+aerodynamic torque of the center-of-pressure offset needs a stiffness of about
+J*wn^2 = 65 N m/rad to hold the attitude within 1 degree; wn = 0.1 left 14.5
+degrees of error, 0.3 left 1.3, 0.5 leaves 0.48) and damping 0.9. The
+controller's `kq*qv*qs` is about `kq*theta/2`, so `kq = -2 J wn^2`,
+`kw = -2 zeta wn J`; `ki = 0.01 kq`. At the 3 Hz tick `wn*dt` is 0.17. The unloading
+changes where the commanded torque comes from (wheels or thrusters), not the
+attitude: the error was identical for every unloading setting tried.
+"""
+function attitude_controller(sc, index::Integer)
+    J = sc.inertia_tensor
+    ωn, ζ = 0.5, 0.9
+    jdiag = SVector{3, Float64}(J[1, 1], J[2, 2], J[3, 3])
+    kq = -2 * ωn^2 * jdiag
+    return SM.ControlHooks.QuaternionPIDAttitudeControlModel(
+        spacecraft_index=index, inertia=J,
+        kw=-2 * ζ * ωn * jdiag, kq=kq, ki=0.01 * kq,
+        target_times_s=[0.0], target_q_lb=[TARGET_Q_LB],
+        k_mm=UNLOAD_GAIN_NMS_PER_NMS, unloading_actuator=:thrusters,
+        thruster_torque_max_nm=THRUSTER_TORQUE_MAX_NM)
+end
+
+# ---- save fields ---------------------------------------------------------
+
+_edg_control(integrator) = integrator.p.args.control_model.control_effectors[1]
+_attitude_control(integrator, i::Int) = integrator.p.args.control_model.control_effectors[1 + i]
+_spacecraft(integrator) = integrator.p.args.dynamics_model.spacecraft
+
+function _per_satellite(name::Symbol, f)
+    return SaveField(name, (u, t, integrator) -> [f(u, t, integrator, i) for i in eachindex(_spacecraft(integrator))];
+        per_satellite=true, column_prefix=String(name))
+end
+
+_edg_mode_code(mode::Symbol)::Float64 =
+    mode == :targeting ? 2.0 : mode == :max_energy_depletion ? 1.0 : mode == :safe_low_drag ? -1.0 : 0.0
+
+function _attitude_error_rad(u, i::Int)
+    s = u.sc[i]
+    q = SVector{4, Float64}(s.q)
+    err = SM.QuaternionMath.lvlh_error_quaternion(SVector{3, Float64}(s.pos), SVector{3, Float64}(s.vel), q / norm(q), TARGET_Q_LB)
+    err === nothing && return NaN
+    return 2 * atan(norm(err[1][SOneTo(3)]), err[1][4])
+end
+
+# The incidence the aerodynamic model evaluates (aerodynamic_wrench_models.jl,
+# `_aero_link_angles`): atan(vx, vz) of the planet-relative velocity in each link's
+# frame. GRAM's wind is not included, so this is the incidence the panel would see
+# in still, co-rotating air. Order: root alpha, link 2 alpha, link 3 alpha, root
+# sideslip, in rad.
+function _flow_incidence_rad(u, t, integrator, i::Int, et0::Float64)
+    p = integrator.p
+    env = p.args.environment_model
+    s = u.sc[i]
+    q = SVector{4, Float64}(s.q)
+    q = q / norm(q)
+    et = et0 + t
+    l_pi = ephemerides_frame_lpi(env.ephemerides_model, env.planet, et)
+    _, vel_pp = SM.FrameTransforms.r_intor_p!(SVector{3, Float64}(s.pos), SVector{3, Float64}(s.vel), env.planet, et, env.ephemerides_model)
+    v_rel_inertial = l_pi' * vel_pp
+    R_root = SM.rot(q)'                                      # body to inertial
+    links = _spacecraft(integrator)[i].links
+    in_link(k) = (R = k == 1 ? R_root : R_root * SM.rot(SVector{4, Float64}(links[k].q...))'; R' * v_rel_inertial)
+    vr, v2, v3 = in_link(1), in_link(2), in_link(3)
+    return SVector{4, Float64}(atan(vr[1], vr[3]), atan(v2[1], v2[3]), atan(v3[1], v3[3]), atan(vr[2], hypot(vr[1], vr[3])))
+end
+
+# The thermal model's heat rate and heat load of every link (bus, panel 1, panel 2):
+# the engine's own per-link buffer and state, which its sc<i>_heat_rate and
+# sc<i>_heat_load fields reduce to a maximum over links.
+function link_heat_save_fields()
+    return [
+        _per_satellite(:heat_rate_link_w_cm2, (u, t, integrator, i) -> SVector{3, Float64}(integrator.p.shared_buffers.heat_rates[i])),
+        _per_satellite(:heat_load_link_j_cm2, (u, t, integrator, i) -> SVector{3, Float64}(u.sc[i].heat_loads)),
+    ]
+end
+
+# Energy-depletion fields, as in the Odyssey example.
+function edg_save_fields()
+    edg_field(name, f) = _per_satellite(name, (u, t, integrator, i) -> f(_edg_control(integrator).state, i))
+    return [
+        _per_satellite(:panel_alpha_rad, (u, t, integrator, i) -> SVector{2, Float64}(
+            _spacecraft(integrator)[i].links[2].α, _spacecraft(integrator)[i].links[3].α)),
+        edg_field(:edg_mode_code, (s, i) -> _edg_mode_code(s.selected_mode[i])),
+        edg_field(:edg_controlled_heat_rate_w_cm2, (s, i) -> s.last_heat_rate_w_cm2[i]),
+        edg_field(:edg_controlled_heat_load_j_cm2, (s, i) -> s.last_heat_load_j_cm2[i]),
+        edg_field(:edg_structural_load_pa, (s, i) -> s.last_structural_load_pa[i]),
+    ]
+end
+
+# The aerodynamic torque about the center of mass in the body frame, evaluated at the
+# saved state with the engine's own wrench path (so a missing torque path would show
+# up as zero here). Reaches the engine's `_evaluate_dynamic_effector`, which has no
+# public equivalent; a diagnostic of this study, not part of the scenario.
+function _aero_torque_body(u, t, integrator, i::Int)
+    p = integrator.p
+    engine = SpaceAGORA.SimulationEngine
+    aero = only(e for e in p.args.dynamics_model.dynamic_effectors if e isa AerodynamicCoefficientfM)
+    sample = engine.build_state_sample(u.sc[i], p.args.dynamics_model.spacecraft[i], true, i)
+    return engine._evaluate_dynamic_effector(aero, u.sc[i], sample, p, i, Float64(t))[2]
+end
+
+# Attitude and wheel fields: the error angle to the LVLH target, the wheel momentum
+# and torque of each spacecraft's attitude controller, and the incidence check.
+function attitude_save_fields(et0::Float64)
+    return [
+        _per_satellite(:aero_torque_nm, (u, t, integrator, i) -> _aero_torque_body(u, t, integrator, i)),
+        _per_satellite(:attitude_error_rad, (u, t, integrator, i) -> _attitude_error_rad(u, i)),
+        _per_satellite(:wheel_h_nms, (u, t, integrator, i) -> _attitude_control(integrator, i).h_wheels),
+        _per_satellite(:unload_impulse_nms, (u, t, integrator, i) -> _attitude_control(integrator, i).unload_impulse_nms),
+        _per_satellite(:wheel_torque_nm, (u, t, integrator, i) -> _attitude_control(integrator, i).held_wheel_torque_body),
+        _per_satellite(:flow_incidence_rad, (u, t, integrator, i) -> _flow_incidence_rad(u, t, integrator, i, et0)),
+    ]
+end
+
+# ---- configuration -------------------------------------------------------
+
+function _configuration(; planet, spacecraft, effectors, density_model, orientation_sim::Bool,
+        control_effectors, mission_time_s::Float64, results_directory::String)
+    environment = EnvironmentModel(
+        planet=planet, EI=EI_KM, density_model=density_model, ephemerides_model=SpiceEphemeridesModel(),
+        thermal_model=MaxwellianHeat(thermal_accomodation_factor=1.0, planet=planet),
+        topography=false, topo_degree=0, topo_order=0, wind=true)
+    return SimulationConfiguration(
+        simulation_settings=SM.SimulationSettings(results=true, verbose=false, generate_plots=false,
+            results_directory=results_directory, normalize=false),
+        mission_configuration=MissionConfiguration(
+            mission_type=MissionTime, keplerian=false, number_of_orbits=1, mission_time=mission_time_s,
+            orientation_sim=orientation_sim, num_steps_to_save=1000, data_rate=1.0),
+        environment_model=environment,
+        dynamics_model=DynamicsModel(spacecraft, effectors),
+        guidance_model=GuidanceModel(guidance_effectors=(control_effectors.guidance,), guidance_rates=[CONTROL_PERIOD_S]),
+        navigation_model=NavigationModel(navigation_effectors=(), navigation_rates=Float64[]),
+        control_model=ControlModel(control_effectors=control_effectors.control,
+            control_rates=fill(CONTROL_PERIOD_S, length(control_effectors.control))),
+        initial_time=INITIAL_TIME,
+        integration_tolerances=IntegrationTolerances(reltol_orbit=1e-8, abstol_orbit=1e-8, dt_max_orbit=20.0,
+            reltol_atmosphere=1e-8, abstol_atmosphere=1e-8, dt_max_atmosphere=0.2),
+        solver_config=SolverConfig(maxiters=50_000_000))
+end
+
+# Guidance and control shared by every spacecraft of the run.
+function _edg_models(n::Int)
+    state = AerobrakingEnergyDepletionState(num_sats=n)
+    config = edg_config()
+    return AerobrakingEnergyDepletionGuidanceModel(config, state), AerobrakingEnergyDepletionControlModel(config, state)
+end
+
+# The 6-DOF dynamics: every perturbation on.
+function dynamic_effectors(planet)
+    return (
+        GravitationalHarmonicsModel(50, 50, MARS_HARMONICS_FILE, planet),
+        NBodyGravityModel(body_names=("Sun", "Phobos", "Deimos"), primary_body_name="Mars", planet=planet,
+            body_mus=(GM_SUN_M3S2, GM_PHOBOS_M3S2, GM_DEIMOS_M3S2)),
+        SM.FacetSolarRadiationPressureModel(),
+        AerodynamicCoefficientfM(),
+        SM.GravityGradientTorqueModel(),
+    )
+end
+
+"""
+    keplerian_period_s()
+
+Two-body period of aerobraker 1's nominal orbit, the unit of the arc length.
+"""
+function keplerian_period_s(planet)
+    a = (APOAPSIS_RADIUS_M + planet.Rp_e + AEROBRAKER_PERIAPSIS_ALT_M) / 2
+    return 2pi * sqrt(a^3 / planet.μ)
+end
+
+"""
+    build_scenario(; sample_index=0, n_orbits=1, spacecraft=1:8, mission_time_s=nothing,
+                     results_directory) -> (args, save_fields, info)
+
+The mixed-regime constellation of sample `sample_index` (0 is undispersed; any
+other index seeds GRAM and disperses the initial conditions), flown for `n_orbits`
+periods of aerobraker 1's orbit plus the 90 degrees of phase the last aerobraker
+starts ahead and 300 s of margin, so every aerobraker flies apoapsis, pass and next
+apoapsis. `spacecraft` selects members by number; a subset starts from the same
+states and physics. `mission_time_s` overrides the arc, for short checks.
+"""
+function build_scenario(; sample_index::Integer=0, n_orbits::Real=1, spacecraft=1:N_SPACECRAFT,
+        mission_time_s::Union{Nothing, Real}=nothing, results_directory::AbstractString)
+    members = collect(Int, spacecraft)
+    furnish_mars_satellite_kernel!()
+    planet = Mars("", SPICE_PATH)
+    craft = [build_spacecraft(planet, k, sample_index) for k in members]
+    duration = mission_time_s === nothing ?
+        (n_orbits + MAX_PHASE_DEG / 360) * keplerian_period_s(planet) + 300.0 : Float64(mission_time_s)
+    guidance, edg_control = _edg_models(length(members))
+    attitude = [attitude_controller(sc, i) for (i, sc) in enumerate(craft)]
+    args = _configuration(
+        planet=planet, spacecraft=craft, effectors=dynamic_effectors(planet),
+        density_model=gram_atmosphere_model(gram_seed(sample_index)), orientation_sim=true,
+        control_effectors=(guidance=guidance, control=(edg_control, attitude...)),
+        mission_time_s=duration, results_directory=String(results_directory))
+    et0 = ephemerides_epoch_seconds(args.environment_model.ephemerides_model, INITIAL_TIME)
+    fields = vcat(default_save_fields(args), link_heat_save_fields(), edg_save_fields(), attitude_save_fields(et0))
+    info = (members=members, aerobraker=[is_aerobraker(k) for k in members], planet=planet,
+            period_s=keplerian_period_s(planet), mission_time_s=duration, ei_m=1e3 * EI_KM,
+            limits=(heat_rate=HEAT_RATE_LIMIT_W_CM2, heat_load=HEAT_LOAD_LIMIT_J_CM2, structural=STRUCTURAL_LOAD_LIMIT_PA))
+    return args, fields, info
+end
+
+"""
+    build_example_reference(; sample_index=0, mission_time_s, results_directory) -> (args, save_fields)
+
+Aerobraker 1 alone in the physics of the Odyssey energy-depletion example: 3-DOF,
+J2 gravity, aerodynamics, same EDG configuration, interface and heat model, on the
+same initial orbit and atmosphere as the constellation's aerobraker 1.
+"""
+function build_example_reference(; sample_index::Integer=0, mission_time_s::Real, results_directory::AbstractString)
+    furnish_mars_satellite_kernel!()
+    planet = Mars("", SPICE_PATH)
+    sc = make_three_body_spacecraft(
+        bus_dims=_BUS_DIMS, panel_dims=_PANEL_DIMS, bus_mass=391.0, panel_mass_each=10.0,
+        panel_offset_y=2.6 / 2.0 + 3.76 / 4.0, ic=initial_condition(planet, 1, sample_index),
+        reflection_coefficient=0.9, prop_mass=50.0, id=101)
+    guidance, edg_control = _edg_models(1)
+    args = _configuration(
+        planet=planet, spacecraft=[sc], effectors=(InverseSquaredJ2GravityModel(), AerodynamicCoefficientfM()),
+        density_model=gram_atmosphere_model(gram_seed(sample_index)), orientation_sim=false,
+        control_effectors=(guidance=guidance, control=(edg_control,)),
+        mission_time_s=Float64(mission_time_s), results_directory=String(results_directory))
+    return args, vcat(default_save_fields(args), link_heat_save_fields(), edg_save_fields())
+end
+
+end # module MarsMixedConstellation

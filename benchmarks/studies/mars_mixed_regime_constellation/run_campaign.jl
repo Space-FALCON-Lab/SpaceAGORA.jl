@@ -1,0 +1,125 @@
+# Monte Carlo campaign of the mixed-regime Mars constellation through SpaceAGORA's
+# run_monte_carlo.
+#
+#   julia --project=<env> -t <threads> run_campaign.jl [--samples=1:16] [--orbits=1]
+#       [--mode=constellation|separate] [--workers=0] [--smoke=SECONDS]
+#       [--outdir=DIR] [--no-warmup]
+#
+# constellation: one 8-spacecraft solve per sample. separate: each spacecraft of each
+# sample as its own one-spacecraft solve (same initial conditions, GRAM seed and
+# physics, per check (e) of run_pilot.jl). --workers=W starts W process workers
+# (--threads=1 each, as SpaceAGORA's pool does) and declares the workload to the
+# planner; the planner then chooses threads or the process pool itself. The route
+# it chose, the coordinator's thread count and the total wall time print at the
+# end and go to campaign_summary.txt. One row per solve goes to campaign_results.csv.
+# Each worker and the coordinator run one short untimed solve first (--no-warmup
+# skips it), so compilation is not in the timed campaign.
+using SpaceAGORA
+using SpaceAGORAEDG
+using CSV
+using DataFrames
+using Distributed
+using Printf
+
+const REPO_ROOT = normpath(joinpath(@__DIR__, "..", "..", ".."))
+# GRAMSuite must be imported at top level before the scenario is included.
+if !isdefined(SpaceAGORA, :GRAMSuite)
+    SpaceAGORA.RuntimeServices._prepare_gramsuite_load_path!(joinpath(REPO_ROOT, "data", "GRAMSuite.jl"); prepend=true)
+    @eval import GRAMSuite
+end
+SpaceAGORA.EDGServices.require_provider()
+
+function parse_arguments(args)
+    opts = Dict("samples" => "1:16", "orbits" => "1", "mode" => "constellation", "workers" => "0",
+                "smoke" => "", "outdir" => joinpath(REPO_ROOT, "output", "mars_mixed_regime_constellation_campaign"),
+                "no-warmup" => "false")
+    for a in args
+        m = match(r"^--([a-z-]+)(?:=(.*))?$", a)
+        (m === nothing || !haskey(opts, m[1])) && error("Unknown argument $a")
+        opts[m[1]] = m[2] === nothing ? "true" : m[2]
+    end
+    opts["mode"] in ("constellation", "separate") || error("--mode must be constellation or separate")
+    return opts
+end
+
+# "1:16" or "3,5,8".
+parse_samples(s) = occursin(':', s) ? (r = split(s, ':'); collect(parse(Int, r[1]):parse(Int, r[2]))) : parse.(Int, split(s, ','))
+
+# Workers need the same files and kernels as the coordinator. The pool bootstraps
+# SpaceAGORA, GRAMSuite and the default SPICE kernels; the study's own code and the
+# EDG provider are loaded here.
+function prepare_workers!(n::Int)
+    pool = SpaceAGORA.campaign_process_pool()
+    ids = SpaceAGORA.ensure_process_workers!(pool, n)
+    study = joinpath(@__DIR__, "campaign_sample.jl")
+    @sync for w in ids
+        @async Distributed.remotecall_eval(Main, w, quote
+            using SpaceAGORA, SpaceAGORAEDG, CSV, DataFrames, LinearAlgebra, Statistics
+            SpaceAGORA.EDGServices.require_provider()
+            include($study)
+            nothing
+        end)
+    end
+    return ids
+end
+
+include(joinpath(@__DIR__, "campaign_sample.jl"))   # top level, so the solve's methods exist before main runs
+
+function main(opts)
+    samples = parse_samples(opts["samples"])
+    mode = Symbol(opts["mode"])
+    workers = parse(Int, opts["workers"])
+    outdir = abspath(opts["outdir"])
+    smoke = isempty(opts["smoke"]) ? nothing : parse(Float64, opts["smoke"])
+    mkpath(outdir)
+
+    # The workers inherit the coordinator's environment when they start.
+    MarsMixedConstellation.set_gram_environment!()
+    ids = workers >= 1 ? prepare_workers!(workers) : Int[]
+    solve = CampaignSolve(parse(Float64, opts["orbits"]), smoke, outdir)
+    jobs = mode === :constellation ? [(s, 0) for s in samples] : [(s, k) for s in samples for k in 1:N_SPACECRAFT]
+
+    if opts["no-warmup"] != "true"
+        warm = CampaignSolve(1.0, 120.0, joinpath(outdir, "warmup"))
+        warm_job = (0, mode === :constellation ? 0 : 1)
+        @sync begin
+            for w in ids
+                @async Distributed.remotecall_wait(warm, w, warm_job)
+            end
+            @async warm(warm_job)
+        end
+    end
+
+    _, _, info = MarsMixedConstellation.build_scenario(; n_orbits=parse(Float64, opts["orbits"]), spacecraft=[1],
+        mission_time_s=smoke, results_directory=joinpath(outdir, "probe"))
+    features = SpaceAGORA.SimulationCampaigns.campaign_route_features(samples=length(jobs), n_sats=mode === :constellation ? N_SPACECRAFT : 1,
+        density_family="gram_point", mission_time_s=info.mission_time_s)
+    result = SpaceAGORA.run_monte_carlo(solve, jobs; route_features=features)
+
+    rows = DataFrame()
+    for smp in result.samples
+        job = smp.seed
+        row = if smp.success
+            v = smp.value
+            (sample=v.sample, unit=v.unit == 0 ? "constellation" : "sc$(v.unit)", retcode=v.retcode,
+             sim_time_s=v.sim_time_s, wall_s=v.wall_s,
+             (Symbol("dE_sc$k") => v.dE[k] for k in 1:N_SPACECRAFT)...,
+             (Symbol("min_alt_m_sc$k") => v.min_alt_m[k] for k in 1:N_SPACECRAFT)...)
+        else
+            (sample=job[1], unit=job[2] == 0 ? "constellation" : "sc$(job[2])", retcode="FAILED: " * first(sprint(showerror, smp.error), 200),
+             sim_time_s=NaN, wall_s=NaN,
+             (Symbol("dE_sc$k") => NaN for k in 1:N_SPACECRAFT)...,
+             (Symbol("min_alt_m_sc$k") => NaN for k in 1:N_SPACECRAFT)...)
+        end
+        push!(rows, row; promote=true)
+    end
+    CSV.write(joinpath(outdir, "campaign_results.csv"), rows)
+    summary = @sprintf("mode=%s samples=%d solves=%d workers=%d coordinator_threads=%d route=%s runner_threads=%d local_slots=%d failed=%d campaign_wall_s=%.1f",
+        mode, length(samples), length(jobs), length(ids), Threads.nthreads(), result.route, result.threads, result.local_slots,
+        length(result.failed), result.elapsed_s)
+    println(summary)
+    write(joinpath(outdir, "campaign_summary.txt"), summary * "\n")
+    return nothing
+end
+
+main(parse_arguments(ARGS))

@@ -210,7 +210,7 @@ lifetime and numerical results, run the domain tests above.
 
 | Integration | Tests to run | What to state with the result |
 |---|---|---|
-| Visualizer | `test/optional/visualizer/optional.jl` in both load orders, as the `optional-visualizer-installation` job runs it, and the companion's own tests | These tests cover the file format and the renderer; test propagation separately. |
+| Visualizer | `test/optional/visualizer/optional.jl` in both load orders, as the `visualizer-installation` workflow runs it, and the companion's own tests in its repository's CI | These tests cover the file format and the renderer; test propagation separately. |
 | GRAMSuite | `test/smoke/gram_package_readiness.jl` and `test/smoke/gram_dependency_integration_tests.jl` | The readiness matrix checks loading, identity and the installed hooks. The dependency suite runs the real boundary without the native library. Run a native atmosphere case before you report one as tested. |
 | PythonCall | `test/integration/interlink_python.jl` in both load orders, as the `optional-interlink-installation` job runs it | Cover the refusal when the backend is missing, the meaning of edges and weights, and a successful match. |
 | Generated packages and companions | `test/smoke/new_contributor_repository_tests.jl` (the starters), `test/smoke/contributor_environment_tests.jl` and the generated package's own tests | Test against the SpaceAGORA revision you selected. A demonstration package pinned to an older revision is evidence for that revision only. |

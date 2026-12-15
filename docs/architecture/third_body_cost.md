@@ -30,7 +30,8 @@ time-dependent body samples across spacecraft.
 `_rhs_all_prepass_effectors` in `src/orchestration/simulation/engine/setup.jl`
 identifies stacks whose effectors are all served by the flat driver's
 pre-passes. Such a stack with at least `SPACEAGORA_EFFECTOR_FLAT_MIN_SATS`
-spacecraft (default 24) takes the flat route at an allotment of one. That route
+spacecraft (default 24; 8 when the stack has harmonics) takes the flat route
+at an allotment of one. That route
 performs its batches and reduction inline and builds no work queue when no
 queue-only effector remains.
 

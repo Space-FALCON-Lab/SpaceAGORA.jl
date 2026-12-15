@@ -26,6 +26,7 @@
         "allocator_assets_probes.jl",
         "process_pool_probes.jl",
         "campaign_process_route_probes.jl",
+        "density_service_install_cache_probes.jl",
         "state_anchor_probes.jl",
         "flat_route_parity_probes.jl",
         "kinematics_probes.jl",
@@ -72,7 +73,7 @@ end
     # topology, the cost hierarchy, robust timing, the streaming paired trial,
     # the R6 route rules, RHS re-verification. No CI job ran test/unit/runtests.jl,
     # so the code they exercise reached the coverage gate with no line data at
-    # all -- parallel/cost/machine_calibration.jl measured 0%. Run the whole
+    # all (the since-deleted parallel/cost/machine_calibration.jl measured 0%). Run the whole
     # unit tree here as one subprocess: one Julia start-up, the coverage flag
     # forwarded, and four threads where the machine has them because several
     # testsets (rounds ties, the split race) skip below that.

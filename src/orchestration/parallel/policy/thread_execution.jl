@@ -3,7 +3,7 @@
 # `SPACEAGORA_PARALLEL_POLICY_INNER_SCHEDULER` used to be the only input here:
 # every dispatch read it from ENV, and the `scheduler` field that RHS execution
 # plans already carried was dead. That made the static/dynamic choice a profile
-# constant rather than a routed decision -- R5 declares `dynamic`, so it paid
+# constant rather than a routed decision -- the deleted R5 profile declared `dynamic`, so it paid
 # an atomic RMW per chunk on work items that are uniform by construction (the
 # harmonics pre-pass slices, the flat effector queue), and the pre-solve
 # calibration sweep could not discover that `static` was faster because it held
@@ -242,10 +242,18 @@ function threaded_foreach_worker_spin(
         end
         return nothing
     end
+    # Forced on with several solves in flight cannot run safely (see
+    # spin_barrier_allowed). `auto` never reaches here in that state.
+    spin_barrier_allowed() || error(
+        "SPACEAGORA_HARMONICS_BATCH_SPIN_BARRIER is forced on, but $(_solves_in_flight[]) " *
+        "solves are running in this process. The spin barrier pins a spinner on nearly " *
+        "every thread and hangs when solves overlap. Set it to `auto` or `off`.")
     # A pool released between the lookup and the dispatch (release_spin_barrier_pool!)
     # refuses the round; take the fresh one.
     while true
         pool = _spin_barrier_pool_for(source)
+        # Another scope's pool is alive: channel pool, same slices.
+        pool === nothing && return threaded_foreach_worker_persistent(source, num_items, allotment, f; scheduler=scheduler, chunk=chunk)
         _spin_barrier_dispatch!(pool, num_items, workers, f) && return nothing
     end
 end

@@ -161,8 +161,6 @@ a companion's implementation into core.
 - `SimulationModel.FrameTransforms` owns the coordinate functions in
   `src/foundation/core/interfaces/reference_system.jl`. The engine, callbacks,
   GNC, aerodynamics and telemetry import these same bindings.
-  `rotate_vector_by_quaternion` is an active vector rotation, so it is not
-  interchangeable with `rot(q)`.
 - These are internal owners, not root-level public APIs. Existing qualified
   bindings stay available, and `ReferenceSystems` still owns the
   reference-system types.

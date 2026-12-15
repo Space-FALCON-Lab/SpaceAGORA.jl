@@ -1,4 +1,4 @@
-@inline function _safe_parse_bool(raw::AbstractString, default::Bool)::Bool
+function _safe_parse_bool(raw::AbstractString, default::Bool)::Bool
     token = lowercase(strip(raw))
     if token in ("1", "true", "yes", "on")
         return true
@@ -8,7 +8,7 @@
     return default
 end
 
-@inline function _parse_positive_int_env(name::String, default::Int)::Int
+function _parse_positive_int_env(name::String, default::Int)::Int
     raw = strip(get(ENV, name, ""))
     isempty(raw) && return default
     parsed = try
@@ -20,7 +20,7 @@ end
     return parsed
 end
 
-@inline function _parse_positive_float_env(name::String)::Union{Nothing, Float64}
+function _parse_positive_float_env(name::String)::Union{Nothing, Float64}
     raw = strip(get(ENV, name, ""))
     isempty(raw) && return nothing
     parsed = try
@@ -32,12 +32,12 @@ end
     return parsed
 end
 
-@inline function _telemetry_solver_maxiters(profile::Symbol)::Int
+function _telemetry_solver_maxiters(profile::Symbol)::Int
     default_val = profile == :quick ? TELEMETRY_SOLVER_MAXITERS_QUICK_DEFAULT : TELEMETRY_SOLVER_MAXITERS_FULL_DEFAULT
     return _parse_positive_int_env("SPACEAGORA_TELEMETRY_SOLVER_MAXITERS", default_val)
 end
 
-@inline function _telemetry_solver_retry_maxiters(base_maxiters::Int)::Int
+function _telemetry_solver_retry_maxiters(base_maxiters::Int)::Int
     default_retry = max(base_maxiters * 4, base_maxiters + 1_000_000)
     retry = _parse_positive_int_env("SPACEAGORA_TELEMETRY_SOLVER_MAXITERS_RETRY", default_retry)
     return max(retry, base_maxiters + 1)
@@ -64,7 +64,7 @@ end
 @inline _telemetry_mode_reads_saved_steps(solver_mode::AbstractString)::Bool =
     occursin("auto_stiff", lowercase(solver_mode))
 
-@inline function _telemetry_solver_save_env(name::String, solver_mode::AbstractString)::String
+function _telemetry_solver_save_env(name::String, solver_mode::AbstractString)::String
     explicit = strip(get(ENV, name, ""))
     isempty(explicit) || return String(explicit)
     return _telemetry_mode_reads_saved_steps(solver_mode) ? "true" : "false"
@@ -77,21 +77,21 @@ end
     return tbl[key]
 end
 
-@inline function _require_table(tbl, key::String, context::String)
+function _require_table(tbl, key::String, context::String)
     value = _require_key(tbl, key, context)
     value isa AbstractDict || throw(ArgumentError("Expected table '$key' in $context"))
     return value
 end
 
-@inline function _require_str(tbl, key::String, context::String)::String
+function _require_str(tbl, key::String, context::String)::String
     return String(_require_key(tbl, key, context))
 end
 
-@inline function _require_float(tbl, key::String, context::String)::Float64
+function _require_float(tbl, key::String, context::String)::Float64
     return Float64(_require_key(tbl, key, context))
 end
 
-@inline function _require_int(tbl, key::String, context::String)::Int
+function _require_int(tbl, key::String, context::String)::Int
     return Int(_require_key(tbl, key, context))
 end
 
@@ -111,7 +111,7 @@ end
     return haskey(tbl, key) ? String(tbl[key]) : default
 end
 
-@inline function _optional_symbol_vector(tbl, key::String, default::Vector{Symbol})::Vector{Symbol}
+function _optional_symbol_vector(tbl, key::String, default::Vector{Symbol})::Vector{Symbol}
     if !haskey(tbl, key)
         return copy(default)
     end
@@ -125,13 +125,13 @@ end
     return out
 end
 
-@inline function _require_str_vector(tbl, key::String, context::String)::Vector{String}
+function _require_str_vector(tbl, key::String, context::String)::Vector{String}
     raw = _require_key(tbl, key, context)
     raw isa AbstractVector || throw(ArgumentError("Expected array '$key' in $context"))
     return [String(v) for v in raw]
 end
 
-@inline function _optional_str_vector(tbl, key::String)::Vector{String}
+function _optional_str_vector(tbl, key::String)::Vector{String}
     if !haskey(tbl, key)
         return String[]
     end
@@ -140,7 +140,7 @@ end
     return [String(v) for v in raw]
 end
 
-@inline function _optional_int64_vector(tbl, key::String)::Vector{Int64}
+function _optional_int64_vector(tbl, key::String)::Vector{Int64}
     if !haskey(tbl, key)
         return Int64[]
     end
@@ -149,7 +149,7 @@ end
     return Int64[Int64(v) for v in raw]
 end
 
-@inline function _optional_float64_vector(tbl, key::String)::Vector{Float64}
+function _optional_float64_vector(tbl, key::String)::Vector{Float64}
     if !haskey(tbl, key)
         return Float64[]
     end
@@ -158,7 +158,7 @@ end
     return Float64[Float64(v) for v in raw]
 end
 
-@inline function _parse_orbit_altitude_mode(raw::String, context::String)::Symbol
+function _parse_orbit_altitude_mode(raw::String, context::String)::Symbol
     key = lowercase(strip(raw))
     if key in ("vacuum", "spherical", "rp_e")
         return :vacuum
@@ -170,7 +170,7 @@ end
     ))
 end
 
-@inline function _parse_element_frame(raw::String, context::String)::Symbol
+function _parse_element_frame(raw::String, context::String)::Symbol
     key = lowercase(strip(raw))
     if key in ("j2000", "eme2000")
         return :j2000
@@ -182,7 +182,7 @@ end
     ))
 end
 
-@inline function _parse_time_aligned_comparison_mode(raw::String, context::String)::Symbol
+function _parse_time_aligned_comparison_mode(raw::String, context::String)::Symbol
     key = lowercase(strip(raw))
     if key in ("time_aligned_state", "time_aligned", "state")
         return :time_aligned_state
@@ -194,7 +194,7 @@ end
     ))
 end
 
-@inline function _parse_reference_frame(raw::String, context::String)::Symbol
+function _parse_reference_frame(raw::String, context::String)::Symbol
     key = lowercase(strip(raw))
     if key in ("inertial", "j2000", "eci", "earthmj2000eq")
         return :inertial
@@ -206,7 +206,7 @@ end
     ))
 end
 
-@inline function _parse_ic_offset(tbl, key::String, context::String)::NTuple{3, Float64}
+function _parse_ic_offset(tbl, key::String, context::String)::NTuple{3, Float64}
     raw = _optional_float_tuple(tbl, key, 3, context)
     raw === nothing && return (0.0, 0.0, 0.0)
     all(isfinite, raw) || throw(ArgumentError("$key must be finite in $context"))
@@ -337,7 +337,7 @@ function _parse_maneuver_config(tbl, context::String)
     )
 end
 
-@inline function _optional_float_tuple(tbl, key::String, n::Int, context::String)
+function _optional_float_tuple(tbl, key::String, n::Int, context::String)
     if !haskey(tbl, key)
         return nothing
     end
@@ -533,7 +533,7 @@ end
     return isabspath(path) ? path : normpath(joinpath(REPO_ROOT, path))
 end
 
-@inline function _parse_gravity_model(raw::String, context::String)::Symbol
+function _parse_gravity_model(raw::String, context::String)::Symbol
     key = lowercase(strip(raw))
     if key in ("inverse_squared", "is2", "point_mass")
         return :inverse_squared
@@ -881,7 +881,7 @@ function parse_cli(args::Vector{String})::StudyConfig
     )
 end
 
-@inline function _study_config(request::VerificationRequest)::StudyConfig
+function _study_config(request::VerificationRequest)::StudyConfig
     profile = Symbol(lowercase(String(request.profile)))
     profile in (:quick, :full) || throw(ArgumentError("Unsupported request.profile '$profile'. Use quick or full."))
     return StudyConfig(
@@ -895,7 +895,7 @@ end
     )
 end
 
-@inline function _request_from_study_config(cfg::StudyConfig)::VerificationRequest
+function _request_from_study_config(cfg::StudyConfig)::VerificationRequest
     return VerificationRequest(
         profile=cfg.profile,
         out_summary=cfg.out_summary,

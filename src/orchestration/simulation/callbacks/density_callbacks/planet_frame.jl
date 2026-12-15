@@ -86,11 +86,10 @@ function update_planet_frame_callback()
         # Invalidate _rhs_execution_plan's per-step cache (setup.jl / runtime_types.jl's
         # rhs_plan_step_cache) here since this callback already runs exactly once per
         # accepted step, unconditionally, for every non-backbone-mode solve -- the same
-        # boundary the cache needs, with no extra CallbackSet entry required. No-op
-        # (single false check) when SPACEAGORA_RHS_PLAN_STEP_CACHE is off (default).
-        if CallbackServices._rhs_plan_step_cache_enabled()
-            p.shared_buffers.rhs_plan_step_cache[] = nothing
-        end
+        # boundary the cache needs, with no extra CallbackSet entry required. With
+        # SPACEAGORA_RHS_PLAN_STEP_CACHE off (default) the cache is never filled, so
+        # clearing it unconditionally is a no-op and spares a per-step ENV parse.
+        p.shared_buffers.rhs_plan_step_cache[] = nothing
     end
 
     function init_affect!(cb, u, t, integrator)

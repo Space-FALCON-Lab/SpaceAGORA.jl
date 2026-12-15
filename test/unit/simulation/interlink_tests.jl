@@ -8,6 +8,7 @@ using Serialization
 using StaticArrays
 include(joinpath(@__DIR__, "..", "..", "..", "examples", "gve_sma_interlinks.jl"))
 using SpaceAGORA.SimulationModel.SchedulingPolicies: matching_workspace!
+include(joinpath(@__DIR__, "..", "..", "helpers", "withenv_plan.jl"))
 
 const SE = SpaceAGORA.SimulationEngine
 const EP = SM.ExternalPropagation
@@ -75,8 +76,7 @@ end
 struct InterlinkExternalOwner <: EP.AbstractExternalPropagator end
 EP.external_spacecraft(::InterlinkExternalOwner) = [2]
 
-withenv("SPACEAGORA_RHS_CALIBRATE" => "off", "SPACEAGORA_RHS_IDENTIFY" => "0",
-    "SPACEAGORA_RHS_EXECUTION_MODE" => "serial", "SPACEAGORA_VISUALIZATION" => "0") do
+withenv_plan("SPACEAGORA_RHS_CALIBRATE" => "off", "SPACEAGORA_RHS_IDENTIFY" => "0", "SPACEAGORA_VISUALIZATION" => "0"; rhs_mode=:serial) do
 @testset "Constellation graph and laser interlink integration" begin
     @testset "Public API and configuration compatibility" begin
         @test SpaceAGORA.InterLinkParameters === SM.InterLinkParameters
@@ -347,7 +347,7 @@ withenv("SPACEAGORA_RHS_CALIBRATE" => "off", "SPACEAGORA_RHS_IDENTIFY" => "0",
         @test [(sample.time, sample.active) for sample in model.history] == history_before
         @test (model.graph.available, model.graph.active, policy.matching.score) == flags_before
         for (mode, expected) in (("satellite", :satellite_batch), ("flat", :flat_constellation_effector_queue))
-            routed = withenv("SPACEAGORA_RHS_EXECUTION_MODE" => mode) do
+            routed = SpaceAGORA.ParallelProfiles.with_forced_plan(; rhs_mode=plan_rhs_mode(mode)) do
                 run_simulation(args; return_solution=true)
             end
             p = routed.prob.p

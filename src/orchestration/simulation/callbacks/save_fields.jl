@@ -134,16 +134,21 @@ end
     return periapsis_altitudes
 end
 
+# Altitude, latitude and longitude of spacecraft `i` over the planet at `et`.
+@inline function _planet_lla(u, i::Int, planet, et, ephemerides_model)
+    pos = CallbackServices._state_position_ii(u, i)
+    vel = CallbackServices._state_velocity_ii(u, i)
+    rp, _ = r_intor_p!(pos, vel, planet, et, ephemerides_model)
+    return rtolatlong(rp, planet, ephemerides_model)
+end
+
 @inline function _save_altitude(num_sats::Int, u, t, integrator)
     planet = integrator.p.args.environment_model.planet
     et = integrator.p.shared_buffers.et_start[] + Float64(t)
     ephemerides_model = integrator.p.args.environment_model.ephemerides_model
     altitudes = Vector{Float64}(undef, num_sats)
     @inbounds for i in 1:num_sats
-        pos = CallbackServices._state_position_ii(u, i)
-        vel = CallbackServices._state_velocity_ii(u, i)
-        rp, _ = r_intor_p!(pos, vel, planet, et, ephemerides_model)
-        altitudes[i] = rtolatlong(rp, planet, ephemerides_model)[1]
+        altitudes[i] = _planet_lla(u, i, planet, et, ephemerides_model)[1]
     end
     return altitudes
 end
@@ -154,10 +159,7 @@ end
     ephemerides_model = integrator.p.args.environment_model.ephemerides_model
     latitudes_deg = Vector{Float64}(undef, num_sats)
     @inbounds for i in 1:num_sats
-        pos = CallbackServices._state_position_ii(u, i)
-        vel = CallbackServices._state_velocity_ii(u, i)
-        rp, _ = r_intor_p!(pos, vel, planet, et, ephemerides_model)
-        latitudes_deg[i] = rad2deg(rtolatlong(rp, planet, ephemerides_model)[2])
+        latitudes_deg[i] = rad2deg(_planet_lla(u, i, planet, et, ephemerides_model)[2])
     end
     return latitudes_deg
 end
@@ -168,10 +170,7 @@ end
     ephemerides_model = integrator.p.args.environment_model.ephemerides_model
     longitudes_deg = Vector{Float64}(undef, num_sats)
     @inbounds for i in 1:num_sats
-        pos = CallbackServices._state_position_ii(u, i)
-        vel = CallbackServices._state_velocity_ii(u, i)
-        rp, _ = r_intor_p!(pos, vel, planet, et, ephemerides_model)
-        longitudes_deg[i] = rad2deg(rtolatlong(rp, planet, ephemerides_model)[3])
+        longitudes_deg[i] = rad2deg(_planet_lla(u, i, planet, et, ephemerides_model)[3])
     end
     return longitudes_deg
 end
@@ -356,8 +355,7 @@ levels, so the `thruster_level` field covers only the vehicles that fly them.
 """
 function thruster_level_counts(args::SimulationConfiguration)::Vector{Int}
     spacecraft = args.dynamics_model.spacecraft
-    effectors = hasproperty(args, :control_model) && hasproperty(args.control_model, :control_effectors) ?
-        args.control_model.control_effectors : ()
+    effectors = args.control_model.control_effectors
     counts = zeros(Int, length(spacecraft))
     for i in eachindex(spacecraft)
         n = _thruster_count(spacecraft[i])
@@ -544,9 +542,8 @@ mounted actuator.
 """
 function actuator_level_counts(args::SimulationConfiguration)::Vector{Int}
     spacecraft = args.dynamics_model.spacecraft
-    effectors = hasproperty(args, :control_model) && hasproperty(args.control_model, :control_effectors) ?
-        args.control_model.control_effectors : ()
-    interlinks = hasproperty(args, :interlink_model) ? args.interlink_model : nothing
+    effectors = args.control_model.control_effectors
+    interlinks = args.interlink_model
     linked = interlinks !== nothing && any(!isempty, interlinks.terminal_endpoints)
     (linked || any(effector -> actuation_mode(effector) === :mounted, effectors)) || return zeros(Int, length(spacecraft))
     return Int[mounted_actuator_count(model) for model in spacecraft]

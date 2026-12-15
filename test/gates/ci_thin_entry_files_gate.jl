@@ -10,7 +10,6 @@ const THIN_ENTRY_PATHS = [
     joinpath("src", "orchestration", "simulation", "callbacks", "gram_track_cache.jl"),
     joinpath("src", "models", "dynamics", "effectors", "force_torque_models.jl"),
     joinpath("benchmarks", "studies", "performance_runtime_analysis.jl"),
-    joinpath("benchmarks", "studies", "performance_smart_parallel_ladder.jl"),
     joinpath("benchmarks", "studies", "parallelization_performance.jl"),
 ]
 

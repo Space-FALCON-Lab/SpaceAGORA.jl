@@ -74,27 +74,6 @@
         @test occursin("SPACEAGORA_PERF_OUTDIR", perf_text)
         @test occursin("performance_runtime_analysis.jl", perf_text)
 
-        ladder_text = sprint(io -> @test SpaceAGORA.run_cli([
-            "benchmark",
-            "smart-parallel-ladder",
-            "smoke",
-            "--output-dir=$(mktempdir())",
-            "--print-only",
-        ]; io=io, errio=io) == 0)
-        @test occursin("SPACEAGORA_SMART_LADDER_OUTDIR", ladder_text)
-        @test occursin("performance_smart_parallel_ladder.jl", ladder_text)
-
-        ladder_pass_through_text = sprint(io -> @test SpaceAGORA.run_cli([
-            "benchmark",
-            "smart-parallel-ladder",
-            "full",
-            "--passes=3",
-            "--output-dir=$(mktempdir())",
-            "--print-only",
-        ]; io=io, errio=io) == 0)
-        @test occursin(" full --passes=3", ladder_pass_through_text)
-        @test !occursin("full--passes=3", ladder_pass_through_text)
-
         manifest_text = sprint(io -> @test SpaceAGORA.run_cli(["assets", "manifest"]; io=io, errio=io) == 0)
         @test occursin("SpaceAGORA asset manifest", manifest_text)
         @test occursin("data/assets_manifest.toml", read(joinpath(REPO_ROOT, "docs", "src", "assets.md"), String))
@@ -145,7 +124,6 @@
             (spaced_script, String[]),
             (CLI.TELEMETRY_LAUNCHER, ["quick"]),
             (CLI.PERF_RUNTIME_LAUNCHER, ["smoke"]),
-            (CLI.SMART_LADDER_LAUNCHER, ["full", "--passes=3"]),
         )
             argv = collect(CLI._child_command(script, script_args).exec)
             project_args = filter(a -> startswith(a, "--project="), argv)
@@ -163,7 +141,6 @@
             (["run", "--example=$(spaced_script)", "--print-only"], spaced_script, String[]),
             (["telemetry", "quick", "--output-dir=$(mktempdir())", "--print-only"], CLI.TELEMETRY_LAUNCHER, ["quick"]),
             (["benchmark", "runtime-analysis", "smoke", "--output-dir=$(mktempdir())", "--print-only"], CLI.PERF_RUNTIME_LAUNCHER, ["smoke"]),
-            (["benchmark", "smart-parallel-ladder", "smoke", "--output-dir=$(mktempdir())", "--print-only"], CLI.SMART_LADDER_LAUNCHER, ["smoke"]),
         )
             printed = sprint(io -> @test SpaceAGORA.run_cli(args; io=io, errio=io) == 0)
             expected_cmd = CLI._child_command(script, script_args)

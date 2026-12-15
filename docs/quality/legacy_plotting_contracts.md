@@ -176,11 +176,8 @@ runtime configuration: `time_switch_list` against `lambda_switch_list`, and
 `time_list` against `lamv_list`. It labels them in seconds and as lambda, and does
 no conversion, shape checking, sorting, normalization or splitting by passage.
 Lambda units and scaling depend on the producer; the labels do not establish them.
-`src/orchestration/simulation/state/runtime_types.jl` initializes all four as
-empty `Float64` vectors.
-
-No code in this repository writes or resets these arrays, so empty arrays mean
-that no costates were recorded, not a zero costate. The code that used to fill
+No code in this repository defines, writes or resets these arrays, so empty
+arrays mean that no costates were recorded, not a zero costate. The code that used to fill
 them was removed with the older E-EDG/T-EDG strategy routes. Those arrays carried
 no spacecraft or passage identity, so a history saved by older code is an
 unsegmented log in elapsed simulation seconds.

@@ -21,6 +21,10 @@
 #                    spacing, and use the piecewise-linear r(t) through those
 #                    knots for the rest of the pass (last knot held if the real
 #                    pass outlasts the prediction).
+#                    With SPACEAGORA_GRAM_WIND_PERTURBATION=1 the walk instance's wind
+#                    dispersion (perturbed - mean wind, E/N/Up) is held the same way and
+#                    added to the RHS wind, so winds are dispersed per spacecraft without
+#                    entering the RHS as a call-history function.
 #   naive_rhs        NEGATIVE CONTROL ONLY: the RHS multiplies by the ratio read
 #                    from the mean instance's own last update, i.e. the ill-posed
 #                    in-RHS walk. For measuring that ill-posedness, never for
@@ -109,7 +113,7 @@ end
 end
 
 @inline _gram_density_perturbation_pass_reseed()::Bool =
-    _parse_bool_env("SPACEAGORA_GRAM_DENSITY_PERTURBATION_PASS_RESEED", false)
+    ParallelPolicy.parse_bool_env("SPACEAGORA_GRAM_DENSITY_PERTURBATION_PASS_RESEED", false)
 
 # Deterministic per-pass seed inside GRAM's documented seed range (1 .. 2^24-1).
 @inline _gram_pass_seed(base::Int, pass::Int)::Int =
@@ -123,7 +127,8 @@ end
 
 function _new_gram_density_perturbation_state(mode::Symbol, num_sats::Int, ei_m::Float64,
                                               pass_dt_s::Float64, pass_max_s::Float64,
-                                              log_path::String, reseed::Bool=false)::GramDensityPerturbationState
+                                              log_path::String, reseed::Bool=false,
+                                              wind_on::Bool=false)::GramDensityPerturbationState
     return GramDensityPerturbationState(
         mode, ei_m, pass_dt_s, pass_max_s, log_path, reseed, zeros(Int, num_sats),
         Any[nothing for _ in 1:num_sats],
@@ -137,6 +142,7 @@ function _new_gram_density_perturbation_state(mode::Symbol, num_sats::Int, ei_m:
         [Float64[] for _ in 1:num_sats],
         Int8[], Int[], Int[], Float64[], Float64[], Float64[], Float64[], Float64[], Float64[],
         nothing, NaN, NaN, fill(true, num_sats),
+        fill(SVector{3, Float64}(0.0, 0.0, 0.0), num_sats), wind_on,
     )
 end
 
@@ -188,7 +194,8 @@ with 1.0), otherwise `rho * r` at or below the entry interface.
     alt > st.ei_m && return rho, T, wind
     sat_idx <= length(st.held_r) || return rho, T, wind
     if st.mode === :step
-        return rho * (@inbounds st.held_r[sat_idx]), T, wind
+        return rho * (@inbounds st.held_r[sat_idx]), T,
+               st.wind_on ? wind + (@inbounds st.held_dw[sat_idx]) : wind
     elseif st.mode === :pass
         return rho * _gram_pass_factor(st, sat_idx, t), T, wind
     elseif st.mode === :naive_rhs
@@ -309,6 +316,10 @@ function get_gram_density_perturbation_callback(num_sats::Int, args::SimulationC
     log_path == "results_directory" && (log_path = joinpath(
         args.simulation_settings.results_directory, "gram_density_perturbation_log.csv"))
     reseed = _gram_density_perturbation_pass_reseed()
+    wind_on = ParallelPolicy.parse_bool_env("SPACEAGORA_GRAM_WIND_PERTURBATION", false)
+    wind_on && mode !== :step && throw(ArgumentError(
+        "SPACEAGORA_GRAM_WIND_PERTURBATION=1 needs SPACEAGORA_GRAM_DENSITY_PERTURBATION=step; got $(mode)."
+    ))
     ei_m = Float64(args.environment_model.EI) * 1e3
 
     function invalidate!(p, i::Int)
@@ -328,16 +339,19 @@ function get_gram_density_perturbation_callback(num_sats::Int, args::SimulationC
         end
         if st.mode === :step
             r_new = 1.0
+            dw_new = SVector{3, Float64}(0.0, 0.0, 0.0)
             if in_atm
                 perturbed, mean, sigma, relstep = EnvironmentModels._gram_walk_sample(st.walk_models[i], kin.alt, kin.lat, kin.lon, t;
                                                                                      first_update=st.walk_fresh[i])
                 st.walk_fresh[i] = false
                 st.walk_calls[i] += 1
                 r_new = _gram_ratio(perturbed, mean)
+                st.wind_on && (dw_new = EnvironmentModels._gram_walk_wind_delta(st.walk_models[i]))
                 isempty(st.log_path) || _gram_perturbation_log!(st, 1, i, t, kin.alt, r_new, sigma, mean, relstep)
             end
-            if r_new != st.held_r[i]
+            if r_new != st.held_r[i] || dw_new != st.held_dw[i]
                 st.held_r[i] = r_new
+                st.held_dw[i] = dw_new
                 invalidate!(p, i)
             end
         elseif st.mode === :pass
@@ -397,7 +411,7 @@ function get_gram_density_perturbation_callback(num_sats::Int, args::SimulationC
             # A solve over again from the run's start: a fresh walk, as on the
             # first initialization.
         end
-        st = _new_gram_density_perturbation_state(mode, num_sats, ei_m, pass_dt, pass_max, log_path, reseed)
+        st = _new_gram_density_perturbation_state(mode, num_sats, ei_m, pass_dt, pass_max, log_path, reseed, wind_on)
         if mode === :step || mode === :pass
             for i in 1:num_sats
                 model = _density_model_for_sat(p, i)

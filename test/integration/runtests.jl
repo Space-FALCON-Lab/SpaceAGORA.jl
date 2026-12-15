@@ -5,6 +5,7 @@ Base.find_package("Aqua") === nothing &&
     error("Run the tests from the test environment: `julia --startup-file=no test/setup.jl`, then `julia --project=test test/runtests.jl`, or `Pkg.test()` from the root project.")
 Base.include(@__MODULE__, joinpath(@__DIR__, "..", "helpers", "load_edg.jl"))
 Base.include(@__MODULE__, joinpath(@__DIR__, "..", "helpers", "load_hypr.jl"))
+Base.include(@__MODULE__, joinpath(@__DIR__, "..", "helpers", "withenv_plan.jl"))
 using Test
 using Aqua
 using CSV
@@ -120,7 +121,6 @@ if !isdefined(@__MODULE__, :_solver_policy_mode)
     const _dynamic_effector_thread_decision = SimulationEngine._dynamic_effector_thread_decision
     const _rhs_execution_mode_env = SimulationEngine._rhs_execution_mode_env
     const _rhs_execution_plan = SimulationEngine._rhs_execution_plan
-    const _retcode_is_stiff_symptom = SimulationEngine._retcode_is_stiff_symptom
     const _split_imex_solver_spec = SimulationEngine._split_imex_solver_spec
     const _gravity_backbone_fixed_dt_s = SimulationEngine._gravity_backbone_fixed_dt_s
     const _gravity_backbone_eligible = SimulationEngine._gravity_backbone_eligible
@@ -156,7 +156,6 @@ if !isdefined(@__MODULE__, :_solver_policy_mode)
     const _initialize_srp_sun_cache_buffer! = SimulationEngine._initialize_srp_sun_cache_buffer!
     const _initialize_srp_sun_ephemeris_cache! = SimulationEngine._initialize_srp_sun_ephemeris_cache!
     const _initialize_spice_rhs_memo_mode! = SimulationEngine._initialize_spice_rhs_memo_mode!
-    const _mission_is_long_for_effector_threads = SimulationEngine._mission_is_long_for_effector_threads
     const _nbody_ephemeris_cache_dt_s = SimulationEngine._nbody_ephemeris_cache_dt_s
     const _nbody_ephemeris_cache_max_samples = SimulationEngine._nbody_ephemeris_cache_max_samples
     const _planet_frame_cache_dt_s = SimulationEngine._planet_frame_cache_dt_s

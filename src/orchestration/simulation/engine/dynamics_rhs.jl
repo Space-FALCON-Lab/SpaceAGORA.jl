@@ -169,13 +169,12 @@ end
     # it records takes the solve's context lock -- under V2 one context is
     # captured at setup and shared by all of them, so a 32-spacecraft sample on
     # 12 threads contended on that lock ~1.5 million times per solve. The
-    # per-satellite EMA the observation maintains is read only by the shipped
-    # hint layer, which V2's static width rule never consults; the one reading
-    # V2 does use, the effector cost model, is fed from satellite 1 alone (see
+    # per-satellite observation feeds only the telemetry totals, which no
+    # width rule reads; the one reading V2 does use, the effector cost model, is
+    # fed from satellite 1 alone (see
     # below). Measured on B15 mcgrid_32sat_4mc, four concurrent samples at 12
     # threads, RHS route held fixed: 5.06 s per sample with the per-satellite
     # observation, 3.20 s for the same route without any policy observation.
-    # The shipped profiles keep the per-satellite observation.
     penv = _policy_env_config(p)
     needs_timing = effector_decision.policy_applied &&
         (penv === nothing || !penv.policy_v2 || sat_idx == 1)
@@ -904,12 +903,6 @@ Base.@kwdef struct ConstellationExecutionPlan
     use_packets::Bool = false
 end
 
-struct ConstellationInteractionEdgeWorkItem
-    source_sat_idx::Int
-    target_sat_idx::Int
-    eff_idx::Int
-end
-
 @inline function _constellation_node_work_item(sat_idx::Int, eff_idx::Int, n_effectors::Int)::Int
     return (sat_idx - 1) * n_effectors + eff_idx
 end
@@ -1402,6 +1395,19 @@ end
 
 # Advance the tuner by one timed RHS call.
 function _spin_barrier_observe!(p, t::SimulationModel.SpinBarrierTuner, elapsed_ns::Int64)::Nothing
+    # Solves overlap in this process: the barrier cannot run (see
+    # spin_barrier_allowed), so never probe or keep that arm. Channel pool instead.
+    if !SimulationModel.ParallelPolicy.spin_barrier_allowed()
+        t.on && _spin_barrier_set_arm!(p, t, false)
+        if t.probing || t.incumbent
+            @debug "Spin barrier disabled: several solves are running in this process; using the channel pool."
+            t.incumbent = false
+            t.probing = false
+            t.calls = 0
+            empty!(t.samples)
+        end
+        return nothing
+    end
     if !t.probing
         t.calls += 1
         if t.calls >= t.period
@@ -1450,6 +1456,13 @@ function _spin_barrier_observe!(p, t::SimulationModel.SpinBarrierTuner, elapsed_
     return nothing
 end
 
+# Module aliases as constants. A module held in a local variable is a plain
+# value once a closure captures it, so `local_module.f(...)` inside the closure
+# becomes a runtime lookup and a dynamic call that boxes its arguments: the
+# harmonics pre-pass closure allocated on every RHS call this way.
+const _PERTURBATION_EFFECTORS = SimulationModel.DynamicEffectors.PerturbationEffectors
+const _GRAVITY_EFFECTORS = SimulationModel.DynamicEffectors.GravityEffectors
+const _AERODYNAMIC_EFFECTORS = SimulationModel.DynamicEffectors.AerodynamicEffectors
 const _batchable_effector = SimulationModel.EffectorRouting.batchable_effector
 
 @inline function _has_any_batchable_effector(effectors::Tuple)::Bool
@@ -1525,7 +1538,6 @@ function _accumulate_nbody_flat_batch!(
     memo          = p.shared_buffers.spice_rhs_memo
     nbody_cache   = p.shared_buffers.nbody_ephemeris_cache[]
     counter       = p.shared_buffers.spice_runtime_counters.nbody_spkpos_runtime_calls
-    pert          = SimulationModel.DynamicEffectors.PerturbationEffectors
 
     # Gather third-body positions once (O(n_bodies), not O(n_bodies × n_sats)).
     body_positions = ntuple(n_bodies) do k
@@ -1535,12 +1547,12 @@ function _accumulate_nbody_flat_batch!(
                 nbody_cache, et, bname, primary_body_name)
             pos !== nothing && return pos
         end
-        pert._nbody_body_position_from_spice_j2000_m(bname, et, primary_body_name, memo_enabled, memo, counter)
+        _PERTURBATION_EFFECTORS._nbody_body_position_from_spice_j2000_m(bname, et, primary_body_name, memo_enabled, memo, counter)
     end
 
     @inbounds for sat_idx in 1:num_sats
         active_flags[sat_idx] || continue
-        force = pert._nbody_force_ii(effector, pos_buffers[sat_idx], mass_buffers[sat_idx], body_positions)
+        force = _PERTURBATION_EFFECTORS._nbody_force_ii(effector, pos_buffers[sat_idx], mass_buffers[sat_idx], body_positions)
         slots[1, eff_idx, sat_idx] = force[1]
         slots[2, eff_idx, sat_idx] = force[2]
         slots[3, eff_idx, sat_idx] = force[3]
@@ -1568,15 +1580,14 @@ function _accumulate_srp_flat_batch!(
     memo_enabled = p.shared_buffers.spice_rhs_memo_enabled[]
     memo         = p.shared_buffers.spice_rhs_memo
     counter      = p.shared_buffers.spice_runtime_counters.srp_spkpos_runtime_calls
-    pert         = SimulationModel.DynamicEffectors.PerturbationEffectors
 
     sun_pos = if effector.direct || effector.albedo
         srp_cache = p.shared_buffers.srp_sun_ephemeris_cache[]
         if srp_cache isa SimulationModel.SRPSunEphemerisCache
             pos = SimulationModel.DynamicEffectors._srp_sun_position_from_cache_j2000_m(srp_cache, et)
-            pos !== nothing ? pos : pert._srp_sun_position_from_spice_j2000_m(et, primary_body_name, memo_enabled, memo, counter)
+            pos !== nothing ? pos : _PERTURBATION_EFFECTORS._srp_sun_position_from_spice_j2000_m(et, primary_body_name, memo_enabled, memo, counter)
         else
-            pert._srp_sun_position_from_spice_j2000_m(et, primary_body_name, memo_enabled, memo, counter)
+            _PERTURBATION_EFFECTORS._srp_sun_position_from_spice_j2000_m(et, primary_body_name, memo_enabled, memo, counter)
         end
     else
         SVector{3, Float64}(0.0, 0.0, 0.0)
@@ -1587,7 +1598,7 @@ function _accumulate_srp_flat_batch!(
         active_flags[sat_idx] || continue
         pos_ii = pos_buffers[sat_idx]
         mass   = mass_buffers[sat_idx]
-        force = pert._srp_force_ii(effector, planet, pos_ii, sun_pos, mass)
+        force = _PERTURBATION_EFFECTORS._srp_force_ii(effector, planet, pos_ii, sun_pos, mass)
         slots[1, eff_idx, sat_idx] = force[1]
         slots[2, eff_idx, sat_idx] = force[2]
         slots[3, eff_idx, sat_idx] = force[3]
@@ -1614,12 +1625,11 @@ function _accumulate_invsq_flat_batch!(
     num_sats::Int,
 )::Nothing
     planet = p.args.environment_model.planet
-    grav = SimulationModel.DynamicEffectors.GravityEffectors
     @inbounds for sat_idx in 1:num_sats
         active_flags[sat_idx] || continue
         pos_ii = pos_buffers[sat_idx]
         mass   = mass_buffers[sat_idx]
-        force = grav._inverse_squared_force_ii(pos_ii, mass, planet)
+        force = _GRAVITY_EFFECTORS._inverse_squared_force_ii(pos_ii, mass, planet)
         slots[1, eff_idx, sat_idx] = force[1]
         slots[2, eff_idx, sat_idx] = force[2]
         slots[3, eff_idx, sat_idx] = force[3]
@@ -1646,12 +1656,11 @@ function _accumulate_invsq_j2_flat_batch!(
 )::Nothing
     planet = p.args.environment_model.planet
     l_pi = _planet_lpi_at_engine(p, t)
-    grav = SimulationModel.DynamicEffectors.GravityEffectors
     @inbounds for sat_idx in 1:num_sats
         active_flags[sat_idx] || continue
         pos_ii = pos_buffers[sat_idx]
         mass   = mass_buffers[sat_idx]
-        force = grav._inverse_squared_j2_force_ii(pos_ii, mass, l_pi, planet)
+        force = _GRAVITY_EFFECTORS._inverse_squared_j2_force_ii(pos_ii, mass, l_pi, planet)
         slots[1, eff_idx, sat_idx] = force[1]
         slots[2, eff_idx, sat_idx] = force[2]
         slots[3, eff_idx, sat_idx] = force[3]
@@ -1746,7 +1755,6 @@ function _accumulate_harmonics_flat_batch!(
     needs_timing = plan.policy_applied
     started_ns = needs_timing ? time_ns() : UInt64(0)
 
-    pert = SimulationModel.DynamicEffectors.PerturbationEffectors
     _rhs_region(p, region, capped_allotment) do allotment
         workers = SimulationModel.ParallelPolicy.thread_worker_count(active_sats, allotment)
         n_workers = min(workers, n_items)
@@ -1759,11 +1767,11 @@ function _accumulate_harmonics_flat_batch!(
         # exactly as `_harmonics_scalar_force_ii` does. Workers take contiguous
         # slices of the active satellites and each writes only its own satellites'
         # per-effector slots, so the reduction afterwards is unaffected.
-        pool = pert._get_harmonics_batch_pool_cached!(
+        pool = _PERTURBATION_EFFECTORS._get_harmonics_batch_pool_cached!(
             p.shared_buffers.rhs_harmonics_batch_pool, model, n_workers, batch_size,
         )
         run_slice! = (item_start, item_end, w) -> begin
-            pert._harmonics_flat_batch_kernel!(
+            _PERTURBATION_EFFECTORS._harmonics_flat_batch_kernel!(
                 slots, eff_idx, model, sc_state, work_items, item_start, item_end, lpi, pool[w],
             )
             # The fused RHS finishes the slice's
@@ -1839,7 +1847,6 @@ end
     sat_idx::Int,
     t::Float64,
 )::Nothing
-    aero_effectors = SimulationModel.DynamicEffectors.AerodynamicEffectors
     @views sc_view = sc_state[sat_idx]
     state_sample = _rhs_flat_state_sample_from_buffers(shared_buffers, spacecraft, sat_idx, orientation_sim)
     planet_frame = _sample_reusable_planet_frame(req, sc_view, p, sat_idx, t)::PlanetFrameSample
@@ -1851,12 +1858,12 @@ end
     # written with `muladd`, and whether LLVM fuses a `muladd` into an FMA
     # depends on the code around it. As a call it is the same compiled method
     # instance `wrench_caching!` reaches, so it rounds exactly as before.
-    force, torque, drag_ii, lift_ii, cross_ii = aero_effectors._aero_pure_wrench(
+    force, torque, drag_ii, lift_ii, cross_ii = _AERODYNAMIC_EFFECTORS._aero_pure_wrench(
         :fm, state_sample, env, nothing, model.fixed_attitude_incidence,
     )
-    aero_effectors._store_vector_cache!(drag_cache, sat_idx, drag_ii)
-    aero_effectors._store_vector_cache!(lift_cache, sat_idx, lift_ii)
-    aero_effectors._store_vector_cache!(cross_cache, sat_idx, cross_ii)
+    _AERODYNAMIC_EFFECTORS._store_vector_cache!(drag_cache, sat_idx, drag_ii)
+    _AERODYNAMIC_EFFECTORS._store_vector_cache!(lift_cache, sat_idx, lift_ii)
+    _AERODYNAMIC_EFFECTORS._store_vector_cache!(cross_cache, sat_idx, cross_ii)
     @inbounds begin
         slots[1, eff_idx, sat_idx] = force[1]
         slots[2, eff_idx, sat_idx] = force[2]
@@ -2333,17 +2340,29 @@ function _accumulate_dynamic_effectors_flat_slots!(
     return nothing
 end
 
-@inline function _flat_totals_force_torque(totals, sat_idx::Int)
-    forces = MVector{3, Float64}(
-        totals[1, sat_idx],
-        totals[2, sat_idx],
-        totals[3, sat_idx],
-    )
-    torques = MVector{3, Float64}(
-        totals[4, sat_idx],
-        totals[5, sat_idx],
-        totals[6, sat_idx],
-    )
+# Spacecraft `sat_idx`'s force and torque accumulators, zeroed. See
+# `rhs_force_scratch`; past its end (a buffer sized before spacecraft were
+# added) a fresh pair is returned.
+@inline function _rhs_force_torque_scratch(p, sat_idx::Int)
+    scratch = p.shared_buffers.rhs_force_scratch
+    2 * sat_idx <= length(scratch) ||
+        return zero(MVector{3, Float64}), zero(MVector{3, Float64})
+    @inbounds forces, torques = scratch[2 * sat_idx - 1], scratch[2 * sat_idx]
+    fill!(forces, 0.0)
+    fill!(torques, 0.0)
+    return forces, torques
+end
+
+@inline function _flat_totals_force_torque(totals, sat_idx::Int, p)
+    forces, torques = _rhs_force_torque_scratch(p, sat_idx)
+    @inbounds begin
+        forces[1] = totals[1, sat_idx]
+        forces[2] = totals[2, sat_idx]
+        forces[3] = totals[3, sat_idx]
+        torques[1] = totals[4, sat_idx]
+        torques[2] = totals[5, sat_idx]
+        torques[3] = totals[6, sat_idx]
+    end
     return forces, torques
 end
 
@@ -2587,7 +2606,7 @@ function _prefill_environment_samples!(p, t::Float64, sc_state; atmosphere::Bool
         resize!(planet_lon, num_sats)
     end
 
-    decision = SimulationModel.SimulationCallbacks._density_callback_thread_decision(p.args, num_sats)
+    decision = SimulationModel.SimulationCallbacks._density_callback_thread_decision(p, p.args, num_sats)
     worker_allotment = decision.use_threads ? decision.allotment : 1
 
     # Whether the atmosphere half of this pass goes to the distributed density
@@ -2599,8 +2618,9 @@ function _prefill_environment_samples!(p, t::Float64, sc_state; atmosphere::Bool
     # the loop below already computes every satellite's planet frame before any
     # force is accumulated, so all N density queries for this evaluation are
     # available together, at the true stage state. Nothing is frozen or reused.
-    batch_atmosphere = atmosphere &&
-        SimulationModel.SimulationCallbacks._rhs_density_service_candidate(p, num_sats)
+    gram_route = atmosphere ?
+        SimulationModel.SimulationCallbacks._rhs_gram_prefill_route(p, num_sats) : :serial
+    batch_atmosphere = gram_route !== :serial
     # Analytic atmospheres shared by the whole constellation take one batched
     # density query after the planet frames are in (see
     # _uniform_light_density_model); everything else keeps the per-spacecraft
@@ -2636,7 +2656,7 @@ function _prefill_environment_samples!(p, t::Float64, sc_state; atmosphere::Bool
 
     if batch_atmosphere
         served = SimulationModel.SimulationCallbacks._rhs_density_service_fill!(
-            p, t, num_sats, planet_alt, planet_lat, planet_lon
+            p, t, num_sats, planet_alt, planet_lat, planet_lon; route=gram_route
         )
         if !served
             # Service declined or a worker failed. The planet frames above are
@@ -2654,10 +2674,6 @@ function _prefill_environment_samples!(p, t::Float64, sc_state; atmosphere::Bool
         end
     end
     return nothing
-end
-
-function _prefill_atmosphere_samples!(p, t::Float64, sc_state)::Nothing
-    return _prefill_environment_samples!(p, t, sc_state; atmosphere=true)
 end
 
 function _spacecraft_dynamics_flat_constellation_effector_queue!(
@@ -2766,21 +2782,23 @@ function _spacecraft_dynamics_flat_constellation_effector_queue!(
         return nothing
     end
 
+    # The prefilled samples stay marked valid through the assembly, whose heat
+    # rates read the same atmosphere the effectors did.
     try
         _accumulate_dynamic_effectors_flat_batch!(sc_state, p, t, dynamic_effectors, plan; partition=partition)
+        totals = p.shared_buffers.rhs_flat_effector_totals[]
+        _rhs_region(p, :rhs_assembly, plan.allotment) do w
+            SimulationModel.ParallelPolicy.threaded_foreach(length(sc_state), w) do i
+                _assemble_flat_satellite!(
+                    sc_du, sc_state, du_data, u_data, p, t, totals, spacecraft,
+                    debug_control, direct_stride, rhs_kind, i,
+                )
+            end
+        end
     finally
         if needs_planet_frame_prefill
             p.shared_buffers.rhs_planet_frame_prefilled[] = false
             p.shared_buffers.rhs_atmosphere_prefilled[] = false
-        end
-    end
-    totals = p.shared_buffers.rhs_flat_effector_totals[]
-    _rhs_region(p, :rhs_assembly, plan.allotment) do w
-        SimulationModel.ParallelPolicy.threaded_foreach(length(sc_state), w) do i
-            _assemble_flat_satellite!(
-                sc_du, sc_state, du_data, u_data, p, t, totals, spacecraft,
-                debug_control, direct_stride, rhs_kind, i,
-            )
         end
     end
     return nothing
@@ -2806,7 +2824,7 @@ end
     @inbounds @views begin
         sc_view = sc_state[i]
         du_view = sc_du[i]
-        forces, torques = _flat_totals_force_torque(totals, i)
+        forces, torques = _flat_totals_force_torque(totals, i, p)
         if rhs_kind == :implicit
             SimulationModel.DynamicsTranslational.assign_force_only_translational_rhs!(
                 du_view,
@@ -2833,7 +2851,7 @@ end
                 sc_view,
                 i,
                 t;
-                use_buffered_density=false,
+                use_buffered_density=p.shared_buffers.rhs_atmosphere_prefilled[],
             )
             SimulationModel.DynamicsTranslational.assign_slow_translational_rhs!(
                 du_view,
@@ -2865,7 +2883,7 @@ end
                 sc_view,
                 i,
                 t;
-                use_buffered_density=false,
+                use_buffered_density=p.shared_buffers.rhs_atmosphere_prefilled[],
             )
             SimulationModel.DynamicsTranslational.assign_full_translational_rhs!(
                 du_view,
@@ -3545,7 +3563,7 @@ forward dynamics for the root accelerations and the joint accelerations.
     rw_torque_body = MVector{3, Float64}(0.0, 0.0, 0.0)
     mass_rate = _accumulate_control_effectors!(forces, torques, rw_torque_body, sc_view, p, sat_idx, t, debug_control)
     heat_rates = SimulationModel.SimulationCallbacks._compute_stage_heat_rates!(
-        p, sc_view, sat_idx, t; use_buffered_density=false,
+        p, sc_view, sat_idx, t; use_buffered_density=p.shared_buffers.rhs_atmosphere_prefilled[],
     )
     _assign_articulated_rhs!(du_view, sc_view, art, p, sat_idx, t, forces, torques, mass_rate, dynamic_effectors)
     _assign_heat_rate_derivative!(du_view.heat_loads, heat_rates)
@@ -3812,8 +3830,7 @@ Base.@propagate_inbounds function _spacecraft_full_rhs!(sc_du, sc_state, p, i, t
                 return nothing
             end
         end
-        forces = MVector{3, Float64}(0.0, 0.0, 0.0)
-        torques = MVector{3, Float64}(0.0, 0.0, 0.0)
+        forces, torques = _rhs_force_torque_scratch(p, i)
         _accumulate_dynamic_effectors!(forces, torques, sc_view, p, i, t, dynamic_effectors, effector_decision)
         mass_rate, rw_torque_body = _control_effectors_with_wheels!(forces, torques, sc_view, p, i, t, debug_control)
         arm_loads=_apply_coupled_robot_arm_rhs!(du_view, sc_view, p, i, t, forces, torques)
@@ -3824,7 +3841,7 @@ Base.@propagate_inbounds function _spacecraft_full_rhs!(sc_du, sc_state, p, i, t
             sc_view,
             i,
             t;
-            use_buffered_density=false,
+            use_buffered_density=p.shared_buffers.rhs_atmosphere_prefilled[],
         )
 
         SimulationModel.DynamicsTranslational.assign_full_translational_rhs!(
@@ -3872,18 +3889,44 @@ function _spacecraft_dynamics_dispatch!(du::ComponentVector, u::ComponentVector,
     if use_rhs_batch
         _prefill_shared_body_samples!(p, t, sc_state, dynamic_effectors)
     end
-    if use_rhs_batch
-        minbatch = _rhs_batch_minbatch(p, length(spacecraft))
-        @batch minbatch=minbatch for i in eachindex(sc_state)
-            _spacecraft_full_rhs!(sc_du, sc_state, p, i, t, spacecraft, dynamic_effectors, effector_decision, debug_control)
+    atmosphere_prefilled = _density_service_prefill!(p, t, sc_state, dynamic_effectors)
+    try
+        if use_rhs_batch
+            minbatch = _rhs_batch_minbatch(p, length(spacecraft))
+            @batch minbatch=minbatch for i in eachindex(sc_state)
+                _spacecraft_full_rhs!(sc_du, sc_state, p, i, t, spacecraft, dynamic_effectors, effector_decision, debug_control)
+            end
+        else
+            @inbounds for i in eachindex(sc_state)
+                _spacecraft_full_rhs!(sc_du, sc_state, p, i, t, spacecraft, dynamic_effectors, effector_decision, debug_control)
+            end
         end
-    else
-        @inbounds for i in eachindex(sc_state)
-            _spacecraft_full_rhs!(sc_du, sc_state, p, i, t, spacecraft, dynamic_effectors, effector_decision, debug_control)
+    finally
+        if atmosphere_prefilled
+            p.shared_buffers.rhs_planet_frame_prefilled[] = false
+            p.shared_buffers.rhs_atmosphere_prefilled[] = false
         end
     end
     _apply_interlink_rhs!(du, u, p, t)
 end # function spacecraft_dynamics!
+
+# The per-satellite routes query the atmosphere inside each satellite's RHS, one
+# native GRAM call at a time, so neither the density service nor the in-process
+# clone pool sees a batch there. When one of them is this step's route
+# (`_rhs_gram_prefill_route`), hand it every satellite's query up front, as the
+# flat route does, and let the effectors read the buffered samples. Without this, the RHS router's switch from the flat route to
+# :satellite_batch sent every GRAM call back to the coordinator's one instance.
+function _density_service_prefill!(p, t::Float64, sc_state, dynamic_effectors)::Bool
+    needs_atmosphere = any(dynamic_effectors) do eff
+        _wrench_method_available(eff) && SimulationModel.environment_requirements(eff).atmosphere
+    end
+    needs_atmosphere || return false
+    SimulationModel.SimulationCallbacks._rhs_gram_prefill_route(p, length(sc_state)) === :serial && return false
+    _prefill_environment_samples!(p, t, sc_state; atmosphere=true)
+    p.shared_buffers.rhs_planet_frame_prefilled[] = true
+    p.shared_buffers.rhs_atmosphere_prefilled[] = true
+    return true
+end
 
 Base.@propagate_inbounds function _spacecraft_slow_rhs!(sc_du, sc_state, p, i, t, spacecraft, dynamic_effectors, effector_decision)
     if !p.is_active[i]
@@ -3893,8 +3936,7 @@ Base.@propagate_inbounds function _spacecraft_slow_rhs!(sc_du, sc_state, p, i, t
     @views begin
         sc_view = sc_state[i]
         du_view = sc_du[i]
-        forces = MVector{3, Float64}(0.0, 0.0, 0.0)
-        torques = MVector{3, Float64}(0.0, 0.0, 0.0)
+        forces, torques = _rhs_force_torque_scratch(p, i)
         _accumulate_dynamic_effectors!(forces, torques, sc_view, p, i, t, dynamic_effectors, effector_decision)
         _apply_coupled_robot_arm_rhs!(du_view, sc_view, p, i, t, forces, torques)
         heat_rates = SimulationModel.SimulationCallbacks._compute_stage_heat_rates!(
@@ -3902,7 +3944,7 @@ Base.@propagate_inbounds function _spacecraft_slow_rhs!(sc_du, sc_state, p, i, t
             sc_view,
             i,
             t;
-            use_buffered_density=false,
+            use_buffered_density=p.shared_buffers.rhs_atmosphere_prefilled[],
         )
 
         SimulationModel.DynamicsTranslational.assign_slow_translational_rhs!(
@@ -3999,8 +4041,7 @@ Base.@propagate_inbounds function _spacecraft_implicit_rhs!(sc_du, sc_state, p, 
     @views begin
         sc_view = sc_state[i]
         du_view = sc_du[i]
-        forces = MVector{3, Float64}(0.0, 0.0, 0.0)
-        torques = MVector{3, Float64}(0.0, 0.0, 0.0)
+        forces, torques = _rhs_force_torque_scratch(p, i)
         _accumulate_dynamic_effectors_partitioned!(forces, torques, sc_view, p, i, t, dynamic_effectors, effector_decision, :implicit)
 
         SimulationModel.DynamicsTranslational.assign_force_only_translational_rhs!(
@@ -4086,8 +4127,7 @@ Base.@propagate_inbounds function _spacecraft_explicit_rhs!(sc_du, sc_state, p, 
     @views begin
         sc_view = sc_state[i]
         du_view = sc_du[i]
-        forces = MVector{3, Float64}(0.0, 0.0, 0.0)
-        torques = MVector{3, Float64}(0.0, 0.0, 0.0)
+        forces, torques = _rhs_force_torque_scratch(p, i)
         _accumulate_dynamic_effectors_partitioned!(forces, torques, sc_view, p, i, t, dynamic_effectors, effector_decision, :explicit)
         mass_rate, rw_torque_body = _control_effectors_with_wheels!(forces, torques, sc_view, p, i, t, debug_control)
         _apply_coupled_robot_arm_rhs!(du_view, sc_view, p, i, t, forces, torques)
@@ -4096,7 +4136,7 @@ Base.@propagate_inbounds function _spacecraft_explicit_rhs!(sc_du, sc_state, p, 
             sc_view,
             i,
             t;
-            use_buffered_density=false,
+            use_buffered_density=p.shared_buffers.rhs_atmosphere_prefilled[],
         )
 
         SimulationModel.DynamicsTranslational.assign_full_translational_rhs!(
@@ -4170,8 +4210,7 @@ Base.@propagate_inbounds function _spacecraft_fast_control_rhs!(sc_du, sc_state,
     @views begin
         sc_view = sc_state[i]
         du_view = sc_du[i]
-        forces = MVector{3, Float64}(0.0, 0.0, 0.0)
-        torques = MVector{3, Float64}(0.0, 0.0, 0.0)
+        forces, torques = _rhs_force_torque_scratch(p, i)
         mass_rate, rw_torque_body = _control_effectors_with_wheels!(forces, torques, sc_view, p, i, t, debug_control)
         _apply_coupled_robot_arm_rhs!(du_view, sc_view, p, i, t, forces, torques)
 

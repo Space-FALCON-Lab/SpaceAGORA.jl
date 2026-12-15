@@ -41,10 +41,19 @@ function vendor_isdir(fixture, path)
     return fixture.vendor_present
 end
 
+# The orphan guard the bootstrap ships before anything else, read from the
+# production source so the fixture recognizes it by value.
+const EXIT_WITH_PARENT_DEFINITION = only(filter(
+    expr -> expr isa Expr && expr.head === :const && expr.args[1].args[1] === :_EXIT_WITH_PARENT,
+    Meta.parseall(read(WORKER_SOURCE, String); filename=WORKER_SOURCE).args))
+const EXIT_WITH_PARENT = Core.eval(@__MODULE__, EXIT_WITH_PARENT_DEFINITION.args[1].args[2])
+
 function remote_eval(fixture, target, workers, expr)
     @assert target === fixture.worker_main
     @assert workers == [77]
-    if expr == :(using SpaceAGORA)
+    if expr == EXIT_WITH_PARENT
+        push!(fixture.events, (:exit_with_parent,))
+    elseif expr == :(using SpaceAGORA)
         push!(fixture.events, (:spaceagora,))
         fixture.package_failure === nothing || throw(fixture.package_failure)
         if !isdefined(target, :SpaceAGORA)
@@ -122,7 +131,7 @@ const SEAMS = Dict(
 )
 const HELPER_CALL = :(Main.SpaceAGORA.RuntimeServices._prepare_gramsuite_load_path!)
 const SAFE_CALLS = Set{Any}((
-    :_bootstrap_process_worker!, :_prepare_gramsuite_load_path!,
+    :_bootstrap_process_worker!, :(Sys.isunix), :_prepare_gramsuite_load_path!,
     :dirname, :joinpath, :catch_backtrace, :(===), :pushfirst!, :push!,
 ))
 function redirect(expr, counts)
@@ -159,6 +168,7 @@ function caller(fixture=Fixture())
     for mod in (target, fixture.services)
         Core.eval(mod, :(const _FIXTURE = $fixture))
         Core.eval(mod, :(const _WORKER_MAIN = $(fixture.worker_main)))
+        Core.eval(mod, EXIT_WITH_PARENT_DEFINITION)
     end
     Core.eval(fixture.services, :(const LOAD_PATH = $(fixture.load_path)))
     Core.eval(fixture.package, :(const RuntimeServices = $(fixture.services)))
@@ -168,7 +178,7 @@ function caller(fixture=Fixture())
     Core.eval(fixture.services, helper)
     empty!(counts)
     bootstrap = redirect(definition(WORKER_SOURCE, :_bootstrap_process_worker!), counts)
-    counts == Dict(:remote_eval => 2, :remote_wait => 1, :preload => 1, :furnish => 1, :helper => 1) ||
+    counts == Dict(:remote_eval => 3, :remote_wait => 1, :preload => 1, :furnish => 1, :helper => 1) ||
         error("Worker bootstrap boundary changed: $counts")
     Core.eval(target, bootstrap)
     return target, fixture
@@ -176,7 +186,8 @@ end
 bootstrap(target, fixture) = with_logger(FixtureLogger(fixture)) do
     Base.invokelatest(() -> getfield(target, :_bootstrap_process_worker!)(77, PROJECT))
 end
-kinds(fixture) = first.(fixture.events)
+# The orphan guard is asserted on its own; the other sequences leave it out.
+kinds(fixture) = filter(!=(:exit_with_parent), first.(fixture.events))
 function capture(fn)
     try
         fn()
@@ -190,6 +201,8 @@ end
     for discoverable in (false, true)
         target, fixture = caller(Fixture(discoverable=discoverable, vendor_present=!discoverable))
         @test bootstrap(target, fixture) === nothing
+        # Before SpaceAGORA loads, so a worker orphaned mid-bootstrap still exits.
+        @test (first(fixture.events)[1] === :exit_with_parent) == Sys.isunix()
         expected_path = discoverable ? INITIAL_PATH : [VENDOR; INITIAL_PATH]
         @test fixture.load_path == expected_path
         expected_events = discoverable ?

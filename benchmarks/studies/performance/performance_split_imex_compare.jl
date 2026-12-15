@@ -133,7 +133,7 @@ function _run_solver_case_grid(
     rows = NamedTuple[]
     env_pairs = Pair{String, String}[
         "SPACEAGORA_PERF_PARALLEL" => "0",
-        "SPACEAGORA_PERF_PARALLEL_BACKEND" => "none"
+        "SPACEAGORA_PERF_BACKEND" => "none"
     ]
     if !(solver_cfg.split_solver === nothing)
         push!(env_pairs, "SPACEAGORA_SPLIT_IMEX_SOLVER" => solver_cfg.split_solver)

@@ -98,8 +98,7 @@ function _touchdown_specs(args, num_sats::Int)
 end
 
 @inline function _touchdown_fixed_state(u, t, p, i::Int)
-    engine = CallbackServices
-    r_i, v_i = engine._state_position_ii(u, i), engine._state_velocity_ii(u, i)
+    r_i, v_i = CallbackServices._state_position_ii(u, i), CallbackServices._state_velocity_ii(u, i)
     env = p.args.environment_model
     et = p.shared_buffers.et_start[] + Float64(t)
     return r_intor_p!(r_i, v_i, env.planet, et, env.ephemerides_model)
@@ -166,8 +165,21 @@ function get_orbit_end_callback(num_sats::Int)
         end
     end
 
+    # A burn discontinuity at apoapsis can make the root finder report one crossing
+    # twice (Venus Express PLM2: counter 41 -> 43). A real apoapsis is half a period
+    # after the last counted one at the earliest, so a closer upcrossing is ignored.
+    last_apo_t = fill(-Inf, num_sats)
     function affect!(integrator, idx::Int64)
         p = integrator.p
+        t = Float64(integrator.t)
+        pos = CallbackServices._state_position_ii(integrator.u, idx)
+        vel = CallbackServices._state_velocity_ii(integrator.u, idx)
+        mu = p.args.environment_model.planet.μ
+        energy = 0.5 * dot(vel, vel) - mu / norm(pos)
+        if energy < 0 && abs(t - last_apo_t[idx]) < π * mu / (-2 * energy)^1.5  # half the osculating period
+            return nothing
+        end
+        last_apo_t[idx] = t
 
         p.orbit_counter[idx] += 1 # Increment the orbit counter in the shared buffers
         completed_orbits = p.orbit_counter[idx] - 1
@@ -248,11 +260,10 @@ end
 # roundoff band. Undelivered members retain the geometric/radial convention.
 function _refresh_crossing_atmosphere_flags!(integrator, events)
     p = integrator.p
-    engine = CallbackServices
     boundary = p.args.environment_model.planet.Rp_e + p.args.environment_model.EI * 1e3
     previous_inside = copy(p.shared_buffers.in_atmosphere)
     for i in eachindex(p.is_active)
-        now_inside = engine._inside_atmosphere_at_state(integrator.u, i, boundary)
+        now_inside = CallbackServices._inside_atmosphere_at_state(integrator.u, i, boundary)
         events[i] != 0 && (now_inside = events[i] < 0)
         # An exit invalidates a vacuum prediction even if this member's own
         # callback was omitted from a simultaneous event by the solver library.
@@ -683,7 +694,6 @@ function _record_default_save_fields_fused!(
     integrator,
     sample_idx::Int,
 )::Nothing
-    engine = CallbackServices
     p = integrator.p
     args = p.args
     planet = args.environment_model.planet
@@ -717,8 +727,8 @@ function _record_default_save_fields_fused!(
     zero_vec = SVector{3, Float64}(0.0, 0.0, 0.0)
 
     @inbounds for sat_idx in 1:rec.num_sats
-        pos = engine._state_position_ii(u, sat_idx)
-        vel = engine._state_velocity_ii(u, sat_idx)
+        pos = CallbackServices._state_position_ii(u, sat_idx)
+        vel = CallbackServices._state_velocity_ii(u, sat_idx)
         _record_vector3!(position_storage, sat_idx, sample_idx, pos)
         _record_vector3!(velocity_storage, sat_idx, sample_idx, vel)
 
@@ -728,7 +738,7 @@ function _record_default_save_fields_fused!(
         latitude_storage[sat_idx, sample_idx] = rad2deg(latlong[2])
         longitude_storage[sat_idx, sample_idx] = rad2deg(latlong[3])
 
-        mass_storage[sat_idx, sample_idx] = engine._state_mass_kg(u, args, sat_idx)
+        mass_storage[sat_idx, sample_idx] = CallbackServices._state_mass_kg(u, args, sat_idx)
         _record_vector3!(wind_storage, sat_idx, sample_idx, sat_idx <= length(winds) ? winds[sat_idx] : zero_vec)
         _record_vector3!(drag_storage, sat_idx, sample_idx, sat_idx <= length(drag_cache) ? drag_cache[sat_idx] : zero_vec)
         _record_vector3!(lift_storage, sat_idx, sample_idx, sat_idx <= length(lift_cache) ? lift_cache[sat_idx] : zero_vec)
@@ -747,11 +757,11 @@ function _record_default_save_fields_fused!(
         heat_rate_storage[sat_idx, sample_idx] =
             rates !== nothing && !isempty(rates) ? maximum(rates) : 0.0
 
-        loads = engine._state_heat_loads(u, args, sat_idx)
+        loads = CallbackServices._state_heat_loads(u, args, sat_idx)
         heat_load_storage[sat_idx, sample_idx] = isempty(loads) ? 0.0 : maximum(loads)
 
         if quaternion_storage !== nothing
-            q = engine._state_quaternion(u, sat_idx)
+            q = CallbackServices._state_quaternion(u, sat_idx)
             q === nothing && throw(ArgumentError("Quaternion save field requires orientation state."))
             quaternion_storage[1, sat_idx, sample_idx] = q[1]
             quaternion_storage[2, sat_idx, sample_idx] = q[2]

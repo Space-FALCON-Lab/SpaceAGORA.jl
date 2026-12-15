@@ -52,7 +52,7 @@ function _run_flyby(key::String; half_span_s::Float64=2.5 * 3600.0, argv=String[
         ic=cartesian_ic_at(cas, et0), reflection_coefficient=0.8, prop_mass=200.0, id=1)
     effectors = (
         GravitationalHarmonicsModel(5, 5, joinpath(HARMONICS_DIR, "titan5.csv"), planet;
-            coefficient_normalization=:full, reference_radius_m=2575000.0, gm_m3s2=8978126919238.97),
+            coefficient_normalization=:full),
         NBodyGravityModel(body_names=("Saturn", "Sun"), primary_body_name="Titan", planet=planet),
         SolarRadiationPressureModel(1.2, 20.0),
         demo_aero_effector(model, outdir; scale=1.0, rotation_deg=CASSINI_ROTATION_DEG, wall_temperature_k=300.0),

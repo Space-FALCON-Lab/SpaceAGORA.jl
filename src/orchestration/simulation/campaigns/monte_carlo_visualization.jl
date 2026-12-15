@@ -11,7 +11,7 @@ using Arrow: Arrow
 using DataFrames: DataFrame
 
 """
-    run_monte_carlo_visualization(build_args, seeds, campaign_dir; scalar=default_sample_scalar, scalar_name="final spherical periapsis altitude (km)", threads=1, fail_fast=false, export_page=true, labels=nothing, nominal=nothing, page_kwargs...) -> (result, page)
+    run_monte_carlo_visualization(build_args, seeds, campaign_dir; scalar=default_sample_scalar, scalar_name="final spherical periapsis altitude (km)", threads=nothing, fail_fast=false, export_page=true, labels=nothing, nominal=nothing, page_kwargs...) -> (result, page)
 
 Run one simulation per seed with `build_args(seed)::SimulationConfiguration`,
 each writing its bundle and scene sidecar to `sample_results_directory(campaign_dir, index)`.
@@ -21,7 +21,7 @@ Then write the ensemble manifest and (unless `export_page=false`) build the
 ensemble viewer page. `scalar(df)` reads one number per finished sample from
 its results table for the page's color scale. Returns the
 `MonteCarloResult` (each successful sample's `value` is its scalar) and the
-page path or `nothing`. `page_kwargs` go to `export_ensemble_visualization`.
+page path or `nothing`. `threads` is ignored with a warning, as in `run_monte_carlo`. `page_kwargs` go to `export_ensemble_visualization`.
 `nominal`, when given, is passed to `build_args` like a seed and run as one
 more sample labeled "nominal"; the manifest records it and the page draws it
 distinctly with the 3-sigma tube of the other samples around it.
@@ -32,13 +32,14 @@ function run_monte_carlo_visualization(
     campaign_dir::AbstractString;
     scalar=default_sample_scalar,
     scalar_name::AbstractString="final spherical periapsis altitude (km)",
-    threads::Union{Integer, Symbol}=1,
+    threads=nothing,
     fail_fast::Bool=false,
     export_page::Bool=true,
     labels::Union{Nothing, AbstractVector}=nothing,
     nominal=nothing,
     page_kwargs...
 )
+    warn_removed_campaign_keywords("run_monte_carlo_visualization", nothing, threads)
     export_page && SceneVisualization.VisualizerServices.require_available()
     campaign_dir = String(campaign_dir)
     mkpath(campaign_dir)
@@ -63,7 +64,7 @@ function run_monte_carlo_visualization(
         df = DataFrame(Arrow.Table(joinpath(args.simulation_settings.results_directory, "simulation_results.feather")))
         return Float64(scalar(df))
     end
-    result = run_monte_carlo(sample, indexed; threads=threads, fail_fast=fail_fast)
+    result = run_monte_carlo(sample, indexed; fail_fast=fail_fast)
     samples = EnsembleSample[]
     for s in result.samples
         index, seed = s.seed

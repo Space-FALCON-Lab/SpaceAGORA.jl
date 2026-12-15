@@ -13,8 +13,9 @@
 # How a plan is pinned: through the production calibration cache, not a private
 # hook. Each plan gets its own one-row TOML store, the path is handed to the
 # engine with SPACEAGORA_RHS_CALIBRATION_PATH, and
-# SPACEAGORA_RHS_CALIBRATE_MIN_SOLVE_S is raised past any solve length here so
-# the cached verdict is honored rather than re-swept (`_rhs_calib_cached_verdict`).
+# the row says its sweep cost 1e18 ns and its plan is confirmed, so the cached
+# verdict is honored rather than re-swept or re-confirmed
+# (`_rhs_calib_cached_verdict`, `_rhs_confirm_begin!`).
 # The `heuristic` row instead runs SPACEAGORA_RHS_CALIBRATE=off, which is exactly
 # what the pinned routes in the paper harness run.
 #
@@ -148,7 +149,7 @@ end
 
 # The calibration signature this shape will produce, assembled from the engine's
 # own pieces so a pinned row cannot miss.
-function rhd_signature(n::Int, effectors, density_model)
+function rhd_signature(n::Int, effectors, density_model, freeze_per_step::Bool)
     return join([
         "v6",
         "machine=$(SimulationEngine._calib_machine_label())",
@@ -158,6 +159,7 @@ function rhd_signature(n::Int, effectors, density_model)
         "harm=$(length(effectors) == 1 && effectors[1] isa SimulationModel.GravitationalHarmonicsModel ? "1" : "0")",
         "eff=$(SimulationEngine._rhs_calib_effector_token(effectors))",
         "dens=$(string(nameof(typeof(density_model))))",
+        "samp=$(SimulationEngine._rhs_calib_sampling_token(freeze_per_step))",
         "outer=$(SimulationModel.ParallelPolicy.outer_parallel_active() ? "1" : "0")",
         "code=$(SimulationEngine._RHS_CALIB_CODE_TOKEN)",
     ], "|")
@@ -172,13 +174,12 @@ function rhd_write_pin(path::String, sig::String, plan)
             "allotment" => plan.allotment,
             "scheduler" => plan.scheduler,
             "elapsed_mean_ns" => 1.0,
-            # Non-zero so the solve-length gate reads "measured"; tiny so the
-            # verdict is honored rather than re-swept. See the header.
-            "solve_ns" => 1.0,
-            "heuristic_votes" => 0,
-            "sweep_ns" => 1.0,
+            # A re-verification is due after sweep_ns / ε of honoured solve
+            # time: this one never is. Eight pairs at -1 are a confirmation
+            # that kept the pin. See the header.
+            "sweep_ns" => 1.0e18,
             "honoured_ns" => 0.0,
-            "plan_votes" => 9,
+            "confirm_log_ratios" => fill(-1.0, 8),
         )],
     )
     open(path, "w") do io
@@ -198,9 +199,6 @@ function rhd_env_pairs(plan, sig::String, n::Int)
         rhd_write_pin(path, sig, plan)
         push!(pairs, "SPACEAGORA_RHS_CALIBRATE" => "auto")
         push!(pairs, "SPACEAGORA_RHS_CALIBRATION_PATH" => path)
-        # Every solve here is shorter than this, so the cached verdict is always
-        # honored and the sweep never runs.
-        push!(pairs, "SPACEAGORA_RHS_CALIBRATE_MIN_SOLVE_S" => "1.0e9")
     end
     return pairs
 end
@@ -273,7 +271,8 @@ function main()
         plans = rhd_plans(n, budget)
         args_probe = rhd_config(n, 10.0)
         sig = rhd_signature(n, args_probe.dynamics_model.dynamic_effectors,
-                            args_probe.environment_model.density_model)
+                            args_probe.environment_model.density_model,
+                            SimulationModel.SimulationCallbacks._snapshot_callback_env_config(args_probe).density_freeze_per_step)
         @printf("\n== N=%d mission=%.0fs plans=%d\n   sig=%s\n",
                 n, mission_s, length(plans), sig)
         flush(stdout)

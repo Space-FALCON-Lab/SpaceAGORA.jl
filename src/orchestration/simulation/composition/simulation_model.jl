@@ -8,6 +8,9 @@ using CSV
 using DataFrames
 using Reexport
 
+isdefined(parentmodule(@__MODULE__), :ParallelProfiles) ||
+    Base.include(parentmodule(@__MODULE__), joinpath(@__DIR__, "..", "..", "parallel", "routing", "parallel_profiles.jl"))
+
 isdefined(parentmodule(@__MODULE__), :RuntimeServices) ||
     Base.include(parentmodule(@__MODULE__), joinpath(@__DIR__, "..", "runtime_services.jl"))
 

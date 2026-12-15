@@ -137,8 +137,13 @@ const CPU_THREADS_COUNT_EVERY_CORE = Sys.islinux()
         # Sys.CPU_THREADS. On an SMT or affinity-constrained machine those
         # differ, and the old default asked for more parallelism than the
         # machine could deliver.
+        # The policy also caps the pool by memory, so a machine whose memory
+        # affords fewer workers than it has cores gets the smaller of the two.
         t = MT.machine_topology()
-        @test SpaceAGORA.ParallelProfiles.OuterRouteTuning().process_max_workers == t.usable_cores
+        withenv("SPACEAGORA_PERF_PROCS" => nothing) do
+            @test SpaceAGORA.ParallelProfiles.OuterRouteTuning().process_max_workers ==
+                  max(1, min(t.usable_cores, MT.memory_worker_cap()))
+        end
         if CPU_THREADS_COUNT_EVERY_CORE
             @test SpaceAGORA.ParallelProfiles.OuterRouteTuning().process_max_workers <= Sys.CPU_THREADS
         else

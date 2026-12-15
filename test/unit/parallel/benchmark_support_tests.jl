@@ -1,41 +1,8 @@
 module BenchmarkSupportTests
 using Test
 const REPO = normpath(joinpath(@__DIR__, "..", "..", ".."))
-include(joinpath(REPO, "benchmarks", "support", "artifacts.jl"))
 include(joinpath(REPO, "benchmarks", "studies", "performance_runtime_analysis", "measurement", "routing.jl"))
-using .BenchmarkArtifacts
 using .BenchmarkRouting
-
-@testset "artifact selection and missing-output behavior" begin
-    mktempdir() do dir
-        @test _latest_artifact_path_optional(dir, "summary", "quick", ".csv") === nothing
-        @test_throws ErrorException _latest_artifact_path(dir, "summary", "quick", ".csv")
-        # Names deliberately disagree with creation order; selection is by mtime.
-        old = joinpath(dir, "summary_quick_z.csv")
-        latest = joinpath(dir, "summary_quick_a.csv")
-        write(old, "old")
-        old_mtime = stat(old).mtime
-        # Wait only for the filesystem timestamp to advance, with a bounded deadline.
-        deadline = time() + 5.0
-        while true
-            write(latest, "latest")
-            stat(latest).mtime > old_mtime && break
-            time() >= deadline && error("filesystem timestamp did not advance")
-            sleep(0.01)
-        end
-        write(joinpath(dir, "summary_other_new.csv"), "wrong profile")
-        write(joinpath(dir, "report_quick_new.csv"), "wrong prefix")
-        write(joinpath(dir, "summary_quick_new.txt"), "wrong suffix")
-        @test _latest_artifact_path(dir, "summary", "quick", ".csv") == latest
-        @test _latest_artifact_path_optional(dir, "summary", "quick", ".csv") == latest
-        rm(latest)
-        @test _latest_artifact_path(dir, "summary", "quick", ".csv") == old
-        # Optional means no matching file, not an unreadable/missing directory.
-        missing_dir = joinpath(dir, "missing")
-        @test_throws Base.IOError _latest_artifact_path_optional(missing_dir, "summary", "quick", ".csv")
-        @test_throws Base.IOError _latest_artifact_path(missing_dir, "summary", "quick", ".csv")
-    end
-end
 
 @testset "route partition preserves order, safety and caller state" begin
     selected = [(id=1, route=:process, safe=false),

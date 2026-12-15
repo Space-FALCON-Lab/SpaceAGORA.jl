@@ -1,6 +1,7 @@
 module CoupledMultirateTests
 
 using Test, LinearAlgebra, StaticArrays, SpaceAGORA, OrdinaryDiffEq, DiffEqCallbacks, Serialization
+include(joinpath(@__DIR__, "..", "..", "helpers", "withenv_plan.jl"))
 using Arrow, DataFrames
 const SM = SpaceAGORA.SimulationModel
 const SE = SpaceAGORA.SimulationEngine
@@ -69,8 +70,7 @@ end
 
 struct Interrupted <: Exception end
 
-withenv("SPACEAGORA_RHS_CALIBRATE"=>"off", "SPACEAGORA_RHS_IDENTIFY"=>"0",
-    "SPACEAGORA_RHS_EXECUTION_MODE"=>"serial", "SPACEAGORA_VISUALIZATION"=>"0") do
+withenv_plan("SPACEAGORA_RHS_CALIBRATE"=>"off", "SPACEAGORA_RHS_IDENTIFY"=>"0", "SPACEAGORA_VISUALIZATION"=>"0"; rhs_mode=:serial) do
 @testset "Coupled MRI integration" begin
     @test SE._parse_solver_mode_sym("multirate_mri") === :multirate_mri
 

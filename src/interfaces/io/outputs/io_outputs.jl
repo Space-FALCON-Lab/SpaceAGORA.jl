@@ -346,9 +346,7 @@ function _invalidate_mission_history!(args)
     association = get(manifest, "mission_history", nothing)
     association isa AbstractDict && get(association, "schema", nothing) === 1 || return nothing
     delete!(manifest, "mission_history")
-    IOSerialization._atomic_write_file(manifest_path, tmp -> open(tmp, "w") do io
-        TOML.print(io, manifest)
-    end)
+    IOSerialization._atomic_write_toml(manifest_path, manifest)
     return nothing
 end
 
@@ -403,47 +401,45 @@ function _write_results_bundle!(
     IOSerialization._atomic_write_file(feather_path, tmp -> Arrow.write(tmp, results_df))
 
     files = Dict{String, Any}()
-    files["feather"] = Dict(
-        "path" => feather_path,
-        "size_bytes" => filesize(feather_path),
-        "sha256" => IOSerialization._sha256_hex(feather_path)
-    )
+    files["feather"] = _file_entry(feather_path)
 
     if args.simulation_settings.save_csv
         csv_file_path = csv_path === nothing ? (prefix * ".csv") : csv_path
         if csv_path === nothing
             IOSerialization._atomic_write_file(csv_file_path, tmp -> CSV.write(tmp, results_df))
         end
-        files["csv"] = Dict(
-            "path" => csv_file_path,
-            "size_bytes" => filesize(csv_file_path),
-            "sha256" => IOSerialization._sha256_hex(csv_file_path)
-        )
+        files["csv"] = _file_entry(csv_file_path)
     end
 
-    manifest = Dict{String, Any}(
-        "schema_version" => results_bundle_schema_version,
-        "created_utc" => string(now(UTC)),
-        "mission_time_s" => args.mission_configuration.mission_time,
-        "steps" => length(times),
-        "spacecraft_count" => length(args.dynamics_model.spacecraft),
-        "orientation_sim" => args.mission_configuration.orientation_sim,
-        "atmosphere" => atmosphere_provenance(args.environment_model.density_model),
-        "files" => files
-    )
-    # When the rows start, and for a resumed run where it resumed: a run resumed
-    # from a checkpoint that kept no rows starts at its resume.
-    isempty(times) || (manifest["first_time_s"] = times[1])
-    resumed_from_s === nothing || (manifest["resumed_from_s"] = resumed_from_s)
-    _add_link_schedule_manifest!(manifest, link_schedule)
+    manifest = _results_manifest(args, results_bundle_schema_version, files, length(times),
+        isempty(times) ? nothing : times[1], resumed_from_s, link_schedule)
 
-    IOSerialization._atomic_write_file(manifest_path, tmp -> begin
-        open(tmp, "w") do io
-            TOML.print(io, manifest)
-        end
-    end)
+    IOSerialization._atomic_write_toml(manifest_path, manifest)
 
     return nothing
+end
+
+# The `{path, size_bytes, sha256}` manifest entry of a written file.
+_file_entry(path) = Dict("path" => path, "size_bytes" => filesize(path), "sha256" => IOSerialization._sha256_hex(path))
+
+# The manifest both layouts share. When the rows start, and for a resumed run
+# where it resumed: a run resumed from a checkpoint that kept no rows starts at
+# its resume. `layout` is set for the long layout only.
+function _results_manifest(args, results_bundle_schema_version, files, steps::Integer,
+                           first_time_s, resumed_from_s, link_schedule; layout=nothing)
+    manifest = Dict{String, Any}("schema_version" => results_bundle_schema_version)
+    layout === nothing || (manifest["layout"] = layout)
+    manifest["created_utc"] = string(now(UTC))
+    manifest["mission_time_s"] = args.mission_configuration.mission_time
+    manifest["steps"] = steps
+    manifest["spacecraft_count"] = length(args.dynamics_model.spacecraft)
+    manifest["orientation_sim"] = args.mission_configuration.orientation_sim
+    manifest["atmosphere"] = atmosphere_provenance(args.environment_model.density_model)
+    manifest["files"] = files
+    first_time_s === nothing || (manifest["first_time_s"] = first_time_s)
+    resumed_from_s === nothing || (manifest["resumed_from_s"] = resumed_from_s)
+    _add_link_schedule_manifest!(manifest, link_schedule)
+    return manifest
 end
 
 function _add_link_schedule_manifest!(manifest, link_schedule)
@@ -451,7 +447,7 @@ function _add_link_schedule_manifest!(manifest, link_schedule)
     files = manifest["files"]
     for (kind, path) in (("link_schedule_csv", link_schedule.csv), ("link_schedule_feather", link_schedule.feather))
         path === nothing && continue
-        files[kind] = Dict("path" => path, "size_bytes" => filesize(path), "sha256" => IOSerialization._sha256_hex(path))
+        files[kind] = _file_entry(path)
     end
     manifest["interlinks"] = link_schedule.metadata
     return nothing
@@ -478,12 +474,11 @@ function _write_long_results!(
     tables.run === nothing ? foreach(ext -> rm(prefix * "_run" * ext; force=true), (".csv", ".feather")) :
         push!(parts, "run" => tables.run)
     files = Dict{String, Any}()
-    entry(path) = Dict("path" => path, "size_bytes" => filesize(path), "sha256" => IOSerialization._sha256_hex(path))
     csv_paths = (spacecraft=nothing, run=nothing)
     for (part, df) in parts
         if args.simulation_settings.save_csv
             csv_path = IOSerialization._atomic_write_file(prefix * "_" * part * ".csv", tmp -> CSV.write(tmp, df))
-            files[part * "_csv"] = entry(csv_path)
+            files[part * "_csv"] = _file_entry(csv_path)
             csv_paths = merge(csv_paths, NamedTuple{(Symbol(part),)}((csv_path,)))
         end
         if write_bundle
@@ -491,7 +486,7 @@ function _write_long_results!(
                 Dict(_LONG_COLUMN_SPACECRAFT_KEY => metadata(df, _LONG_COLUMN_SPACECRAFT_KEY)) : nothing
             feather_path = IOSerialization._atomic_write_file(prefix * "_" * part * ".feather",
                 tmp -> Arrow.write(tmp, df; metadata=schema_metadata))
-            files[part * "_feather"] = entry(feather_path)
+            files[part * "_feather"] = _file_entry(feather_path)
         end
     end
     write_bundle || return csv_paths
@@ -506,24 +501,12 @@ end
 function _write_long_manifest!(args, results_bundle_schema_version, files, steps::Integer,
                                first_time_s, resumed_from_s; extra=(), link_schedule=nothing)
     prefix = IOConfig._results_bundle_prefix(args)
-    manifest = Dict{String, Any}(
-        "schema_version" => results_bundle_schema_version,
-        "layout" => "long",
-        "created_utc" => string(now(UTC)),
-        "mission_time_s" => args.mission_configuration.mission_time,
-        "steps" => steps,
-        "spacecraft_count" => length(args.dynamics_model.spacecraft),
-        "orientation_sim" => args.mission_configuration.orientation_sim,
-        "atmosphere" => atmosphere_provenance(args.environment_model.density_model),
-        "files" => files
-    )
-    first_time_s === nothing || (manifest["first_time_s"] = first_time_s)
-    resumed_from_s === nothing || (manifest["resumed_from_s"] = resumed_from_s)
-    _add_link_schedule_manifest!(manifest, link_schedule)
+    manifest = _results_manifest(args, results_bundle_schema_version, files, steps,
+        first_time_s, resumed_from_s, link_schedule; layout="long")
     for (key, value) in extra
         manifest[key] = value
     end
-    IOSerialization._atomic_write_file(prefix * ".manifest.toml", tmp -> open(io -> TOML.print(io, manifest), tmp, "w"))
+    IOSerialization._atomic_write_toml(prefix * ".manifest.toml", manifest)
     return nothing
 end
 
@@ -606,7 +589,6 @@ function _finish_long_stream!(streams, args, results_bundle_schema_version; step
     _invalidate_mission_history!(args)
     prefix = IOConfig._results_bundle_prefix(args)
     files = Dict{String, Any}()
-    entry(path) = Dict("path" => path, "size_bytes" => filesize(path), "sha256" => IOSerialization._sha256_hex(path))
     csv = Dict{Symbol, Union{Nothing, String}}(:spacecraft => nothing, :run => nothing)
     feather = Dict{Symbol, Union{Nothing, String}}(:spacecraft => nothing, :run => nothing)
     streams.run === nothing && foreach(ext -> rm(prefix * "_run" * ext; force=true), (".csv", ".feather"))
@@ -615,7 +597,7 @@ function _finish_long_stream!(streams, args, results_bundle_schema_version; step
         stream === nothing && continue
         csv_path = prefix * "_" * String(part) * ".csv"
         if args.simulation_settings.save_csv && isfile(csv_path)
-            files[String(part) * "_csv"] = entry(csv_path)
+            files[String(part) * "_csv"] = _file_entry(csv_path)
             csv[part] = csv_path
         end
         stream_metadata = _long_stream_schema_metadata(stream)
@@ -623,7 +605,7 @@ function _finish_long_stream!(streams, args, results_bundle_schema_version; step
         schema_metadata = presence === nothing ? nothing : Dict(_LONG_COLUMN_SPACECRAFT_KEY => presence)
         feather[part] = IOSerialization._atomic_write_file(prefix * "_" * String(part) * ".feather",
             tmp -> Arrow.write(tmp, Arrow.Stream(stream); metadata=schema_metadata, ntasks=1))
-        files[String(part) * "_feather"] = entry(feather[part])
+        files[String(part) * "_feather"] = _file_entry(feather[part])
     end
     _write_long_manifest!(args, results_bundle_schema_version, files, steps, first_time_s, resumed_from_s;
         link_schedule=link_schedule)

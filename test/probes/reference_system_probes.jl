@@ -44,6 +44,20 @@ _rz(θ::Float64) = SMatrix{3, 3, Float64}(
     0.0, 0.0, 1.0
 )' # rows [c s 0; -s c 0; 0 0 1]: J2000 -> body-fixed spin rotation
 
+# Geodetic (lat, lon, height) to planet-fixed Cartesian on the planet's ellipsoid.
+function _geodetic_to_pcpf(LATLONGH, planet)
+    ϕ, λ, h = LATLONGH
+    e = sqrt(1 - planet.Rp_p^2 / planet.Rp_e^2)
+    N = planet.Rp_e / sqrt(1 - e^2 * sin(ϕ)^2)
+    return [(N + h) * cos(ϕ) * cos(λ), (N + h) * cos(ϕ) * sin(λ), ((1 - e^2) * N + h) * sin(ϕ)]
+end
+
+# Active rotation of `v` by the quaternion `q` = [qx, qy, qz, qw].
+function _active_rotate(v::Vector{Float64}, q::Vector{Float64})
+    t = 2 * cross(q[1:3], v)
+    return v + q[4] * t + cross(q[1:3], t)
+end
+
 function _refsys_state_from_oe(a, e, i, Ω, ω, ν)
     R, V = orbitalelemtorv(SVector{7, Float64}(a, e, i, Ω, ω, ν, 0.0), EARTH)
     return SVector{3, Float64}(R), SVector{3, Float64}(V)
@@ -243,35 +257,13 @@ end
     # ------------------------------------------------------------------
     # Spherical / geodetic coordinate helpers.
     # ------------------------------------------------------------------
-    rad1 = rtoalfadeltar([1.0, 1.0, 1.0]) # m > 0 branch
-    @test rad1[1] ≈ sqrt(3.0) rtol = 1e-12
-    @test rad1[2] ≈ pi / 4 rtol = 1e-12
-    @test rad1[3] ≈ asin(1 / sqrt(3.0)) rtol = 1e-12
-    rad2 = rtoalfadeltar([1.0, -1.0, 0.5]) # m <= 0 branch: RA = 2π - acos(...)
-    @test rad2[2] > pi
-    @test alfadeltartor(rad2) ≈ [1.0, -1.0, 0.5] rtol = 1e-12
-    @test alfadeltartor(rad1) ≈ [1.0, 1.0, 1.0] rtol = 1e-12
-
-    # latlongtor: at ϕ = 0, h = 0, α_g0 = 0, t = t0 the point sits on the
-    # equatorial x-axis at one equatorial radius.
-    r_eq0 = latlongtor([0.0, 0.0, 0.0], EARTH, 0.0, 0.0, 0.0)
-    @test r_eq0 ≈ [EARTH.Rp_e, 0.0, 0.0] atol = 1e-6
-    # Planet rotation advances the inertial longitude by ω3 * Δt.
-    Δt = 1000.0
-    r_eq_rot = latlongtor([0.0, 0.0, 0.0], EARTH, 0.0, Δt, 0.0)
-    α_rot = EARTH.ω[3] * Δt
-    @test r_eq_rot ≈ [EARTH.Rp_e * cos(α_rot), EARTH.Rp_e * sin(α_rot), 0.0] atol = 1e-6
-    # Nonzero latitude exercises the trig terms; norm stays physical.
-    r_lat = latlongtor([0.7, 1.1, 5000.0], EARTH, 0.2, 10.0, 0.0)
-    @test all(isfinite, r_lat)
-    @test EARTH.Rp_p < norm(r_lat) < 1.02 * EARTH.Rp_e
     # Geodetic construction must match the explicit prime-vertical formulas
-    # (the same ones latlongtoOE uses): N = a/sqrt(1 - e2 sin^2 ϕ) and a z
+    # N = a/sqrt(1 - e2 sin^2 ϕ) and a z
     # component of ((1 - e2) N + h) sin ϕ.
     ϕ_g, λ_g, h_g = 0.7, 1.1, 5000.0
     e2_g = 1 - (EARTH.Rp_p / EARTH.Rp_e)^2
     N_g = EARTH.Rp_e / sqrt(1 - e2_g * sin(ϕ_g)^2)
-    r_geo = latlongtor([ϕ_g, λ_g, h_g], EARTH, 0.0, 0.0, 0.0)
+    r_geo = _geodetic_to_pcpf([ϕ_g, λ_g, h_g], EARTH)
     @test r_geo ≈ [
         (N_g + h_g) * cos(ϕ_g) * cos(λ_g),
         (N_g + h_g) * cos(ϕ_g) * sin(λ_g),
@@ -286,102 +278,12 @@ end
     # e²·N·sin³φ instead of e²·N·sin²φ, costing ~6 km at mid-latitudes.
     @test lla_rt[1] ≈ h_g atol = 1e-3
     for (ϕ_chk, h_chk) in ((deg2rad(45.0), 125e3), (deg2rad(-60.0), 250e3), (deg2rad(20.0), 90e3))
-        r_chk = latlongtor([ϕ_chk, 0.9, h_chk], EARTH, 0.0, 0.0, 0.0)
+        r_chk = _geodetic_to_pcpf([ϕ_chk, 0.9, h_chk], EARTH)
         lla_chk = rtolatlong(SVector{3, Float64}(r_chk), EARTH)
         @test lla_chk[1] ≈ h_chk atol = 1e-3
         @test lla_chk[2] ≈ ϕ_chk atol = 1e-9
     end
 
-    # latlongtoOE (prints diagnostics; silence them). L_PI was set to a rotation
-    # above, so the legacy PCPF->J2000 conversion is well-defined.
-    ϕ_oe, λ_oe, h_oe, v_mag = 0.3, 0.5, 400e3, 7.7e3
-    OE_geo = redirect_stdout(devnull) do
-        latlongtoOE([ϕ_oe, λ_oe, h_oe], EARTH, 0.0, pi / 2, v_mag)
-    end
-    @test length(OE_geo) == 6
-    @test all(isfinite, OE_geo)
-    # Geodetic radius of the launch point (same construction as latlongtor).
-    N_oe = EARTH.Rp_e / sqrt(1 - e2_g * sin(ϕ_oe)^2)
-    r_geo_oe = norm([
-        (N_oe + h_oe) * cos(ϕ_oe) * cos(λ_oe),
-        (N_oe + h_oe) * cos(ϕ_oe) * sin(λ_oe),
-        ((1 - e2_g) * N_oe + h_oe) * sin(ϕ_oe)
-    ])
-    # Vis-viva: semi-major axis from the point radius and speed.
-    @test OE_geo[1] ≈ -EARTH.μ / (2 * (v_mag^2 / 2 - EARTH.μ / r_geo_oe)) rtol = 1e-9
-    # γ = 0 with α = π/2 gives dot(r, v) = 0, so the state sits at an apsis
-    # and e = |v^2 r / μ - 1|; v exceeds circular speed, so it is periapsis.
-    @test OE_geo[2] ≈ abs(v_mag^2 * r_geo_oe / EARTH.μ - 1.0) rtol = 1e-9
-    @test min(OE_geo[6], 2pi - OE_geo[6]) ≈ 0.0 atol = 1e-6
-    # Roundtrip: the elements reproduce a Cartesian state with the original
-    # radius/speed, and rvtoorbitalelement/orbitalelemtorv self-agree on it.
-    R_geo_oe, V_geo_oe = orbitalelemtorv(SVector{7, Float64}(vcat(OE_geo, 0.0)), EARTH)
-    @test norm(R_geo_oe) ≈ r_geo_oe rtol = 1e-9
-    @test norm(V_geo_oe) ≈ v_mag rtol = 1e-9
-    @test abs(dot(R_geo_oe, V_geo_oe)) < 1e-3 * r_geo_oe
-    oe_back = rvtoorbitalelement(SVector{3, Float64}(R_geo_oe), SVector{3, Float64}(V_geo_oe), EARTH)
-    R_back, V_back = orbitalelemtorv(SVector{7, Float64}(vcat(oe_back, 0.0)), EARTH)
-    @test R_back ≈ R_geo_oe rtol = 1e-9
-    @test V_back ≈ V_geo_oe rtol = 1e-9
-
-    # rtolatlong: equator and pole, plus default-argument method.
-    lla_eq = rtolatlong(SVector{3, Float64}(EARTH.Rp_e, 0.0, 0.0), EARTH)
-    @test lla_eq[1] ≈ 0.0 atol = 1e-6
-    @test lla_eq[2] ≈ 0.0 atol = 1e-12
-    @test lla_eq[3] ≈ 0.0 atol = 1e-12
-    lla_pole = rtolatlong(SVector{3, Float64}(0.0, 0.0, EARTH.Rp_p + 1000.0), EARTH, false)
-    @test lla_pole[1] ≈ 1000.0 atol = 1e-6
-    @test lla_pole[2] ≈ pi / 2 atol = 1e-9
-    lla_west = rtolatlong(SVector{3, Float64}(EARTH.Rp_e / sqrt(2), -EARTH.Rp_e / sqrt(2), 0.0), EARTH)
-    @test lla_west[3] ≈ -pi / 4 atol = 1e-12
-
-    # Ephemerides-model overload just forwards to the two-argument method.
-    lla_fwd = rtolatlong(SVector{3, Float64}(EARTH.Rp_e, 0.0, 0.0), EARTH, simple_model)
-    @test lla_fwd == lla_eq
-
-    # Topography branch: legacy duck-typed contract (mirrors the suite-03
-    # sandbox test) — a planet exposing a 6-arg topography_function plus
-    # Clm_topo/Slm_topo/A_topo gets altitude = |r| − elevation. Real Planet
-    # structs lack those fields, so the branch throws a field error for them
-    # instead of the pre-fix UndefVarError on the includer `args` global.
-    planet_topo_probe = (
-        Rp_e=10.0,
-        Rp_p=9.0,
-        topography_function=(a, Clm, Slm, lat, lon, A) -> 9.5,
-        Clm_topo=zeros(1, 1),
-        Slm_topo=zeros(1, 1),
-        A_topo=0.0
-    )
-    rp_topo_probe = SVector{3, Float64}(0.1, 0.5, -8.944723618090451)
-    lla_topo_probe = rtolatlong(rp_topo_probe, planet_topo_probe, true)
-    @test isapprox(lla_topo_probe[1], norm(rp_topo_probe) - 9.5; atol=1e-12, rtol=0.0)
-    @test_throws Exception rtolatlong(SVector{3, Float64}(EARTH.Rp_e, 0.0, 0.0), EARTH, true)
-
-    # rtolatlongrad: planetocentric radius/lat/lon.
-    rll = rtolatlongrad(SVector{3, Float64}(EARTH.Rp_e, 0.0, 0.0), EARTH)
-    @test rll[1] ≈ EARTH.Rp_e rtol = 1e-12
-    @test rll[2] ≈ 0.0 atol = 1e-12
-    @test rll[3] ≈ 0.0 atol = 1e-12
-    rll2 = rtolatlongrad(SVector{3, Float64}(1.0e6, -1.0e6, sqrt(2.0) * 1.0e6), EARTH)
-    @test rll2[1] ≈ 2.0e6 rtol = 1e-12
-    @test rll2[2] ≈ pi / 4 rtol = 1e-12
-    @test rll2[3] ≈ -pi / 4 rtol = 1e-12
-
-    # latlongtoNED: orthonormal right-handed triad; canonical values at (0, 0).
-    uD, uN, uE = latlongtoNED([0.0, 0.0, 0.0])
-    @test uD ≈ SVector{3, Float64}(-1.0, 0.0, 0.0) atol = 1e-14
-    @test uN ≈ SVector{3, Float64}(0.0, 0.0, 1.0) atol = 1e-14
-    @test uE ≈ SVector{3, Float64}(0.0, 1.0, 0.0) atol = 1e-14
-    uD2, uN2, uE2 = latlongtoNED([0.0, 0.7, -1.2])
-    for u in (uD2, uN2, uE2)
-        @test norm(u) ≈ 1.0 rtol = 1e-12
-    end
-    @test abs(dot(uD2, uN2)) < 1e-12
-    @test abs(dot(uD2, uE2)) < 1e-12
-    @test abs(dot(uN2, uE2)) < 1e-12
-    @test cross(uN2, uE2) ≈ uD2 rtol = 1e-12
-
-    # ------------------------------------------------------------------
     # LVLH quaternion (all four DCM-to-quaternion extraction branches) and
     # quaternion vector rotation.
     # ------------------------------------------------------------------
@@ -398,12 +300,12 @@ end
         h_hat = [sO * si, -cO * si, ci]
 
         # q rotates inertial vectors into LVLH: nadir is -Z, momentum is -Y.
-        @test rotate_vector_by_quaternion(r_hat, Vector{Float64}(q)) ≈ [0.0, 0.0, -1.0] atol = 1e-9
-        @test rotate_vector_by_quaternion(h_hat, Vector{Float64}(q)) ≈ [0.0, -1.0, 0.0] atol = 1e-9
+        @test _active_rotate(r_hat, Vector{Float64}(q)) ≈ [0.0, 0.0, -1.0] atol = 1e-9
+        @test _active_rotate(h_hat, Vector{Float64}(q)) ≈ [0.0, -1.0, 0.0] atol = 1e-9
     end
 
     # Identity rotation leaves vectors unchanged.
-    @test rotate_vector_by_quaternion([1.0, 2.0, 3.0], [0.0, 0.0, 0.0, 1.0]) ≈ [1.0, 2.0, 3.0] atol = 1e-14
+    @test _active_rotate([1.0, 2.0, 3.0], [0.0, 0.0, 0.0, 1.0]) ≈ [1.0, 2.0, 3.0] atol = 1e-14
 
     # ------------------------------------------------------------------
     # RTN / HCW utilities.

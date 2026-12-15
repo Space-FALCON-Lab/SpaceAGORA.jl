@@ -251,7 +251,7 @@ end
     for mode in (:tsit5, :auto_stiff, :rodas5p, :dp8)
         @test EP.validate_external_propagators(config(owner), mode) === nothing
     end
-    withenv("SPACEAGORA_RHS_EXECUTION_MODE" => "flat") do
+    SpaceAGORA.ParallelProfiles.with_forced_plan(; rhs_mode=:flat_constellation_effector_queue) do
         @test refuses(() -> SpaceAGORA.run_simulation(config(owner)), r"flat")
     end
     # ownership

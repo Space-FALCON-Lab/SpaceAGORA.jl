@@ -5,7 +5,7 @@ using ..SimulationModel.SimConfig: _with_fields
     return 2π * sqrt(a^3 / planet.μ)
 end
 
-@inline function _planet_from_name(planet_name::String)
+function _planet_from_name(planet_name::String)
     key = lowercase(strip(planet_name))
     if key == "mars"
         return Mars("", SPICE_PATH)
@@ -19,7 +19,7 @@ end
     throw(ArgumentError("Unsupported planet '$planet_name' in telemetry benchmark."))
 end
 
-@inline function _base_gravity_effector(gravity_model::Symbol)
+function _base_gravity_effector(gravity_model::Symbol)
     if gravity_model == :inverse_squared
         return InverseSquaredGravityModel()
     elseif gravity_model == :inverse_squared_j2
@@ -28,7 +28,7 @@ end
     throw(ArgumentError("Unsupported gravity model '$gravity_model'"))
 end
 
-@inline function _harmonics_order(degree::Int, order::Int)::Int
+function _harmonics_order(degree::Int, order::Int)::Int
     if degree <= 0
         return 0
     end
@@ -41,7 +41,7 @@ end
     return min(order, degree)
 end
 
-@inline function _nbody_primary_name(planet_name::String)::String
+function _nbody_primary_name(planet_name::String)::String
     key = lowercase(strip(planet_name))
     if key == "earth"
         return "Earth"
@@ -57,7 +57,7 @@ end
     throw(ArgumentError("Unsupported N-body primary planet '$planet_name'"))
 end
 
-@inline function _telemetry_j2_source_for_scenario(scenario_name::String)::Symbol
+function _telemetry_j2_source_for_scenario(scenario_name::String)::Symbol
     default_raw = lowercase(strip(get(ENV, "SPACEAGORA_TELEMETRY_J2_SOURCE_DEFAULT", "file_c20")))
     default_source = default_raw in ("planet", "planet_j2") ? :planet_j2 : :file_c20
 
@@ -72,7 +72,7 @@ end
     return lowercase(strip(scenario_name)) in names ? :planet_j2 : default_source
 end
 
-@inline function _telemetry_coefficients_normalized_for_scenario(scenario_name::String)::Bool
+function _telemetry_coefficients_normalized_for_scenario(scenario_name::String)::Bool
     default_raw = lowercase(strip(get(ENV, "SPACEAGORA_TELEMETRY_HARMONICS_NORMALIZED_DEFAULT", "true")))
     default_normalized = !(default_raw in ("0", "false", "no", "off"))
 
@@ -207,7 +207,7 @@ function _scenario_dynamic_effectors(
     return Tuple(effectors)
 end
 
-@inline function _scenario_density_model(cfg::AbstractScenarioConfig)
+function _scenario_density_model(cfg::AbstractScenarioConfig)
     cfg.drag_enabled || return SimulationModel.NoAtmosphereModel()
     if cfg.atmosphere_truth.atmosphere_model == "tabulated_flight"
         return _make_tabulated_flight_density_model(cfg.initial_time, cfg.atmosphere_truth)
@@ -364,7 +364,7 @@ end
     return occursin("gram shared library", msg) || occursin("gram_lib", msg)
 end
 
-@inline function _libraryless_gram_surrogate_enabled()::Bool
+function _libraryless_gram_surrogate_enabled()::Bool
     return _safe_parse_bool(get(ENV, "SPACEAGORA_TELEMETRY_ALLOW_GRAM_OFFLINE_NO_LIB", "1"), true)
 end
 
@@ -420,7 +420,7 @@ function _make_required_gram_density_model(
     end
 end
 
-@inline function _make_spacecraft(cfg::SpacecraftConfig, ic::AbstractInitialCondition)
+function _make_spacecraft(cfg::SpacecraftConfig, ic::AbstractInitialCondition)
     return make_three_body_spacecraft(
         bus_dims=cfg.bus_dims,
         panel_dims=cfg.panel_dims,
@@ -654,7 +654,7 @@ function _make_time_aligned_args(
     return _with_environment_wind(base, cfg.include_wind)
 end
 
-@inline function _has_high_fidelity_effectors(args::SimulationConfiguration)::Bool
+function _has_high_fidelity_effectors(args::SimulationConfiguration)::Bool
     return any(
         eff -> (
             eff isa GravitationalHarmonicsModel ||

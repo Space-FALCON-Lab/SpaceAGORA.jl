@@ -75,6 +75,21 @@ _check(id::Symbol, since::VersionNumber, ok::Bool, detail::AbstractString="") =
     ConformanceCheck(id, ok ? :pass : _failure_status(since), since, ok ? "" : detail)
 _skip(id::Symbol, since::VersionNumber, why::AbstractString) = ConformanceCheck(id, :skip, since, why)
 
+# The three determinism checks every run-based conformance suite makes, from the
+# differences (`nothing` when equal) between: two isolated runs, the object's own run
+# and its deep copy's, and runs under global seeds 1 and 2. `subject` names the object
+# and `rng_hint` ends the seed check's message.
+_determinism_checks(since::VersionNumber, repeat_gap, copy_gap, seed_gap; subject::AbstractString,
+                    rng_hint::AbstractString) = [
+    _check(:repeatable_run, since, repeat_gap === nothing,
+        "two runs of the fixture with isolate_state=true differ: $(repeat_gap)"),
+    _check(:deepcopy_equivalent, since, copy_gap === nothing,
+        "a run of the $(subject) itself (isolate_state=false) and a run of its deep copy (isolate_state=true) " *
+        "differ: $(copy_gap)"),
+    _check(:global_rng_independent, since, seed_gap === nothing,
+        "runs with the global random number generator seeded 1 and 2 differ: $(seed_gap); $(rng_hint)"),
+]
+
 # An error's message for a check's detail: at most six lines.
 function _summary(err)
     err isa TaskFailedException && (err = err.task.exception)

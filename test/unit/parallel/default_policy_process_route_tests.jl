@@ -1,0 +1,47 @@
+using Test
+using SpaceAGORA
+
+# run_monte_carlo sees only the sample function. Without route_features it
+# cannot know whether that function (a closure defined in a script's Main, as
+# here) exists in a worker process, so the policy must never send it there on
+# its own; a caller that describes the workload gets the process route back as
+# a candidate.
+
+const PRF_SC = SpaceAGORA.SimulationCampaigns
+const PRF_TMP = mktempdir()
+
+@testset "without route_features the policy withholds the process route" begin
+    withheld = PRF_SC._monte_carlo_tuning(nothing, nothing)
+    @test withheld.process_max_workers == 1
+    base = PRF_SC._campaign_route_tuning()
+    for name in fieldnames(typeof(base))
+        name === :process_max_workers && continue
+        @test getfield(withheld, name) == getfield(base, name)
+    end
+    # A caller's tuning is kept apart from the withheld route.
+    custom = SpaceAGORA.ParallelProfiles.OuterRouteTuning(mc_process_min_samples = 2, process_max_workers = 8)
+    kept = PRF_SC._monte_carlo_tuning(nothing, custom)
+    @test kept.mc_process_min_samples == 2 && kept.process_max_workers == 1
+    # Described workloads are planned with the caller's tuning, unchanged.
+    features = PRF_SC.campaign_route_features(samples = 64, mission_time_s = 7200.0)
+    @test PRF_SC._monte_carlo_tuning(features, custom) === custom
+    @test PRF_SC._monte_carlo_tuning(features, nothing) === nothing
+    # The planner's pool width under the withheld tuning is below a pool.
+    @test SpaceAGORA.ParallelProfiles.effective_process_workers(
+        PRF_SC.campaign_route_features(samples = 64), withheld) < 2
+end
+
+withenv("SPACEAGORA_RHS_CALIBRATION_PATH" => joinpath(PRF_TMP, "rhs_calibration.toml")) do
+    @testset "a script-defined sample function runs in this process" begin
+        pool_before = length(SpaceAGORA.ParallelProcess.campaign_process_pool().workers)
+        offset = 1000   # captured script state a worker process would not have
+        result = run_monte_carlo(1:32) do seed
+            seed + offset
+        end
+        @test result.route !== :process
+        @test length(result.successful) == 32
+        @test isempty(result.failed)
+        @test sort([s.value for s in result.successful]) == collect(1001:1032)
+        @test length(SpaceAGORA.ParallelProcess.campaign_process_pool().workers) == pool_before
+    end
+end

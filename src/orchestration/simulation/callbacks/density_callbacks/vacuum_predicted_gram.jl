@@ -16,7 +16,7 @@
 #   SPACEAGORA_VACUUM_GRAM_CACHE_DEVIATION_M – position deviation threshold m (default: 5000)
 
 @inline function _vacuum_gram_cache_enabled()::Bool
-    return _parse_bool_env("SPACEAGORA_VACUUM_GRAM_CACHE", false)
+    return ParallelPolicy.parse_bool_env("SPACEAGORA_VACUUM_GRAM_CACHE", false)
 end
 
 @inline function _vacuum_gram_cache_npoints()::Int

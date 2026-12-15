@@ -177,7 +177,7 @@ size `|ω| |r| / |v|`. A hinged dumbbell in a circular orbit librates at
 | Single-RHS first-order solver modes `:tsit5`, `:auto_stiff`, `:rodas5p`, `:dp8` | supported |
 | `:split_imex`, `:multirate`, `:multirate_mri`, `:gravity_backbone_split` | refused with an `ArgumentError` |
 | Serial, `satellite_batch` and per-satellite RHS routes | supported (one workspace per spacecraft) |
-| Flat constellation queue | automatically rerouted to the per-satellite route; forcing `SPACEAGORA_RHS_EXECUTION_MODE=flat` is refused |
+| Flat constellation queue | automatically rerouted to the per-satellite route; forcing a flat plan is refused |
 | Process routes and `isolate_state` copies | supported: runtime data is rebuilt from the configuration inside each run |
 | `orientation_sim=false`, reaction wheels, control moment gyros, or a robot-arm effector on the same spacecraft | refused |
 | Kinematic panel-angle control (`SolarPanelAngleOfAttackControlModel`) | works on links of the root body as for a rigid spacecraft; refused on links of a moving body, since joint motors are not implemented |
@@ -320,7 +320,7 @@ only.
 | `:tsit5`, `:auto_stiff`, `:rodas5p`, `:dp8`, rigid or articulated spacecraft | supported |
 | `:split_imex`, `:multirate`, `:multirate_mri`, `:gravity_backbone_split` | refused with an `ArgumentError` |
 | Serial and per-satellite RHS routes, `isolate_state` copies, checkpoint and resume | supported |
-| Flat constellation queue | automatically rerouted to the per-satellite route; forcing `SPACEAGORA_RHS_EXECUTION_MODE=flat` is refused |
+| Flat constellation queue | automatically rerouted to the per-satellite route; forcing a flat plan is refused |
 | `orientation_sim=false`, a robot-arm effector on the same spacecraft | refused |
 | Attachment link not in the spacecraft, model without a joint to the mount | refused |
 | Mixing spacecraft with different attachment body counts (or with and without attachments) in one run | refused (equal-sized state blocks) |

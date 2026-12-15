@@ -333,6 +333,14 @@ Native GRAM supplies its mean density by default.
 and the distributed density service paths, and only at or below the entry
 interface. Temperature and wind are not perturbed by this setting.
 
+`SPACEAGORA_GRAM_WIND_PERTURBATION=1` additionally disperses winds. The walk
+instance's wind dispersion (its perturbed wind minus its mean wind, east, north
+and up) is held between accepted steps like the density factor and added to
+the right-hand side's wind, so each spacecraft gets its own dispersed wind
+without the right-hand side depending on call history. It requires
+`SPACEAGORA_GRAM_DENSITY_PERTURBATION=step`; any other mode throws an
+`ArgumentError`. It is off by default.
+
 Within one run, consecutive checkpoint segments keep the same perturbation
 walk, pass counters and diagnostic history. Resuming from a saved checkpoint
 is refused, because the checkpoint does not hold the native random state.

@@ -189,8 +189,7 @@ function main()
 
     # -- the shipped pool batch call, threaded -------------------------------
     rho_p, T_p, w_p = alloc()
-    pooled = withenv("SPACEAGORA_GRAM_ISOLATED_POOL" => "on",
-                     "SPACEAGORA_GRAM_ISOLATED_POOL_MAX_WORKERS" => string(GTS_WORKERS)) do
+    pooled = withenv("SPACEAGORA_GRAM_ISOLATED_POOL" => "on") do
         CB._gram_isolated_pool_batch_eval!(
             rho_p, T_p, w_p, model, hs, lats, lons, ts, true, p;
             allotment_hint=GTS_WORKERS

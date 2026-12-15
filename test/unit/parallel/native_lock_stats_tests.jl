@@ -95,23 +95,6 @@ const RS = SpaceAGORA.RuntimeServices
         @test snap.wait_hold_ratio ≈ snap.wait_ns / snap.hold_ns
     end
 
-    @testset "duty cycle" begin
-        RS.reset_native_lock_stats!()
-        RS.with_native_lock(:gram_density) do
-            sleep(0.05)
-        end
-        snap = RS.native_lock_stats_snapshot()
-        rho = RS.native_lock_duty_cycle(snap.hold_ns, 1)
-        @test rho ≈ 1.0
-        # Same hold spread over four workers' worth of time is a quarter of it.
-        @test RS.native_lock_duty_cycle(snap.hold_ns, 4) ≈ 0.25 atol = 1e-9
-        # A degenerate window reports "no constraint observed", never Inf/NaN.
-        @test RS.native_lock_duty_cycle(0, 1) == 0.0
-        @test RS.native_lock_duty_cycle(-1, 8) == 0.0
-        # Occupancy can never exceed the window it is measured against.
-        @test RS.native_lock_duty_cycle(1, 1) <= 1.0
-    end
-
     @testset "disabling stops recording but still locks" begin
         previous = RS.set_native_lock_stats!(false)
         try

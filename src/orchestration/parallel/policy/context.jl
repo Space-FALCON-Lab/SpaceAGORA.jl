@@ -354,9 +354,17 @@ function _shutdown_spin_barrier_pool!(pool::_SpinBarrierPool)::Nothing
     return nothing
 end
 
-function _spin_barrier_pool_for(source::Symbol)::_SpinBarrierPool
+# The spin barrier may run only while at most one solve is in flight. Pools of
+# two scopes pin spinners on every default thread (each leaves only its creator's
+# thread free), so woken non-sticky tasks starve and the process hangs.
+@inline spin_barrier_allowed()::Bool = _solves_in_flight[] <= 1
+
+# At most one live pool per process: a requester whose key has no pool while
+# another exists gets `nothing` and must use the channel pool.
+function _spin_barrier_pool_for(source::Symbol)::Union{Nothing, _SpinBarrierPool}
     key = _persistent_pool_key(source)
     lock(_spin_barrier_lock) do
+        isempty(_spin_barrier_pools) || haskey(_spin_barrier_pools, key) || return nothing
         return get!(_spin_barrier_pools, key) do
             # Pool needs nthreads-1 workers: the coordinator occupies 1 thread itself,
             # so only nthreads-1 threads are available for spinning pool tasks.
@@ -406,10 +414,12 @@ end
 function with_policy_context(f::Function)
     ctx = PolicyContext()
     scope_id = _policy_scope_id(ctx)
+    Threads.atomic_add!(_solves_in_flight, 1)
     return Base.task_local_storage(_policy_context_tls_key, ctx) do
         try
             return f()
         finally
+            Threads.atomic_sub!(_solves_in_flight, 1)
             _destroy_persistent_foreach_scope!(scope_id)
         end
     end

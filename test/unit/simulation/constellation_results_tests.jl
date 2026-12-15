@@ -232,24 +232,21 @@ end
     end
 
     @testset "the tables do not depend on the route" begin
-        # Member 1 runs a slow model, so with worker threads it finishes last.
+        # Member 1 runs a slow model so it usually finishes last on worker threads. Finish
+        # order is up to the scheduler, so the test asserts only that the tables follow
+        # member order whichever way it falls.
         spacecraft = [three_body(k) for k in 1:4]
         effectors = (SM.InverseSquaredJ2GravityModel(), scoped(Slow(), BoundSpacecraft((1,))))
         run(; kwargs...) = quiet(() -> run_constellation_ensemble(configuration(spacecraft; effectors=effectors);
             merge_results=true, kwargs...))
         serial = run()
-        others = Any[run(threads=:auto, route_state=SC.OuterRouteState())]
+        others = Any[run(threads=:auto)]
         Threads.nthreads() >= 2 && push!(others, run(threads=2))
         for other in others
             @test isequal(other.members, serial.members)
             @test isequal(select(other.constellation, Not(:elapsed_s)), select(serial.constellation, Not(:elapsed_s)))
         end
-        if Threads.nthreads() >= 2
-            threaded = last(others)
-            finished = sortperm([sample.finished_ns for sample in threaded.campaign.samples])
-            @test last(finished) == 1                       # it finished last, and still comes first
-            @test threaded.members.spacecraft[1] == 1
-        end
+        Threads.nthreads() >= 2 && @test last(others).members.spacecraft[1] == 1
     end
 
     @testset "trajectories and sample values are unchanged" begin
@@ -295,7 +292,7 @@ end
     @testset "each member's rows are released as they are merged" begin
         args = SE._resolve_effector_scopes(configuration([three_body(k) for k in 1:3]; results=false))
         configs = [SC._ensemble_member_configuration(args, args.dynamics_model.spacecraft[k], k, 3) for k in 1:3]
-        campaign = quiet(() -> SC._run_constellation_members(args, configs, 1, false, nothing, nothing,
+        campaign = quiet(() -> SC._run_constellation_members(args, configs, false, nothing,
             pairs((;)), true))
         tables = [WeakRef(sample.value.spacecraft) for sample in campaign.samples]
         res = SC._constellation_ensemble_result(args, configs, campaign)

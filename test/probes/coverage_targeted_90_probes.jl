@@ -165,10 +165,10 @@ end
             @test SimulationEngine._engine_env_get("SPACEAGORA_MISSING_KEY", "fallback") == "fallback"
             # The density-without-drag switch is outside the canonical override set, so the
             # process environment still controls it inside an active override scope.
-            withenv("SPACEAGORA_WARN_DENSITY_WITHOUT_AERO" => "0") do
+            withenv_plan("SPACEAGORA_WARN_DENSITY_WITHOUT_AERO" => "0") do
                 @test !SimulationEngine._density_without_aero_warning_enabled()
             end
-            withenv("SPACEAGORA_WARN_DENSITY_WITHOUT_AERO" => nothing) do
+            withenv_plan("SPACEAGORA_WARN_DENSITY_WITHOUT_AERO" => nothing) do
                 @test SimulationEngine._density_without_aero_warning_enabled()
             end
         finally
@@ -212,10 +212,6 @@ end
             "SPACEAGORA_WARN_DEPRECATED_CONFIG" => "on"
         )
         cfg_invalid = SimulationEngine.simulation_engine_config_from_env(env_invalid)
-        @test cfg_invalid.parallel.profile == "R7"
-        @test cfg_invalid.parallel.outer_parallel_active === true
-        @test cfg_invalid.parallel.parallel_policy_adaptive === false
-        @test cfg_invalid.parallel.effector_parallel_mode == "on"
         @test cfg_invalid.solver.solver_mode == :gravity_backbone_split
         @test cfg_invalid.solver.maxiters == 99
         @test cfg_invalid.solver.split_imex_solver == :kencarp58
@@ -255,29 +251,17 @@ end
         @test cfg_valid.solver.gravity_backbone_dt_s == 4.25
         @test cfg_valid.solver.multirate_fast_substeps == 12
 
-        withenv("SPACEAGORA_UNIT_TEST_ENV_KEY" => "present") do
+        withenv_plan("SPACEAGORA_UNIT_TEST_ENV_KEY" => "present") do
             prev_overrides = SimulationEngine._engine_active_overrides_ref[]
             try
                 SimulationEngine._engine_active_overrides_ref[] = nothing
                 @test SimulationEngine._engine_env_get("SPACEAGORA_UNIT_TEST_ENV_KEY", "fallback") == "present"
-                @test SimulationEngine._engine_env_haskey("SPACEAGORA_UNIT_TEST_ENV_KEY") === true
-                @test SimulationEngine._engine_env_haskey("SPACEAGORA_UNIT_TEST_MISSING_KEY") === false
             finally
                 SimulationEngine._engine_active_overrides_ref[] = prev_overrides
             end
         end
 
         config = SimulationEngine.SimulationEngineConfig(
-            parallel=SimulationEngine.ParallelConfig(
-                profile="R2",
-                outer_parallel_active=true,
-                parallel_policy_adaptive=true,
-                effector_parallel_mode="on",
-                rhs_batch_parallel_mode="off",
-                density_callback_parallel_mode="serial",
-                control_callback_parallel_mode="parallel",
-                thermal_callback_parallel_mode="manual"
-            ),
             solver=SimulationEngine.SolverConfig(
                 solver_mode=:gravity_backbone_split,
                 maxiters=123,
@@ -307,17 +291,6 @@ end
             )
         )
         overrides = SimulationEngine._engine_env_overrides(config)
-        # A profile is expanded (not just named), and explicit non-default
-        # fields still override it. An unknown profile name is an error; it
-        # used to be written through unparsed and silently do nothing.
-        @test overrides["SPACEAGORA_PARALLEL_PROFILE"] == "R2"
-        @test overrides["SPACEAGORA_PERF_PARALLEL_BACKEND"] == "none"
-        @test overrides["SPACEAGORA_EFFECTOR_PARALLEL"] == "on"
-        @test overrides["SPACEAGORA_THERMAL_CALLBACK_PARALLEL"] == "manual"
-        @test_throws ArgumentError SimulationEngine._engine_env_overrides(SimulationEngine.SimulationEngineConfig(
-            parallel=SimulationEngine.ParallelConfig(profile="R9")))
-        @test overrides["SPACEAGORA_OUTER_PARALLEL_ACTIVE"] == "1"
-        @test overrides["SPACEAGORA_PARALLEL_POLICY_ADAPTIVE"] == "1"
         @test overrides["SPACEAGORA_WARN_NORMALIZE"] == "0"
         @test overrides["SPACEAGORA_ALLOW_TYPED_NORMALIZE"] == "1"
         @test overrides["SPACEAGORA_GRAVITY_BACKBONE_DT_S"] == "6.5"
@@ -326,7 +299,7 @@ end
         @test overrides["SPACEAGORA_SOLVER_MODE"] == "from_env_override"
         @test overrides["SPACEAGORA_CUSTOM_TEST_KEY"] == "custom"
 
-        withenv(
+        withenv_plan(
             "SPACEAGORA_SOLVER_MODE" => "previous_mode",
             "SPACEAGORA_CUSTOM_TEST_KEY" => nothing
         ) do
@@ -347,7 +320,7 @@ end
             @test SimulationEngine._engine_active_overrides_ref[] === prev_overrides
         end
 
-        withenv("SPACEAGORA_SAVE_BUNDLE" => "1") do
+        withenv_plan("SPACEAGORA_SAVE_BUNDLE" => "1") do
             prev_config = SimulationEngine._engine_active_config_ref[]
             prev_overrides = SimulationEngine._engine_active_overrides_ref[]
             @test_throws ErrorException SimulationEngine._with_engine_env_overrides(config) do
@@ -440,11 +413,11 @@ end
     end
 
     @testset "density callback helper branches" begin
-        withenv("SPACEAGORA_DENSITY_BATCH_PARALLEL" => "off") do
-            @test _TARGET_CALLBACKS._density_batch_enabled(8) == false
+        withenv_plan("SPACEAGORA_DENSITY_BATCH_PARALLEL" => "off") do
+            @test _TARGET_CALLBACKS._density_batch_enabled(_TARGET_CALLBACKS._snapshot_callback_env_config(), 8) == false
         end
-        withenv("SPACEAGORA_DENSITY_BATCH_PARALLEL" => "on") do
-            @test _TARGET_CALLBACKS._density_batch_enabled(1) == true
+        withenv_plan("SPACEAGORA_DENSITY_BATCH_PARALLEL" => "on") do
+            @test _TARGET_CALLBACKS._density_batch_enabled(_TARGET_CALLBACKS._snapshot_callback_env_config(), 1) == true
         end
 
         surrogate_no_gram = _TARGET_ENV.GRAMAtmosphereModelSurrogate(CoverageNoGramBase(), "unused", nothing)
@@ -483,7 +456,7 @@ end
         push!(p_batch.shared_buffers.density_models, common_model)
         @test _TARGET_CALLBACKS._density_batch_model_for_callback(p_batch, 2) === common_model
 
-        withenv("SPACEAGORA_ENTRY_TARGET_COUNT" => "bad") do
+        withenv_plan("SPACEAGORA_ENTRY_TARGET_COUNT" => "bad") do
             @test_throws ArgumentError _TARGET_CALLBACKS._entry_target_count()
         end
 
@@ -495,7 +468,7 @@ end
             EI_km=120.0,
             dynamic_effectors=(InverseSquaredGravityModel(),)
         )
-        withenv("SPACEAGORA_ENTRY_TARGET_COUNT" => "1") do
+        withenv_plan("SPACEAGORA_ENTRY_TARGET_COUNT" => "1") do
             cbs = _TARGET_CALLBACKS.get_callbacks(1, args_entry.dynamics_model.dynamic_effectors, args_entry)
             @test cbs isa CallbackSet
         end
@@ -511,7 +484,7 @@ end
             keplerian=false
         )
         p_gram = ODEParams(n_sats=1, args=args_gram)
-        withenv("SPACEAGORA_GRAM_ISOLATED_POOL" => "on") do
+        withenv_plan("SPACEAGORA_GRAM_ISOLATED_POOL" => "on") do
             empty!(p_gram.shared_buffers.density_models)
             @test _TARGET_CALLBACKS._gram_isolated_pool_batch_model_for_callback(p_gram, 1) === gram_model
         end
@@ -585,12 +558,7 @@ end
         cache.winds = [SVector{3, Float64}(0.0, 0.0, 0.0), SVector{3, Float64}(0.0, 0.0, 0.0)]
         p_cache.shared_buffers.gram_density_cache[1] = cache
         integrator = (p=p_cache, u=u_cache, t=0.0, sol=(prob=(tspan=(0.0, 120.0),),))
-        withenv(
-            "SPACEAGORA_GRAM_PROFILE" => "1",
-            "SPACEAGORA_GRAM_TRACK_CACHE" => "on",
-            "SPACEAGORA_DENSITY_BATCH_PARALLEL" => "off",
-            "SPACEAGORA_DENSITY_CALLBACK_PARALLEL" => "off"
-        ) do
+        withenv_plan("SPACEAGORA_GRAM_PROFILE" => "1", "SPACEAGORA_GRAM_TRACK_CACHE" => "on", "SPACEAGORA_DENSITY_BATCH_PARALLEL" => "off"; density=:off) do
             density_cb = _TARGET_CALLBACKS.get_density_callback(1, args_cache.dynamics_model.dynamic_effectors, args_cache)
             density_cb.affect!(integrator)
         end
@@ -663,10 +631,7 @@ end
     # filled, since a pkgimage would otherwise serialize them. Mark each one
     # loaded beforehand so the block has to clear it; the workload itself then
     # runs against those caches as they stand.
-    campaigns = Main.SpaceAGORA.SimulationCampaigns
     planets = Main.SimulationModel.Planets
-    campaigns._CAMPAIGN_ROUTE_STATE_LOADED[] = true
-    campaigns._PREDICTIVE_CONSTANTS_LOADED[] = true
     push!(planets._FURNISHED_KERNELS, "/nonexistent/stale_kernel.tls")
 
     precompile_probe = Module(:PrecompileCoverageProbe)
@@ -699,11 +664,7 @@ end
 
     @test isdefined(precompile_probe, :_run_spaceagora_precompile_workload)
     @test isdefined(precompile_probe, :_spaceagora_precompile_args)
-    @test isdefined(precompile_probe, :_warm_predictive_campaign)
-    @test isdefined(precompile_probe, :_warm_mixed_dispatch_campaign)
-    @test !campaigns._CAMPAIGN_ROUTE_STATE_LOADED[]
-    @test !campaigns._PREDICTIVE_CONSTANTS_LOADED[]
-    @test campaigns._PREDICTIVE_CONSTANTS[] === nothing
+    @test isdefined(precompile_probe, :_warm_campaign_entry)
     @test isempty(planets._FURNISHED_KERNELS)
 end
 
@@ -772,12 +733,12 @@ end
     p_freeze.shared_buffers.winds[1] = SVector{3, Float64}(1.0, 1.0, 1.0)
     p_freeze.shared_buffers.density_sample_t[1] = 0.0
 
-    withenv("SPACEAGORA_DENSITY_FREEZE_PER_STEP" => "0") do
+    withenv_plan("SPACEAGORA_DENSITY_FREEZE_PER_STEP" => "0") do
         @test _TARGET_CALLBACKS._snapshot_callback_env_config().density_freeze_per_step === false
         # Stale (mismatched) timestamp: not trusted without freeze-per-step.
         @test !SimulationEngine._buffered_atmosphere_valid(p_freeze, 1, 5.0)
     end
-    withenv("SPACEAGORA_DENSITY_FREEZE_PER_STEP" => "1") do
+    withenv_plan("SPACEAGORA_DENSITY_FREEZE_PER_STEP" => "1") do
         @test _TARGET_CALLBACKS._snapshot_callback_env_config().density_freeze_per_step === true
         # Same stale timestamp: trusted once freeze-per-step is enabled, since
         # the buffer was populated (finite) at least once.
@@ -797,7 +758,7 @@ end
     # Never-populated buffer (NaN sentinel): falls through to a fresh sample
     # regardless of freeze-per-step, guarding the pre-first-callback-firing case.
     p_freeze_unset = ODEParams(n_sats=1, args=args_freeze)
-    withenv("SPACEAGORA_DENSITY_FREEZE_PER_STEP" => "1") do
+    withenv_plan("SPACEAGORA_DENSITY_FREEZE_PER_STEP" => "1") do
         @test !SimulationEngine._buffered_atmosphere_valid(p_freeze_unset, 1, 5.0)
     end
 end
@@ -866,21 +827,14 @@ end
     push!(p_density.shared_buffers.density_models, surrogate_density)
     push!(p_density.shared_buffers.density_models, surrogate_density)
     integrator_density = (p=p_density, u=u_density, t=0.0, sol=(prob=(tspan=(0.0, 60.0),),))
-    withenv(
-        "SPACEAGORA_DENSITY_BATCH_PARALLEL" => "off",
-        "SPACEAGORA_DENSITY_CALLBACK_PARALLEL" => "off"
-    ) do
+    withenv_plan("SPACEAGORA_DENSITY_BATCH_PARALLEL" => "off"; density=:off) do
         density_cb = _TARGET_CALLBACKS.get_density_callback(2, args_density.dynamics_model.dynamic_effectors, args_density)
         density_cb.affect!(integrator_density)
     end
     @test all(p_density.shared_buffers.densities .>= 0.0)
     @test all(isfinite.(p_density.shared_buffers.temperatures))
 
-    withenv(
-        "SPACEAGORA_DENSITY_BATCH_PARALLEL" => "on",
-        "SPACEAGORA_DENSITY_CALLBACK_PARALLEL" => "off",
-        "SPACEAGORA_GRAM_ISOLATED_POOL" => "off"
-    ) do
+    withenv_plan("SPACEAGORA_DENSITY_BATCH_PARALLEL" => "on", "SPACEAGORA_GRAM_ISOLATED_POOL" => "off"; density=:off) do
         density_cb_batch_models = _TARGET_CALLBACKS.get_density_callback(2, args_density.dynamics_model.dynamic_effectors, args_density)
         density_cb_batch_models.affect!(integrator_density)
     end
@@ -904,11 +858,7 @@ end
     u_density_batch = build_initial_conditions(args_density_batch)
     empty!(p_density_batch.shared_buffers.density_models)
     integrator_density_batch = (p=p_density_batch, u=u_density_batch, t=0.0, sol=(prob=(tspan=(0.0, 60.0),),))
-    withenv(
-        "SPACEAGORA_DENSITY_BATCH_PARALLEL" => "on",
-        "SPACEAGORA_DENSITY_CALLBACK_PARALLEL" => "off",
-        "SPACEAGORA_GRAM_ISOLATED_POOL" => "on"
-    ) do
+    withenv_plan("SPACEAGORA_DENSITY_BATCH_PARALLEL" => "on", "SPACEAGORA_GRAM_ISOLATED_POOL" => "on"; density=:off) do
         density_cb_batch = _TARGET_CALLBACKS.get_density_callback(2, args_density_batch.dynamics_model.dynamic_effectors, args_density_batch)
         density_cb_batch.affect!(integrator_density_batch)
     end
@@ -916,11 +866,7 @@ end
     @test all(isfinite.(p_density_batch.shared_buffers.temperatures))
     @test all(all(isfinite, wind) for wind in p_density_batch.shared_buffers.winds)
 
-    withenv(
-        "SPACEAGORA_DENSITY_BATCH_PARALLEL" => "off",
-        "SPACEAGORA_DENSITY_CALLBACK_PARALLEL" => "off",
-        "SPACEAGORA_GRAM_ISOLATED_POOL" => "on"
-    ) do
+    withenv_plan("SPACEAGORA_DENSITY_BATCH_PARALLEL" => "off", "SPACEAGORA_GRAM_ISOLATED_POOL" => "on"; density=:off) do
         density_cb_pool = _TARGET_CALLBACKS.get_density_callback(2, args_density_batch.dynamics_model.dynamic_effectors, args_density_batch)
         density_cb_pool.affect!(integrator_density_batch)
     end
@@ -1064,7 +1010,7 @@ end
     _initialize_heat_rate_buffers!(p_rhs)
     p_rhs.is_active[2] = false
 
-    withenv("SPACEAGORA_RHS_BATCH_PARALLEL" => "on", "SPACEAGORA_EFFECTOR_PARALLEL" => "off") do
+    SpaceAGORA.ParallelProfiles.with_forced_plan(; rhs_batch=:on, effector=:off) do
         du_full = copy(u_rhs)
         du_slow = copy(u_rhs)
         du_implicit = copy(u_rhs)
@@ -1139,10 +1085,7 @@ end
     )
     u_flat_packets = build_initial_conditions(args_flat_packets)
     p_flat_packets = ODEParams(n_sats=2, args=args_flat_packets)
-    withenv(
-        "SPACEAGORA_RHS_EXECUTION_MODE" => "flat",
-        "SPACEAGORA_RHS_FLAT_PACKET_SCHEDULER" => "on",
-    ) do
+    withenv_plan("SPACEAGORA_RHS_FLAT_PACKET_SCHEDULER" => "on"; rhs_mode=:flat_constellation_effector_queue) do
         du_flat_packets = copy(u_flat_packets)
         du_flat_packets .= 0.0
         SimulationEngine.spacecraft_dynamics!(du_flat_packets, u_flat_packets, p_flat_packets, 0.0)
@@ -1169,7 +1112,7 @@ end
     q_backbone, dq_backbone = _gravity_backbone_initial_states(u_backbone_batch, args_backbone_batch)
     ddu_backbone = copy(dq_backbone)
     ddu_backbone .= 0.0
-    withenv("SPACEAGORA_RHS_BATCH_PARALLEL" => "on") do
+    SpaceAGORA.ParallelProfiles.with_forced_plan(; rhs_batch=:on) do
         spacecraft_dynamics_gravity_backbone!(ddu_backbone, dq_backbone, q_backbone, p_backbone_batch, 0.0)
     end
     @test norm(SVector{3, Float64}(ddu_backbone.sc[1].vel)) > 0.0

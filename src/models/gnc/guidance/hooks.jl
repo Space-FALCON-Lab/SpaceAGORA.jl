@@ -4,7 +4,7 @@ module GuidanceHooks
     using ..Structure
     using ..Geodesy: geodetic_altitude, ellipsoid_surface_radius, radius_for_geodetic_altitude
 
-    using ..ConfigTypes: ODEParams, Solution
+    using ..ConfigTypes: ODEParams
     using ..AbstractTypes: AbstractTerrainModel
     using ..TerrainModels: NoTerrainModel, DEMTerrainModel, terrain_height, terrain_radius
     using ..QuaternionMath: dcm_to_quaternion

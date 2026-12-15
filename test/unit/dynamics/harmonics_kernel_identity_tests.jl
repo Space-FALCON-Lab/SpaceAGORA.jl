@@ -232,7 +232,11 @@ end
         small = hki_rhs_bytes(33, mode)
         large = hki_rhs_bytes(66, mode)
         @info "RHS bytes per call" mode small large
-        @test large <= small skip=!_HKI_ALLOC_CHECKS
+        # The satellite route sometimes makes one fixed 576-byte allocation
+        # per call and sometimes none, at 33 and at 66 spacecraft alike, so a
+        # strict `large <= small` flakes. The slack is below 33 extra
+        # spacecraft times the 64 bytes of an escaped force/torque pair.
+        @test large <= small + 1024 skip=!_HKI_ALLOC_CHECKS
     end
 end
 

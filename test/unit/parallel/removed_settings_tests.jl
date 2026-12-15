@@ -44,6 +44,25 @@ rs_set(f, names...) = withenv(f, (n => "bogus" for n in names)...)
     end
 end
 
+@testset "a removed RHS calibration knob warns, naming it" begin
+    RS_PR._reset_removed_warnings!()
+    rs_set("SPACEAGORA_RHS_CALIBRATE_SEED_TOPK", "SPACEAGORA_RHS_LOCK_WIDTH_CAP",
+           "SPACEAGORA_RHS_CALIBRATE_OVERRIDE_MARGIN", "SPACEAGORA_RHS_CALIBRATE_CONFIRM",
+           "SPACEAGORA_RHS_CALIBRATE_CONFIRM_SOLVES", "SPACEAGORA_RHS_CALIBRATE_CONFIRM_MARGIN",
+           "SPACEAGORA_RHS_CALIBRATE_SWEEP_NS_FLOOR", "SPACEAGORA_RHS_CALIBRATE_REVERIFY_SHARE",
+           "SPACEAGORA_RHS_CALIBRATE_MIN_SOLVE_S") do
+        warned = only(rs_warnings(RS_PR.warn_removed_env_once))
+        @test occursin("SPACEAGORA_RHS_CALIBRATE_SEED_TOPK", warned)
+        @test occursin("SPACEAGORA_RHS_LOCK_WIDTH_CAP", warned)
+        @test occursin("SPACEAGORA_RHS_CALIBRATE_OVERRIDE_MARGIN", warned)
+        for name in ("SPACEAGORA_RHS_CALIBRATE_CONFIRM", "SPACEAGORA_RHS_CALIBRATE_CONFIRM_SOLVES",
+                     "SPACEAGORA_RHS_CALIBRATE_CONFIRM_MARGIN", "SPACEAGORA_RHS_CALIBRATE_SWEEP_NS_FLOOR",
+                     "SPACEAGORA_RHS_CALIBRATE_REVERIFY_SHARE", "SPACEAGORA_RHS_CALIBRATE_MIN_SOLVE_S")
+            @test occursin(name, warned)
+        end
+    end
+end
+
 @testset "a run ignores removed variables instead of obeying or refusing them" begin
     # R0 used to force a serial RHS; "bogus" mode values used to throw.
     RS_PR._reset_removed_warnings!()

@@ -67,7 +67,13 @@ Pre-solve RHS plan calibration runs, unless
 `SPACEAGORA_RHS_CALIBRATE=off`, on every run with more than one inner thread,
 some dynamic effectors and at least two active spacecraft
 (`_calibrate_rhs_plan_if_needed!` in `engine/rhs_calibration.jl`), and reuses
-a cached result when one exists.
+a cached result when one exists. The sweep ranks candidate plans by successive
+halving, then compares the winner with the runtime heuristic in ABBA-ordered
+pairs of blocks (`ParallelCost.paired_ci_compare`). It pins the winner only
+when the sign-test confidence interval for the log cost ratio lies wholly
+below zero, so a pinned plan is slower than the heuristic with probability at
+most 5%, and it spends at most 5% of the solve's estimated cost on the
+comparison. A comparison that does not decide keeps the heuristic.
 
 ### The default policy
 
@@ -100,8 +106,8 @@ force `adaptive=false`, so a paired comparison of `outer_inner_static` against
 - Callback and effector widths take the static `min(items, budget)`, and an
   inner split nested under an outer split is declined when its budget cannot
   cover the items. The density callback also gets a short pre-solve width
-  sweep, and a narrower width is pinned only if it beats the static one by the
-  calibration margin.
+  sweep, and a narrower width is pinned only if the same paired
+  confidence-interval comparison shows it faster than the static one.
 - The coordinator collects garbage before dispatching a campaign, so a
   threaded campaign's heap does not stall the next campaign's process
   dispatch.

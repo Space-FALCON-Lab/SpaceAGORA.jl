@@ -1327,20 +1327,6 @@ end
     @test !SimulationEngine.probe_contention_inputs!(p_late, u_late, args_late; k = 2, t_step = 1.0).valid
 end
 
-@testset "Contention probe: the width cap reaches it" begin
-    # The cap logs a failed probe at debug level and runs on without a
-    # constraint, so a broken call (a renamed or removed keyword) would leave
-    # every run succeeding. A cap-on solve must not log that failure.
-    args_cap, _, _ = _contention_probe_case((InverseSquaredJ2GravityModel(),))
-    logger = Test.TestLogger(min_level = Logging.Debug)
-    withenv("SPACEAGORA_RHS_LOCK_WIDTH_CAP" => "1") do
-        Logging.with_logger(logger) do
-            run_simulation(args_cap)
-        end
-    end
-    @test !any(r -> occursin("contention probe failed", string(r.message)), logger.logs)
-end
-
 @testset "Successive-halving sweep" begin
     # The sweep now eliminates candidates in rounds instead of giving every one
     # the full timed block. What must hold is that it still returns a plan drawn
@@ -1612,20 +1598,14 @@ end
                 @test retrieved !== nothing
                 @test retrieved.mode == :satellite_batch
 
-                # A different plan stored against the SAME signature is a flip --
-                # the sweep's undecided outcome, two sweeps that could not agree --
-                # and the store answers it with the heuristic entry rather than
-                # honouring whichever landed last.
+                # A different plan stored against the SAME signature replaces the
+                # pin: each pin carries its own error bound from the sweep's
+                # confidence interval, so there is no flip to the heuristic.
                 SimulationEngine._rhs_calib_store!(test_sig, flat_plan, 0.9e6)
-                flipped = SimulationEngine._rhs_calib_lookup(test_sig)
-                @test flipped == (SimulationEngine._rhs_calibrate_cache_heuristic() ? :heuristic : nothing)
-
-                # A plan pinned over the heuristic entry is stored as a fresh pin.
-                SimulationEngine._rhs_calib_store!(test_sig, flat_plan, 0.9e6)
-                retrieved_flat = SimulationEngine._rhs_calib_lookup(test_sig)
-                @test retrieved_flat !== nothing
-                @test retrieved_flat.mode == :flat_constellation_effector_queue
-                @test retrieved_flat.allotment == 4
+                replaced = SimulationEngine._rhs_calib_lookup(test_sig)
+                @test replaced !== nothing && replaced !== :heuristic
+                @test replaced.mode == :flat_constellation_effector_queue
+                @test replaced.allotment == 4
 
                 # Scheduler survives store/lookup: it is a swept axis now, so a cache entry
                 # that dropped it would silently hand the solve back to the env var.
@@ -1788,14 +1768,13 @@ end
             "SPACEAGORA_RHS_CALIBRATE_N_TIMED" => "2",
             "SPACEAGORA_HARMONICS_BATCH_MIN_SATS_PER_WORKER" => "1",
             "SPACEAGORA_RHS_CALIBRATION_PATH" => joinpath(mktempdir(), "calib_force_gate.toml"),
-            "SPACEAGORA_RHS_CALIBRATE_OVERRIDE_MARGIN" => "0.0"
         ) do
-            # End to end, EITHER outcome is correct and which one occurs is a
-            # timing race: at margin zero the heuristic is still retained
-            # whenever it is faster by any amount, which on a four-satellite
-            # fixture it often is. An earlier version of this asserted an
-            # override was installed and passed only by luck of the draw. So
-            # assert the outcome is well formed rather than which way it went.
+            # End to end, an override is correct only if the comparison decided
+            # for it, which is a timing outcome (and on this 30 s fixture the
+            # comparison's budget ends it after one pair, see below). An earlier
+            # version of this asserted an override was installed and passed only
+            # by luck of the draw. So assert the outcome is well formed rather
+            # than which way it went.
             p_calib.shared_buffers.rhs_plan_override[] = nothing
             SimulationEngine._calibrate_rhs_plan_if_needed!(p_calib, u_calib, args_calib)
             override = p_calib.shared_buffers.rhs_plan_override[]
@@ -1825,37 +1804,31 @@ end
         end
 
         # ── No-regret floor ──────────────────────────────────────────────────
-        # The sweep may only displace the runtime heuristic when it beats it by
-        # more than the sweep's own resolution. Without this the sweep could pin
-        # a plan worse than doing nothing and no measurement could detect it,
-        # because the heuristic's answer was never one of its candidates:
-        # measured on gravity_4096sat_l50_vacuum_1hr and heavy_1024sat_l50_6hr
-        # at eight threads, where policy_decisions_total is zero for every
-        # profile and the whole 10-12% gap was a pinned plan losing to the
-        # heuristic it was never compared against.
+        # The sweep may only displace the runtime heuristic when a paired
+        # confidence interval says the winner is faster, and a comparison may
+        # spend only a twentieth of the solve it decides. This fixture's solve
+        # is one step (30 s at a 30 s step limit), far too short to repay even
+        # one pair, so the comparison ends undecided and the heuristic must be
+        # retained, and the verdict cached so the sweep is not repeated.
         withenv(
             "SPACEAGORA_RHS_CALIBRATE" => "force",
             "SPACEAGORA_RHS_CALIBRATE_N_WARMUP" => "1",
             "SPACEAGORA_RHS_CALIBRATE_N_TIMED" => "2",
             "SPACEAGORA_HARMONICS_BATCH_MIN_SATS_PER_WORKER" => "1",
             "SPACEAGORA_RHS_CALIBRATION_PATH" => joinpath(mktempdir(), "calib_floor_gate.toml"),
-            # An unreachable margin: nothing can clear it, so the heuristic must
-            # always be retained regardless of what the sweep measured.
-            "SPACEAGORA_RHS_CALIBRATE_OVERRIDE_MARGIN" => "0.89"
         ) do
             p_calib.shared_buffers.rhs_plan_override[] = nothing
             SimulationEngine._calibrate_rhs_plan_if_needed!(p_calib, u_calib, args_calib)
             @test p_calib.shared_buffers.rhs_plan_override[] === nothing
-        end
-
-        @test SimulationEngine._rhs_calibrate_override_margin() ≈ 0.10
-        withenv("SPACEAGORA_RHS_CALIBRATE_OVERRIDE_MARGIN" => "0.25") do
-            @test SimulationEngine._rhs_calibrate_override_margin() ≈ 0.25
-        end
-        # Clamped into [0, 0.9] so a mistyped value cannot disable calibration
-        # entirely or make every sweep override.
-        withenv("SPACEAGORA_RHS_CALIBRATE_OVERRIDE_MARGIN" => "5.0") do
-            @test SimulationEngine._rhs_calibrate_override_margin() ≈ 0.9
+            sig_floor = SimulationEngine._rhs_calib_signature(
+                p_calib, args_calib.dynamics_model.dynamic_effectors,
+                args_calib.environment_model.density_model)
+            @test SimulationEngine._rhs_calib_lookup(sig_floor) === :heuristic
+            lock(SimulationEngine._rhs_calib_lock) do
+                empty!(SimulationEngine._rhs_calib_cache)
+                SimulationEngine._rhs_calib_loaded[] = false
+                SimulationEngine._rhs_calib_loaded_path[] = ""
+            end
         end
     end
 end

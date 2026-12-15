@@ -68,7 +68,6 @@ function ppc_solve_once(args, cfg::PPCConfig)
                                    get(result, :parallel_policy, nothing))
             rec["pid"] = getpid()
             rec["threads"] = Threads.nthreads()
-            rec["reverify_share"] = try Float64(SimulationEngine._rhs_calibrate_reverify_share()) catch; -1.0 end
             if seq == 1
                 rec["env"] = Dict{String, Any}(k => v for (k, v) in ENV if startswith(k, "SPACEAGORA_"))
             end

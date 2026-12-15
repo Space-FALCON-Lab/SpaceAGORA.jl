@@ -78,6 +78,66 @@ so there is nothing to calibrate:
 - `PredictivePlannerConfig`, `PredictivePlan`, `PredictivePlanning` and
   `predictive_plan` are no longer exported from `SimulationCampaigns`.
 
+### RHS calibration knobs removed
+
+The pre-solve plan sweep no longer reads these variables, all of which were off
+or had no effect at their defaults: `SPACEAGORA_RHS_CALIBRATE_SEED_TOPK`,
+`..._SEED_DISAGREE_MARGIN`, `..._SEED_ACCEPT_WINNER`, `..._TIE_MARGIN`,
+`..._INTERLEAVE`, `..._SCORE`, `..._SKIP_RATIO`, `..._PIN_MARGIN`,
+`..._HEURISTIC_VOTES`, `..._CACHE_HEURISTIC`, `SPACEAGORA_RHS_LOCK_WIDTH_CAP`
+and `SPACEAGORA_RHS_LOCK_CAP_FLOOR_RHO`. The sweep is unchanged at defaults.
+Setting one warns once per process and is ignored. Calibration stores that
+carry the `sweep_seeded` field still load; the field is not written again.
+
+### RHS calibration decides with a confidence interval
+
+The sweep no longer pins a plan that beats the heuristic by a fixed 10%.
+`SPACEAGORA_RHS_CALIBRATE_OVERRIDE_MARGIN` is removed (it warns once and is
+ignored). The winner and the heuristic are timed in alternating pairs, and the
+winner is pinned only when the confidence interval for its cost ratio (5%
+error over the whole comparison) lies wholly below one. A gain smaller than 10% can now be pinned, and a plan that
+only looked 10% faster by chance no longer is (at most 5% of the time). The
+density callback width uses the same comparison. The comparison spends at most
+5% of the solve's estimated RHS time, so a very short solve keeps the
+heuristic. Stores written before this change are not replayed: the cache key
+carries a new code token, so every shape is swept again once.
+
+### Plan confirmation is a confidence interval over whole solves
+
+Under the adaptive policy a freshly pinned plan is still checked on real
+solves before it is kept, but the check no longer has settings.
+`SPACEAGORA_RHS_CALIBRATE_CONFIRM`, `..._CONFIRM_SOLVES` and
+`..._CONFIRM_MARGIN` are removed (each warns once and is ignored), and
+confirmation can no longer be switched off; a script that needs a fixed plan
+without confirmation forces the plan. The solves of a pinned shape alternate
+pin, heuristic, heuristic, pin, and so on. The plan is kept when the
+confidence interval for the pin's cost ratio lies wholly below one after 8, 16,
+32, 64 or 128 solve pairs (5% error over the whole check), and is demoted to
+the heuristic when the interval lies wholly above 0.95 or no look decides. So
+a confirmation takes at least 16 solves, where it took 4. The ratios are kept
+in the calibration store (`confirm_log_ratios`), so a confirmation carries on
+across processes instead of starting over. The `rhs_confirm_*` fields of
+`policy_telemetry_snapshot` are now `rhs_confirm_state` and
+`rhs_confirm_pairs`.
+
+### Cached RHS verdicts are re-verified on one rule
+
+A cached calibration verdict, a plan or the heuristic, is now honoured until
+the solve time run on it reaches 20 times the cost of the last sweep of that
+shape (the sweep may spend 5% of the time the verdict serves; the same 5% the
+decision tolerates). `SPACEAGORA_RHS_CALIBRATE_SWEEP_NS_FLOOR`,
+`..._REVERIFY_SHARE` and `..._MIN_SOLVE_S` are removed (each warns once and is
+ignored). Three things follow. A solve shorter than a second no longer honours
+a verdict forever: it re-verifies, rarely, on the same rule. A solve longer
+than a second no longer re-sweeps on every solve under a non-adaptive plan,
+and the stored sweep cost is the last sweep's, so after the first
+re-verification the period shrinks from the cold sweep's, which includes
+compilation, to the warm sweep's. A plan pinned by one sweep is honoured at
+once, and two sweeps that pin different plans no longer fall back to the
+heuristic: each pin already carries its own 5% error bound. Stores keep
+loading; the `plan_votes` and `heuristic_votes` fields are ignored and not
+written again.
+
 ### Maneuver corrections
 
 These corrections are new in 0.7.1.

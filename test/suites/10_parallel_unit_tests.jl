@@ -19,7 +19,6 @@
         "resident_worker_cap_tests.jl",
         "rhs_batch_budget_tests.jl",
         "rhs_reverify_budget_tests.jl",
-        "rhs_reverify_unconfirmed_tests.jl",
         "steady_credit_tests.jl",
         "streaming_trial_tests.jl",
         "usl_tests.jl",

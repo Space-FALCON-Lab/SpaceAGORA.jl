@@ -2,7 +2,7 @@
 # Does the confirmed, tuner-off calibration pay at 32 threads? Single-simulation vacuum constellation cases
 # (mc_samples=1, one 32-thread process each). Modes: inner_only (identical in configuration to the paper's
 # outer_threads / outer_inner_static on these cases), predictive (default), predictive_notuner_confirm (region-width
-# tuner off, SWEEP_NS_FLOOR=1, A/B CONFIRM=1 with K=2 solves per arm; set by modes.jl extra_env).
+# tuner off; set by modes.jl extra_env).
 # Runs INSIDE a Slurm job (julia_job.slurm does the quiet-node gate):
 #
 #   EXPANSE_ACCOUNT=<account> ./expanse.sh run --bench --time 01:15:00 -- bash scripts/remote/expanse/cases_notuner_vs_static.sh
@@ -16,8 +16,9 @@
 # which a 3x3 square cannot cover, runs the reversed list. So within-case position counts are 3 modes x 4 cases:
 # each mode is 1st/2nd/3rd about 4/3 times; the residual imbalance is one extra count per mode (inner_only 1st 1x,
 # 2nd 1x, 3rd 2x; predictive 1/2/1; confirm 2/1/1). Position effects stay confounded with case.
-# predictive_notuner_confirm: the sweep runs in the warm-up; timed repeats 1-2 run the pin, 3-4 the heuristic (K=2
-# per arm), the verdict follows repeat 4, so repeats 5-8 are the post-verdict state; analyze those separately.
+# predictive_notuner_confirm: the sweep runs in the warm-up; timed repeats alternate pin, heuristic, heuristic, pin, ...
+# in pairs. A verdict needs at least 8 pairs (16 solves), so with fewer repeats the confirmation is still open at the
+# end: read the confirm state in the snapshot rather than assuming a post-verdict phase.
 # The last 4 calls are the extra inner_only noise-floor processes (NOISE_FLOOR=0 drops them).
 # Output: results/expanse_policy/<jobid>_notuner_vs_static/calls/<case>__<mode>{/,.log,_snap/}. Raw CSV per call has
 # wall_time_s and final_primary_pos_norm_m / vel_norm_mps / mass_kg / terminal_time_s (compare across modes for
@@ -56,11 +57,8 @@ run() { say "+ $*"; [ "$DRY" = 1 ] && return 0; "$@"; }
 
 export JULIA_NUM_THREADS="" SPACEAGORA_PERF_PROCS="" SPACEAGORA_PPB_WORKLOAD=0
 # Anything that would leak into a mode run (modes set their own SPACEAGORA_RHS_CALIBRATE / REGION_WIDTH via extra_env).
-unset JULIA_NUM_GC_THREADS JULIA_THREAD_SLEEP_THRESHOLD SPACEAGORA_RHS_CALIBRATE SPACEAGORA_RHS_CALIBRATE_SEED_TOPK \
-      SPACEAGORA_RHS_CALIBRATE_SKIP_RATIO SPACEAGORA_RHS_CALIBRATE_SEED_ACCEPT_WINNER \
-      SPACEAGORA_RHS_CALIBRATE_SWEEP_NS_FLOOR \
-      SPACEAGORA_RHS_CALIBRATE_PIN_MARGIN SPACEAGORA_RHS_REGION_WIDTH SPACEAGORA_RHS_CALIBRATE_CONFIRM \
-      SPACEAGORA_RHS_CALIBRATE_CONFIRM_SOLVES SPACEAGORA_RHS_CALIBRATE_CONFIRM_MARGIN
+unset JULIA_NUM_GC_THREADS JULIA_THREAD_SLEEP_THRESHOLD SPACEAGORA_RHS_CALIBRATE \
+      SPACEAGORA_RHS_REGION_WIDTH
 export SPACEAGORA_CORE_BUDGET=$BUDGET SPACEAGORA_PPC_PHYSICAL_CORES=$BUDGET SPACEAGORA_PPC_EQUAL_CORE_BUDGET=1
 export SPACEAGORA_PPB_SHARED_PROCESS=0 SPACEAGORA_PPB_WARMUP_SPAN=0.1 SPACEAGORA_HARMONICS_BATCH_SPIN_BARRIER=auto
 export SPACEAGORA_CAMPAIGN_DISPATCH_TRACE=1 SPACEAGORA_PPB_NO_PLOTS=1

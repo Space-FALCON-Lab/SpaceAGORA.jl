@@ -1508,6 +1508,20 @@ end
 # warning whose firing order would become worker-dependent in a slice.
 const _aero_prepass_effector = SimulationModel.EffectorRouting.aero_prepass_effector
 
+@inline function _count_aero_prepass_effectors(effectors::Tuple)::Int
+    count = 0
+    @inbounds for e in effectors
+        _aero_prepass_effector(e) && (count += 1)
+    end
+    return count
+end
+
+# The reduction and assembly can ride on the last pre-pass when every effector
+# has one and that pass is unambiguous: harmonics, or exactly one aero effector.
+@inline _rhs_finish_rides_prepass(effectors::Tuple)::Bool =
+    _count_flat_queue_only_effectors(effectors) == 0 &&
+    (_has_any_harmonics_effector(effectors) || _count_aero_prepass_effectors(effectors) == 1)
+
 @inline function _has_any_aero_prepass_effector(effectors::Tuple)::Bool
     @inbounds for e in effectors
         _aero_prepass_effector(e) && return true
@@ -1899,7 +1913,8 @@ function _accumulate_aero_flat_batch!(
     model::SimulationModel.AerodynamicCoefficientfM,
     plan;
     eff_idx::Int,
-)::Nothing
+    after_slice::A=nothing,
+)::Nothing where {A}
     num_sats = length(sc_state)
     slots = p.shared_buffers.rhs_flat_effector_partials[]
     work_items = p.shared_buffers.rhs_flat_work_items[]
@@ -1914,7 +1929,10 @@ function _accumulate_aero_flat_batch!(
         count_items += 1
         work_items[count_items] = sat_idx
     end
-    count_items <= 0 && return nothing
+    if count_items <= 0
+        after_slice === nothing || after_slice(1, 0, 0)
+        return nothing
+    end
     # Assigned once, so the closures below capture a plain Int; capturing the
     # loop-updated `count_items` would box it.
     n_items = count_items
@@ -1941,6 +1959,9 @@ function _accumulate_aero_flat_batch!(
                 work_items[item_idx], t,
             )
         end
+        # Same hand-off as the harmonics pre-pass: the slice's spacecraft are
+        # finished on this worker.
+        after_slice === nothing || after_slice(item_start, item_end, n_items)
         return nothing
     end
     n_workers = _rhs_region(p, :rhs_aero_batch, plan.allotment) do allotment
@@ -1983,13 +2004,13 @@ end
 
 # Peel the effector tuple so the pre-pass is always called with a concretely
 # typed model and its true effector index.
-@inline _accumulate_aero_prepass_effectors!(sc_state, p, t::Float64, ::Tuple{}, plan, eff_idx::Int)::Nothing = nothing
-@inline function _accumulate_aero_prepass_effectors!(sc_state, p, t::Float64, effs::Tuple, plan, eff_idx::Int)::Nothing
+@inline _accumulate_aero_prepass_effectors!(sc_state, p, t::Float64, ::Tuple{}, plan, eff_idx::Int, after_slice)::Nothing = nothing
+@inline function _accumulate_aero_prepass_effectors!(sc_state, p, t::Float64, effs::Tuple, plan, eff_idx::Int, after_slice)::Nothing
     effector = first(effs)
     if _aero_prepass_effector(effector)
-        _accumulate_aero_flat_batch!(sc_state, p, t, effector, plan; eff_idx=eff_idx)
+        _accumulate_aero_flat_batch!(sc_state, p, t, effector, plan; eff_idx=eff_idx, after_slice=after_slice)
     end
-    return _accumulate_aero_prepass_effectors!(sc_state, p, t, Base.tail(effs), plan, eff_idx + 1)
+    return _accumulate_aero_prepass_effectors!(sc_state, p, t, Base.tail(effs), plan, eff_idx + 1, after_slice)
 end
 
 @inline function _flat_slot_selected(effector, partition::Union{Nothing, Symbol})::Bool
@@ -2085,14 +2106,18 @@ function _accumulate_dynamic_effectors_flat_batch!(
     dynamic_effectors::Tuple,
     plan;
     partition::Union{Nothing, Symbol}=nothing,
-)
+    after_slice::A=nothing,
+) where {A}
     num_sats = length(sc_state)
     n_effectors = length(dynamic_effectors)
     num_items = num_sats * n_effectors
     num_items <= 0 && return nothing
     workers = SimulationModel.ParallelPolicy.thread_worker_count(num_items, plan.allotment)
     _ensure_rhs_flat_effector_scratch!(p.shared_buffers, num_sats, n_effectors)
-    _accumulate_dynamic_effectors_flat_slots!(sc_state, p, t, dynamic_effectors, plan, workers, partition)
+    _accumulate_dynamic_effectors_flat_slots!(sc_state, p, t, dynamic_effectors, plan, workers, partition, after_slice)
+    # With `after_slice`, the last pre-pass has already reduced and assembled
+    # every spacecraft.
+    after_slice === nothing || return nothing
     _reduce_flat_effector_slots!(
         p,
         p.shared_buffers.rhs_flat_effector_totals[],
@@ -2114,6 +2139,7 @@ function _accumulate_dynamic_effectors_flat_slots!(
     plan,
     workers::Int,
     partition::Union{Nothing, Symbol},
+    after_slice=nothing,
 )
     num_sats = length(sc_state)
     n_effectors = length(dynamic_effectors)
@@ -2122,7 +2148,7 @@ function _accumulate_dynamic_effectors_flat_slots!(
     if partition === nothing &&
        n_effectors == 1 &&
        dynamic_effectors[1] isa SimulationModel.GravitationalHarmonicsModel
-        return _accumulate_harmonics_flat_batch!(sc_state, p, t, dynamic_effectors[1], plan; eff_idx=1)
+        return _accumulate_harmonics_flat_batch!(sc_state, p, t, dynamic_effectors[1], plan; eff_idx=1, after_slice=after_slice)
     end
     slots = p.shared_buffers.rhs_flat_effector_partials[]
     work_items = p.shared_buffers.rhs_flat_work_items[]
@@ -2167,7 +2193,10 @@ function _accumulate_dynamic_effectors_flat_slots!(
     # Runs before the harmonics block because that block returns once nothing is
     # left for the queue, which, with aero pre-passed, is the common case.
     if partition === nothing && _has_any_aero_prepass_effector(dynamic_effectors)
-        _accumulate_aero_prepass_effectors!(sc_state, p, t, dynamic_effectors, plan, 1)
+        _accumulate_aero_prepass_effectors!(
+            sc_state, p, t, dynamic_effectors, plan, 1,
+            _has_any_harmonics_effector(dynamic_effectors) ? nothing : after_slice,
+        )
         if !_has_any_harmonics_effector(dynamic_effectors) &&
            _count_flat_queue_only_effectors(dynamic_effectors) == 0
             return nothing
@@ -2183,7 +2212,7 @@ function _accumulate_dynamic_effectors_flat_slots!(
     if partition === nothing && _has_any_harmonics_effector(dynamic_effectors)
         @inbounds for (eff_idx, effector) in enumerate(dynamic_effectors)
             effector isa SimulationModel.GravitationalHarmonicsModel || continue
-            _accumulate_harmonics_flat_batch!(sc_state, p, t, effector, plan; eff_idx=eff_idx)
+            _accumulate_harmonics_flat_batch!(sc_state, p, t, effector, plan; eff_idx=eff_idx, after_slice=after_slice)
             break
         end
         _count_flat_queue_only_effectors(dynamic_effectors) == 0 && return nothing
@@ -2720,83 +2749,80 @@ function _spacecraft_dynamics_flat_constellation_effector_queue!(
     u_data = ComponentArrays.getdata(u)
     du_data = ComponentArrays.getdata(du)
 
-    # Harmonics-only constellation: ONE parallel region per RHS call instead of
-    # three (harmonics pre-pass, flat reduction, final assembly), each of which
-    # is a fork-join over every worker whose wake-and-join cost grows with the
-    # thread count (thread-ceiling record, 2026-10-06). Nothing forces the two
-    # barriers between them: spacecraft i's total depends only on its own slot,
-    # and its derivative only on its own total and state. So each harmonics
-    # worker, right after its slice, reduces and assembles the contiguous
-    # spacecraft range that slice covers (inactive spacecraft between active
-    # ones included; the last non-empty slice runs to the end).
+    # One parallel region for the whole per-spacecraft tail of the call, instead
+    # of the pre-pass, a reduction and an assembly region, each a fork-join over
+    # every worker whose wake-and-join cost grows with the thread count
+    # (thread-ceiling record, 2026-10-06). Nothing forces the barriers between
+    # them: spacecraft i's total depends only on its own slots, and its
+    # derivative only on its own total and state. So each worker of the LAST
+    # pre-pass (harmonics, else the single aero effector), right after its
+    # slice, reduces and assembles the contiguous spacecraft range that slice
+    # covers (inactive spacecraft between active ones included; the last
+    # non-empty slice runs to the end). Earlier pre-passes (the serial
+    # batchable sweep, aero before harmonics) and the atmosphere prefill stay
+    # barriers: the next stage reads every spacecraft's output of the last.
     #
     # Bit-identical by construction: the same kernel, the same
     # `_reduce_flat_effector_slots_range!` (per spacecraft, effector order, from
     # zero), the same per-spacecraft assembly. Only which worker runs a
     # spacecraft, and when, changes; no value is shared between spacecraft.
-    # The harmonics pass's cost-model observation now times the fused region,
-    # which is what one RHS call costs on this route.
+    # The pre-pass's cost-model observation now times the fused region, which
+    # is what one RHS call costs on this route.
     #
     # The pre-pass's own dispatch is unchanged: the channel-woken persistent
     # pool by default, the spin-barrier pool under
-    # SPACEAGORA_HARMONICS_BATCH_SPIN_BARRIER=1. Unfused, the spin barrier lost
-    # because its spinning workers held the threads the spawned assembly tasks
-    # needed; fused, there are no such tasks on this route.
-    if partition === nothing && !needs_planet_frame_prefill &&
-       length(dynamic_effectors) == 1 &&
-       dynamic_effectors[1] isa SimulationModel.GravitationalHarmonicsModel &&
-       any(p.is_active)
-        num_sats = length(sc_state)
-        _ensure_rhs_flat_effector_scratch!(p.shared_buffers, num_sats, 1)
-        fused_totals = p.shared_buffers.rhs_flat_effector_totals[]
-        slots = p.shared_buffers.rhs_flat_effector_partials[]
-        work_items = p.shared_buffers.rhs_flat_work_items[]   # filled in place by the pre-pass
-        # Everything the finisher needs, behind ONE Ref. The channel pool boxes
-        # one request per worker per call, closure included, and the model
-        # (and, before ODEParams became mutable, ODEParams) holds the planet
-        # inline, so capturing them directly copied them into every request
-        # (about 17 kB per worker per call, measured with Profile.Allocs; the
-        # harmonics pre-pass closure still captures the model this way). Suspected, not
-        # proven: that per-worker allocation during the wake is what made the
-        # fused region's wake grow at 16 threads. A Ref keeps the closure
-        # pointer-sized and the captured state concretely typed.
-        fused = Ref((; p, t, dynamic_effectors, sc_du, sc_state, du_data, u_data,
-            totals=fused_totals, slots, work_items, active_flags=p.is_active, spacecraft,
-            debug_control, direct_stride, rhs_kind, num_sats))
-        finish_slice! = (item_start, item_end, n_items) -> begin
-            c = fused[]
-            lo = item_start == 1 ? 1 : c.work_items[item_start - 1] + 1
-            hi = item_end == n_items ? c.num_sats : c.work_items[item_end]
-            _reduce_flat_effector_slots_range!(
-                c.totals, c.slots, c.dynamic_effectors, nothing, c.active_flags, lo, hi,
-            )
-            for i in lo:hi
-                _assemble_flat_satellite!(
-                    c.sc_du, c.sc_state, c.du_data, c.u_data, c.p, c.t, c.totals, c.spacecraft,
-                    c.debug_control, c.direct_stride, c.rhs_kind, i,
-                )
-            end
-            return nothing
-        end
-        _accumulate_harmonics_flat_batch!(
-            sc_state, p, t, dynamic_effectors[1], plan; eff_idx=1, after_slice=finish_slice!,
-        )
-        return nothing
-    end
-
+    # SPACEAGORA_HARMONICS_BATCH_SPIN_BARRIER=1.
+    #
     # The prefilled samples stay marked valid through the assembly, whose heat
     # rates read the same atmosphere the effectors did.
     try
-        _accumulate_dynamic_effectors_flat_batch!(sc_state, p, t, dynamic_effectors, plan; partition=partition)
-        totals = p.shared_buffers.rhs_flat_effector_totals[]
-        _rhs_region(p, :rhs_assembly, plan.allotment) do w
-            SimulationModel.ParallelPolicy.threaded_foreach_worker_persistent(
-                :rhs_assembly, length(sc_state), w
-            ) do _, i
-                _assemble_flat_satellite!(
-                    sc_du, sc_state, du_data, u_data, p, t, totals, spacecraft,
-                    debug_control, direct_stride, rhs_kind, i,
+        if partition === nothing && any(p.is_active) && _rhs_finish_rides_prepass(dynamic_effectors)
+            num_sats = length(sc_state)
+            # Everything the finisher needs, behind ONE Ref. The channel pool
+            # boxes one request per worker per call, closure included, and the
+            # model (and, before ODEParams became mutable, ODEParams) holds the
+            # planet inline, so capturing them directly copied them into every
+            # request (about 17 kB per worker per call, measured with
+            # Profile.Allocs). Suspected, not proven: that per-worker allocation
+            # during the wake is what made the fused region's wake grow at 16
+            # threads. A Ref keeps the closure pointer-sized and the captured
+            # state concretely typed. The scratch buffers are read per slice
+            # because the pre-pass sizes them.
+            fused = Ref((; p, t, dynamic_effectors, sc_du, sc_state, du_data, u_data, spacecraft,
+                debug_control, direct_stride, rhs_kind, num_sats))
+            finish_slice! = (item_start, item_end, n_items) -> begin
+                c = fused[]
+                work_items = c.p.shared_buffers.rhs_flat_work_items[]
+                totals = c.p.shared_buffers.rhs_flat_effector_totals[]
+                lo = item_start == 1 ? 1 : work_items[item_start - 1] + 1
+                hi = item_end == n_items ? c.num_sats : work_items[item_end]
+                _reduce_flat_effector_slots_range!(
+                    totals, c.p.shared_buffers.rhs_flat_effector_partials[], c.dynamic_effectors,
+                    nothing, c.p.is_active, lo, hi,
                 )
+                for i in lo:hi
+                    _assemble_flat_satellite!(
+                        c.sc_du, c.sc_state, c.du_data, c.u_data, c.p, c.t, totals, c.spacecraft,
+                        c.debug_control, c.direct_stride, c.rhs_kind, i,
+                    )
+                end
+                return nothing
+            end
+            _accumulate_dynamic_effectors_flat_batch!(
+                sc_state, p, t, dynamic_effectors, plan; partition=partition, after_slice=finish_slice!,
+            )
+        else
+            _accumulate_dynamic_effectors_flat_batch!(sc_state, p, t, dynamic_effectors, plan; partition=partition)
+            totals = p.shared_buffers.rhs_flat_effector_totals[]
+            _rhs_region(p, :rhs_assembly, plan.allotment) do w
+                SimulationModel.ParallelPolicy.threaded_foreach_worker_persistent(
+                    :rhs_assembly, length(sc_state), w
+                ) do _, i
+                    _assemble_flat_satellite!(
+                        sc_du, sc_state, du_data, u_data, p, t, totals, spacecraft,
+                        debug_control, direct_stride, rhs_kind, i,
+                    )
+                end
             end
         end
     finally

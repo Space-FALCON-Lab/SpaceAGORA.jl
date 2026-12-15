@@ -226,6 +226,8 @@ end
 
 # A copy of a solver state in the engine's named layout (`template`'s axes).
 _named_state_copy(u::ComponentVector, template) = deepcopy(u)
+# Both above match a ComponentVector against a ComponentVector template.
+_named_state_copy(u::ComponentVector, ::ComponentVector) = deepcopy(u)
 _named_state_copy(u::AbstractVector, template::ComponentVector) = ComponentVector(copy(u), getaxes(template))
 
 @inline _fd_state(x, ::Nothing) = x

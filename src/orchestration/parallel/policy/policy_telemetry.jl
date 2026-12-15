@@ -61,54 +61,36 @@ function reset_policy_telemetry!()
     return nothing
 end
 
+# The field order is part of the snapshot's shape: callers print and serialize
+# it. Every `PolicyTelemetry` field must appear here (policy_telemetry tests
+# check that).
+const _TELEMETRY_SNAPSHOT_FIELDS = (
+    :decisions_total, :threads_enabled_total, :policy_threading_proposed_total,
+    :policy_threading_dispatched_total, :policy_discarded_by_route_total,
+    :adaptive_decisions_total, :density_decisions, :density_threads_enabled, :control_decisions,
+    :control_threads_enabled, :multibody_decisions, :multibody_threads_enabled,
+    :other_decisions, :other_threads_enabled, :last_source, :last_mode, :last_threshold,
+    :last_num_items, :last_budget, :last_adaptive_enabled, :last_desire, :last_allotment,
+    :last_outer_active, :last_allow_with_outer, :last_heavy_only, :last_heavy_work,
+    :last_use_threads, :observations_total, :last_elapsed_ns, :elapsed_ns_total,
+    :threaded_elapsed_ns_total, :serial_elapsed_ns_total, :rhs_plan_source, :rhs_plan_mode,
+    :rhs_plan_allotment, :rhs_plan_scheduler, :rhs_plan_sweep_ns, :rhs_plan_sweeps_total,
+    :rhs_confirm_state, :rhs_confirm_pairs, :callback_width_density,
+    :callback_width_density_static
+)
+
+# Strings rather than Symbols, so the snapshot serializes to CSV and TOML as is.
+_snapshot_value(x::Symbol) = String(x)
+_snapshot_value(x) = x
+
+_snapshot_fields(t::PolicyTelemetry, names::Tuple) =
+    NamedTuple{names}(map(name -> _snapshot_value(getfield(t, name)), names))
+
 function policy_telemetry_snapshot()
     ctx = _active_policy_context()
     lock(ctx.lock) do
         t = ctx.telemetry
-        return (
-            decisions_total=t.decisions_total,
-            threads_enabled_total=t.threads_enabled_total,
-            policy_threading_proposed_total=t.policy_threading_proposed_total,
-            policy_threading_dispatched_total=t.policy_threading_dispatched_total,
-            policy_discarded_by_route_total=t.policy_discarded_by_route_total,
-            adaptive_decisions_total=t.adaptive_decisions_total,
-            density_decisions=t.density_decisions,
-            density_threads_enabled=t.density_threads_enabled,
-            control_decisions=t.control_decisions,
-            control_threads_enabled=t.control_threads_enabled,
-            multibody_decisions=t.multibody_decisions,
-            multibody_threads_enabled=t.multibody_threads_enabled,
-            other_decisions=t.other_decisions,
-            other_threads_enabled=t.other_threads_enabled,
-            last_source=String(t.last_source),
-            last_mode=String(t.last_mode),
-            last_threshold=t.last_threshold,
-            last_num_items=t.last_num_items,
-            last_budget=t.last_budget,
-            last_adaptive_enabled=t.last_adaptive_enabled,
-            last_desire=t.last_desire,
-            last_allotment=t.last_allotment,
-            last_outer_active=t.last_outer_active,
-            last_allow_with_outer=t.last_allow_with_outer,
-            last_heavy_only=t.last_heavy_only,
-            last_heavy_work=t.last_heavy_work,
-            last_use_threads=t.last_use_threads,
-            observations_total=t.observations_total,
-            last_elapsed_ns=t.last_elapsed_ns,
-            elapsed_ns_total=t.elapsed_ns_total,
-            threaded_elapsed_ns_total=t.threaded_elapsed_ns_total,
-            serial_elapsed_ns_total=t.serial_elapsed_ns_total,
-            rhs_plan_source=String(t.rhs_plan_source),
-            rhs_plan_mode=String(t.rhs_plan_mode),
-            rhs_plan_allotment=t.rhs_plan_allotment,
-            rhs_plan_scheduler=String(t.rhs_plan_scheduler),
-            rhs_plan_sweep_ns=t.rhs_plan_sweep_ns,
-            rhs_plan_sweeps_total=t.rhs_plan_sweeps_total,
-            rhs_confirm_state=String(t.rhs_confirm_state),
-            rhs_confirm_pairs=t.rhs_confirm_pairs,
-            callback_width_density=t.callback_width_density,
-            callback_width_density_static=t.callback_width_density_static,
-        )
+        return _snapshot_fields(t, _TELEMETRY_SNAPSHOT_FIELDS)
     end
 end
 

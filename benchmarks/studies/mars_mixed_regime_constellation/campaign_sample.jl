@@ -5,10 +5,12 @@
 # SpaceAGORAEDG are loaded there.
 include(joinpath(@__DIR__, "scenario.jl"))
 include(joinpath(@__DIR__, "metrics.jl"))
-using .MarsMixedConstellation: build_scenario, set_gram_environment!, N_SPACECRAFT
+using .MarsMixedConstellation: build_scenario, set_gram_environment!
 import Distributed
 
 struct CampaignSolve
+    n_aerobrakers::Int
+    n_vacuum::Int
     n_orbits::Float64
     smoke_s::Union{Nothing, Float64}   # shortens the arc, for smoke tests
     outdir::String
@@ -19,15 +21,16 @@ end
 # the solve did not fly). The solve's results table is deleted once summarized.
 function (c::CampaignSolve)(job::Tuple{Int, Int})
     sample, unit = job
-    members = unit == 0 ? collect(1:N_SPACECRAFT) : [unit]
+    n_total = c.n_aerobrakers + c.n_vacuum
+    members = unit == 0 ? collect(1:n_total) : [unit]
     set_gram_environment!()
     dir = joinpath(c.outdir, "results", "sample$(sample)_$(unit == 0 ? "constellation" : "sc$unit")_w$(Distributed.myid())")
-    args, fields, info = build_scenario(; sample_index=sample, n_orbits=c.n_orbits, spacecraft=members,
+    args, fields, info = build_scenario(; n_aerobrakers=c.n_aerobrakers, n_vacuum=c.n_vacuum, sample_index=sample, n_orbits=c.n_orbits, spacecraft=members,
         mission_time_s=c.smoke_s, results_directory=dir)
     wall_s = @elapsed sol = SpaceAGORA.run_simulation(args; save_fields=fields, return_solution=true, save_trajectory=false)
     df = CSV.read(joinpath(dir, "simulation_results.csv"), DataFrame)
-    dE = fill(NaN, N_SPACECRAFT)
-    min_alt_m = fill(NaN, N_SPACECRAFT)
+    dE = fill(NaN, n_total)
+    min_alt_m = fill(NaN, n_total)
     for (j, k) in enumerate(members)
         m = pass_metrics(df, j, info.planet, info.ei_m)
         dE[k], min_alt_m[k] = m.dE, m.min_alt_m

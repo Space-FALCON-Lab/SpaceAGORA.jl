@@ -2,11 +2,12 @@
 # run_monte_carlo.
 #
 #   julia --project=<env> -t <threads> run_campaign.jl [--samples=1:16] [--orbits=1]
-#       [--mode=constellation|separate] [--workers=0] [--smoke=SECONDS]
-#       [--outdir=DIR] [--no-warmup]
+#       [--n-aero=4] [--n-vac=4] [--mode=constellation|separate] [--workers=0]
+#       [--smoke=SECONDS] [--outdir=DIR] [--no-warmup]
 #
-# constellation: one 8-spacecraft solve per sample. separate: each spacecraft of each
-# sample as its own one-spacecraft solve (same initial conditions, GRAM seed and
+# constellation: one solve of the n-aero + n-vac spacecraft (8 by default) per
+# sample. separate: each spacecraft of each sample as its own one-spacecraft solve,
+# n-aero + n-vac solves per sample (same initial conditions, GRAM seed and
 # physics, per check (e) of run_pilot.jl). --workers=W starts W process workers
 # (--threads=1 each, as SpaceAGORA's pool does) and declares the workload to the
 # planner; the planner then chooses threads or the process pool itself. The route
@@ -31,7 +32,7 @@ SpaceAGORA.EDGServices.require_provider()
 
 function parse_arguments(args)
     opts = Dict("samples" => "1:16", "orbits" => "1", "mode" => "constellation", "workers" => "0",
-                "smoke" => "", "outdir" => joinpath(REPO_ROOT, "output", "mars_mixed_regime_constellation_campaign"),
+                "smoke" => "", "n-aero" => "4", "n-vac" => "4", "outdir" => joinpath(REPO_ROOT, "output", "mars_mixed_regime_constellation_campaign"),
                 "no-warmup" => "false")
     for a in args
         m = match(r"^--([a-z-]+)(?:=(.*))?$", a)
@@ -71,16 +72,18 @@ function main(opts)
     workers = parse(Int, opts["workers"])
     outdir = abspath(opts["outdir"])
     smoke = isempty(opts["smoke"]) ? nothing : parse(Float64, opts["smoke"])
+    n_aero, n_vac = parse(Int, opts["n-aero"]), parse(Int, opts["n-vac"])
+    n_total = n_aero + n_vac
     mkpath(outdir)
 
     # The workers inherit the coordinator's environment when they start.
     MarsMixedConstellation.set_gram_environment!()
     ids = workers >= 1 ? prepare_workers!(workers) : Int[]
-    solve = CampaignSolve(parse(Float64, opts["orbits"]), smoke, outdir)
-    jobs = mode === :constellation ? [(s, 0) for s in samples] : [(s, k) for s in samples for k in 1:N_SPACECRAFT]
+    solve = CampaignSolve(n_aero, n_vac, parse(Float64, opts["orbits"]), smoke, outdir)
+    jobs = mode === :constellation ? [(s, 0) for s in samples] : [(s, k) for s in samples for k in 1:n_total]
 
     if opts["no-warmup"] != "true"
-        warm = CampaignSolve(1.0, 120.0, joinpath(outdir, "warmup"))
+        warm = CampaignSolve(n_aero, n_vac, 1.0, 120.0, joinpath(outdir, "warmup"))
         warm_job = (0, mode === :constellation ? 0 : 1)
         @sync begin
             for w in ids
@@ -90,9 +93,9 @@ function main(opts)
         end
     end
 
-    _, _, info = MarsMixedConstellation.build_scenario(; n_orbits=parse(Float64, opts["orbits"]), spacecraft=[1],
+    _, _, info = MarsMixedConstellation.build_scenario(; n_aerobrakers=n_aero, n_vacuum=n_vac, n_orbits=parse(Float64, opts["orbits"]), spacecraft=[1],
         mission_time_s=smoke, results_directory=joinpath(outdir, "probe"))
-    features = SpaceAGORA.SimulationCampaigns.campaign_route_features(samples=length(jobs), n_sats=mode === :constellation ? N_SPACECRAFT : 1,
+    features = SpaceAGORA.SimulationCampaigns.campaign_route_features(samples=length(jobs), n_sats=mode === :constellation ? n_total : 1,
         density_family="gram_point", mission_time_s=info.mission_time_s)
     result = SpaceAGORA.run_monte_carlo(solve, jobs; route_features=features)
 
@@ -103,13 +106,13 @@ function main(opts)
             v = smp.value
             (sample=v.sample, unit=v.unit == 0 ? "constellation" : "sc$(v.unit)", retcode=v.retcode,
              sim_time_s=v.sim_time_s, wall_s=v.wall_s,
-             (Symbol("dE_sc$k") => v.dE[k] for k in 1:N_SPACECRAFT)...,
-             (Symbol("min_alt_m_sc$k") => v.min_alt_m[k] for k in 1:N_SPACECRAFT)...)
+             (Symbol("dE_sc$k") => v.dE[k] for k in 1:n_total)...,
+             (Symbol("min_alt_m_sc$k") => v.min_alt_m[k] for k in 1:n_total)...)
         else
             (sample=job[1], unit=job[2] == 0 ? "constellation" : "sc$(job[2])", retcode="FAILED: " * first(sprint(showerror, smp.error), 200),
              sim_time_s=NaN, wall_s=NaN,
-             (Symbol("dE_sc$k") => NaN for k in 1:N_SPACECRAFT)...,
-             (Symbol("min_alt_m_sc$k") => NaN for k in 1:N_SPACECRAFT)...)
+             (Symbol("dE_sc$k") => NaN for k in 1:n_total)...,
+             (Symbol("min_alt_m_sc$k") => NaN for k in 1:n_total)...)
         end
         push!(rows, row; promote=true)
     end

@@ -1,6 +1,12 @@
-# Mixed-regime Mars constellation: 4 aerobrakers and 4 vacuum spacecraft in one
-# 6-DOF solve, with every perturbation on, MarsGRAM, energy-depletion guidance
-# on the aerobrakers' panels and a reaction-wheel attitude hold on all eight.
+# Mixed-regime Mars constellation: `n_aerobrakers` aerobrakers and `n_vacuum` vacuum
+# spacecraft (4 and 4 by default) in one 6-DOF solve, with every perturbation on,
+# MarsGRAM, energy-depletion guidance on the aerobrakers' panels and a reaction-wheel
+# attitude hold on every spacecraft. Spacecraft are numbered aerobrakers first.
+#
+# Up to 4 of a kind, the orbits are the hand-placed ones of the original 4 + 4
+# scenario, so its pilot and campaign results stay valid. Beyond 4, they are
+# generated from the spacecraft's index alone (see `aerobraker_orbit`,
+# `vacuum_orbit`), so a constellation of any size is reproducible.
 #
 # `build_scenario` returns the configuration, its save fields and an `info` record
 # the pilot's checks read. Values marked ASSUMED are design choices of this study,
@@ -58,34 +64,91 @@ const HEAT_RATE_LIMIT_W_CM2 = 0.15
 const HEAT_LOAD_LIMIT_J_CM2 = 30.0
 const STRUCTURAL_LOAD_LIMIT_PA = 0.5
 
-# Spacecraft 1-4 are aerobrakers, 5-8 vacuum spacecraft. Apoapsis radius is shorter
-# than the example's 9800 km so one orbit takes about 3 h and 20 orbits about 60 h
-# (ASSUMED). Mean anomalies are staggered by 30 degrees (about 900 s) so the four
-# periapsis passes, each about 330 s above the 160 km interface, interleave
-# instead of overlapping.
-const N_AEROBRAKERS = 4
-const N_SPACECRAFT = 8
+# Apoapsis radius is shorter than the example's 9800 km so one orbit takes about 3 h
+# and 20 orbits about 60 h (ASSUMED). In the original 4 + 4 scenario the aerobrakers'
+# mean anomalies are staggered by 30 degrees (about 900 s) so the four periapsis
+# passes, each about 330 s above the 160 km interface, interleave instead of
+# overlapping.
 const APOAPSIS_RADIUS_M = 6_500e3
 const AEROBRAKER_PERIAPSIS_ALT_M = 100e3      # the example's periapsis altitude
 const VACUUM_PERIAPSIS_ALT_M = 500e3          # far above the 160 km interface
 const PHASE_SPACING_DEG = 30.0
-const MAX_PHASE_DEG = PHASE_SPACING_DEG * (N_AEROBRAKERS - 1)
+const HAND_PLACED_COUNT = 4                   # most of one kind that keeps the original orbits
 
-is_aerobraker(k::Integer) = k <= N_AEROBRAKERS
+"""
+    Layout(n_aero, n_vac)
 
-# Orbit of spacecraft k (1-8) before dispersion: periapsis altitude [m], inclination,
-# argument of periapsis, RAAN [deg] and mean anomaly [deg].
-function nominal_orbit(k::Integer)
-    if is_aerobraker(k)
-        return (rp_alt=AEROBRAKER_PERIAPSIS_ALT_M, i=93.6, ω=0.0, Ω=0.0, M=180.0 - PHASE_SPACING_DEG * (k - 1))
+Composition of a constellation: spacecraft `1:n_aero` are aerobrakers and the next
+`n_vac` vacuum spacecraft.
+"""
+struct Layout
+    n_aero::Int
+    n_vac::Int
+    function Layout(n_aero::Integer, n_vac::Integer)
+        n_aero >= 1 || throw(ArgumentError("n_aerobrakers must be at least 1 (the arc length is set by the aerobrakers); got $n_aero"))
+        n_vac >= 0 || throw(ArgumentError("n_vacuum must be non-negative; got $n_vac"))
+        return new(n_aero, n_vac)
     end
-    return (rp_alt=VACUUM_PERIAPSIS_ALT_M, i=75.0, ω=90.0, Ω=60.0, M=180.0 - PHASE_SPACING_DEG * (k - N_AEROBRAKERS - 1))
+end
+
+const DEFAULT_LAYOUT = Layout(4, 4)
+n_spacecraft(layout::Layout) = layout.n_aero + layout.n_vac
+
+is_aerobraker(k::Integer, layout::Layout) = k <= layout.n_aero
+
+# Mean anomaly [deg] of aerobraker k at the start. With up to 4 aerobrakers: the
+# original 30 degree stagger from apoapsis. With more, evenly spaced over the whole
+# orbit so the periapsis passes are spread evenly in time instead of crowding into a
+# quarter of a period; the ones that land within about 6 degrees of periapsis start
+# inside their pass.
+function aerobraker_mean_anomaly_deg(k::Integer, n_aero::Integer)
+    n_aero <= HAND_PLACED_COUNT && return 180.0 - PHASE_SPACING_DEG * (k - 1)
+    return mod(180.0 - 360.0 / n_aero * (k - 1), 360.0)
+end
+
+# Aerobrakers beyond the hand-placed 4 sit in 4 orbital planes 90 degrees apart in
+# RAAN, so the constellation is not one ring (ASSUMED spacing).
+aerobraker_raan_deg(k::Integer, n_aero::Integer) = n_aero <= HAND_PLACED_COUNT ? 0.0 : 90.0 * ((k - 1) % 4)
+
+# Mean anomaly the arc must reach beyond apoapsis: the aerobraker that starts
+# earliest in its orbit (smallest mean anomaly) is the last to fly its pass and
+# reach the next apoapsis.
+max_phase_deg(n_aero::Integer) = 180.0 - minimum(aerobraker_mean_anomaly_deg(k, n_aero) for k in 1:n_aero)
+
+# Weyl sequence: the fractional parts of multiples of an irrational number are
+# deterministic and spread evenly, so vacuum orbit j needs no random draw and
+# shares no stream with the dispersion draws. Each parameter has its own
+# irrational (the roots of distinct primes).
+weyl(j::Integer, prime::Integer) = mod((j - 0.5) * sqrt(prime), 1.0)
+
+# Vacuum orbit j (1-based among the vacuum spacecraft). With up to 4: the original
+# orbit, staggered by 30 degrees. With more, the regimes vary (ASSUMED ranges):
+# periapsis altitude 300 to 5000 km, eccentricity 0.02 (near-circular) to 0.25 (the
+# original orbit's), inclination 0 to 93 degrees, RAAN and mean anomaly over the
+# full circle. The lowest periapsis is above the 160 km interface and the
+# apoapsis follows from the eccentricity.
+function vacuum_orbit(planet, j::Integer, n_vac::Integer)
+    n_vac <= HAND_PLACED_COUNT &&
+        return (rp_alt=VACUUM_PERIAPSIS_ALT_M, ra=APOAPSIS_RADIUS_M, i=75.0, ω=90.0, Ω=60.0, M=180.0 - PHASE_SPACING_DEG * (j - 1))
+    rp_alt = 300e3 + weyl(j, 2) * (5000e3 - 300e3)
+    e = 0.02 + weyl(j, 3) * (0.25 - 0.02)
+    rp = planet.Rp_e + rp_alt
+    return (rp_alt=rp_alt, ra=rp * (1 + e) / (1 - e), i=93.0 * weyl(j, 5), ω=90.0,
+            Ω=360.0 * weyl(j, 7), M=360.0 * weyl(j, 11))
+end
+
+# Orbit of spacecraft k before dispersion: periapsis altitude [m], apoapsis radius
+# [m], inclination, argument of periapsis, RAAN [deg] and mean anomaly [deg].
+function nominal_orbit(planet, k::Integer, layout::Layout)
+    is_aerobraker(k, layout) || return vacuum_orbit(planet, k - layout.n_aero, layout.n_vac)
+    return (rp_alt=AEROBRAKER_PERIAPSIS_ALT_M, ra=APOAPSIS_RADIUS_M, i=93.6, ω=0.0,
+            Ω=aerobraker_raan_deg(k, layout.n_aero), M=aerobraker_mean_anomaly_deg(k, layout.n_aero))
 end
 
 # One-sigma scatter of a sample's initial conditions (ASSUMED): periapsis altitude
 # [m], apoapsis radius [m] and mean anomaly [deg]. The vacuum spacecraft's
 # periapsis scatter is larger because it cannot reach the atmosphere anyway.
-dispersion_sigma(k::Integer) = (rp_alt=is_aerobraker(k) ? 3e3 : 5e3, ra=50e3, M=2.0)
+dispersion_sigma(k::Integer, layout::Layout) = (rp_alt=is_aerobraker(k, layout) ? 3e3 : 5e3, ra=50e3, M=2.0)
 
 # GRAM's seed for a sample; sample 0 is the undispersed nominal initial condition
 # with seed 1000, the base the parallelization study's Monte Carlo cases use too.
@@ -99,7 +162,7 @@ per-pass density perturbation reseeded at every entry, logged to the run's resul
 directory. The vacuum-predicted density
 cache is off: the density callback takes its batch route for two or more spacecraft
 (callbacks/density_callbacks/runtime.jl, `_density_batch_enabled`, threshold 2) and
-that route never consults the cache, so with eight spacecraft the cache would be
+that route never consults the cache, so with two or more spacecraft the cache would be
 silently unused, while a one-spacecraft subset would use it and differ by about
 0.4% in a pass's energy change. Off gives the exact density on every route and makes
 the subset and the full constellation comparable.
@@ -199,22 +262,25 @@ end
 const TARGET_Q_LB = SVector{4, Float64}(0.0, 0.0, 0.0, 1.0)   # body = LVLH
 
 # Random draws of a sample: three orbit scatter draws per spacecraft, then one
-# center-of-pressure direction angle per spacecraft, all eight made in a fixed order
-# so a subset run of the same sample starts every member from the same state.
-function sample_draws(sample_index::Integer)
+# center-of-pressure direction angle per spacecraft, all made in a fixed order
+# so a subset run of the same sample starts every member from the same state. The
+# stream depends on the spacecraft count only through its length, so the first
+# draws of a larger constellation equal those of a smaller one.
+function sample_draws(sample_index::Integer, layout::Layout)
     rng = MersenneTwister(20261215 + 1009 * Int(sample_index))
-    orbit = [(randn(rng), randn(rng), randn(rng)) for _ in 1:N_SPACECRAFT]
-    cop_angle = [2pi * rand(rng) for _ in 1:N_SPACECRAFT]
+    n = n_spacecraft(layout)
+    orbit = [(randn(rng), randn(rng), randn(rng)) for _ in 1:n]
+    cop_angle = [2pi * rand(rng) for _ in 1:n]
     return (orbit=orbit, cop_angle=cop_angle)
 end
 
 # Initial condition of spacecraft k for a sample, attitude aligned with the target.
-function initial_condition(planet, k::Integer, sample_index::Integer)
-    orbit = nominal_orbit(k)
-    σ = dispersion_sigma(k)
-    z = sample_index == 0 ? (0.0, 0.0, 0.0) : sample_draws(sample_index).orbit[k]
+function initial_condition(planet, k::Integer, sample_index::Integer, layout::Layout)
+    orbit = nominal_orbit(planet, k, layout)
+    σ = dispersion_sigma(k, layout)
+    z = sample_index == 0 ? (0.0, 0.0, 0.0) : sample_draws(sample_index, layout).orbit[k]
     rp = planet.Rp_e + orbit.rp_alt + z[1] * σ.rp_alt
-    ra = APOAPSIS_RADIUS_M + z[2] * σ.ra
+    ra = orbit.ra + z[2] * σ.ra
     elements = (ra=ra, rp=rp, i=orbit.i, ω=orbit.ω, Ω=orbit.Ω, M=orbit.M + z[3] * σ.M)
     unoriented = InitialCondition(; elements...)
     r, v = SpaceAGORA.orbital_elements_to_cartesian(unoriented, planet)
@@ -231,26 +297,28 @@ end
 # center-of-mass shift would also move the inertia, gravity-gradient and SRP levers
 # and the builder has no support for it.
 const COP_OFFSET_M = 0.10
-function cop_offset(k::Integer, sample_index::Integer)
-    φ = sample_index == 0 ? pi / 4 : sample_draws(sample_index).cop_angle[k]
+function cop_offset(k::Integer, sample_index::Integer, layout::Layout)
+    φ = sample_index == 0 ? pi / 4 : sample_draws(sample_index, layout).cop_angle[k]
     return SVector{3, Float64}(0.0, COP_OFFSET_M * cos(φ), COP_OFFSET_M * sin(φ))
 end
 
-function build_spacecraft(planet, k::Integer, sample_index::Integer)
+# Ids are 100 + k for aerobrakers and the next hundred above them for vacuum
+# spacecraft (200 + j in the original 4 + 4 scenario), so they never collide.
+function build_spacecraft(planet, k::Integer, sample_index::Integer, layout::Layout)
     sc = make_three_body_spacecraft(
         bus_dims=_BUS_DIMS,
         panel_dims=_PANEL_DIMS,
         bus_mass=391.0,
         panel_mass_each=10.0,
         panel_offset_y=2.6 / 2.0 + 3.76 / 4.0,
-        ic=initial_condition(planet, k, sample_index),
+        ic=initial_condition(planet, k, sample_index, layout),
         reflection_coefficient=0.9,
         prop_mass=50.0,
-        id=(is_aerobraker(k) ? 100 : 200) + (is_aerobraker(k) ? k : k - N_AEROBRAKERS),
+        id=is_aerobraker(k, layout) ? 100 + k : 100 * (layout.n_aero ÷ 100 + 2) + (k - layout.n_aero),
     )
     add_srp_facets!(sc)
     sc.inertia_tensor = composite_inertia(sc)
-    sc.links[1].cop_offset_b .= cop_offset(k, sample_index)
+    sc.links[1].cop_offset_b .= cop_offset(k, sample_index, layout)
     return sc
 end
 
@@ -384,13 +452,13 @@ end
 # ---- configuration -------------------------------------------------------
 
 function _configuration(; planet, spacecraft, effectors, density_model, orientation_sim::Bool,
-        control_effectors, mission_time_s::Float64, results_directory::String)
+        control_effectors, mission_time_s::Float64, results_directory::String, results::Bool=true)
     environment = EnvironmentModel(
         planet=planet, EI=EI_KM, density_model=density_model, ephemerides_model=SpiceEphemeridesModel(),
         thermal_model=MaxwellianHeat(thermal_accomodation_factor=1.0, planet=planet),
         topography=false, topo_degree=0, topo_order=0, wind=true)
     return SimulationConfiguration(
-        simulation_settings=SM.SimulationSettings(results=true, verbose=false, generate_plots=false,
+        simulation_settings=SM.SimulationSettings(results=results, verbose=false, generate_plots=false,
             results_directory=results_directory, normalize=false),
         mission_configuration=MissionConfiguration(
             mission_type=MissionTime, keplerian=false, number_of_orbits=1, mission_time=mission_time_s,
@@ -437,34 +505,43 @@ function keplerian_period_s(planet)
 end
 
 """
-    build_scenario(; sample_index=0, n_orbits=1, spacecraft=1:8, mission_time_s=nothing,
-                     results_directory) -> (args, save_fields, info)
+    build_scenario(; n_aerobrakers=4, n_vacuum=4, sample_index=0, n_orbits=1, spacecraft=nothing,
+                     mission_time_s=nothing, results=true, results_directory) -> (args, save_fields, info)
 
-The mixed-regime constellation of sample `sample_index` (0 is undispersed; any
-other index seeds GRAM and disperses the initial conditions), flown for `n_orbits`
-periods of aerobraker 1's orbit plus the 90 degrees of phase the last aerobraker
-starts ahead and 300 s of margin, so every aerobraker flies apoapsis, pass and next
-apoapsis. `spacecraft` selects members by number; a subset starts from the same
-states and physics. `mission_time_s` overrides the arc, for short checks.
+The mixed-regime constellation of `n_aerobrakers` aerobrakers and `n_vacuum` vacuum
+spacecraft, for sample `sample_index` (0 is undispersed; any other index seeds GRAM
+and disperses the initial conditions), flown for `n_orbits` periods of aerobraker 1's
+orbit plus the phase the last aerobraker starts ahead (90 degrees in the original
+4 + 4 scenario) and 300 s of margin, so every aerobraker flies apoapsis, pass and
+next apoapsis. `spacecraft` selects members by number (default all); a subset starts
+from the same states and physics. `mission_time_s` overrides the arc, for short checks.
+
+`results=false` is for timing runs: no results table or CSV is recorded, so
+`save_fields` is `nothing`, and only the final state of the returned solution is read.
 """
-function build_scenario(; sample_index::Integer=0, n_orbits::Real=1, spacecraft=1:N_SPACECRAFT,
-        mission_time_s::Union{Nothing, Real}=nothing, results_directory::AbstractString)
-    members = collect(Int, spacecraft)
+function build_scenario(; n_aerobrakers::Integer=4, n_vacuum::Integer=4, sample_index::Integer=0,
+        n_orbits::Real=1, spacecraft=nothing, mission_time_s::Union{Nothing, Real}=nothing,
+        results::Bool=true, results_directory::AbstractString)
+    layout = Layout(n_aerobrakers, n_vacuum)
+    members = collect(Int, something(spacecraft, 1:n_spacecraft(layout)))
     furnish_mars_satellite_kernel!()
     planet = Mars("", SPICE_PATH)
-    craft = [build_spacecraft(planet, k, sample_index) for k in members]
+    craft = [build_spacecraft(planet, k, sample_index, layout) for k in members]
     duration = mission_time_s === nothing ?
-        (n_orbits + MAX_PHASE_DEG / 360) * keplerian_period_s(planet) + 300.0 : Float64(mission_time_s)
+        (n_orbits + max_phase_deg(layout.n_aero) / 360) * keplerian_period_s(planet) + 300.0 : Float64(mission_time_s)
     guidance, edg_control = _edg_models(length(members))
     attitude = [attitude_controller(sc, i) for (i, sc) in enumerate(craft)]
     args = _configuration(
         planet=planet, spacecraft=craft, effectors=dynamic_effectors(planet),
         density_model=gram_atmosphere_model(gram_seed(sample_index)), orientation_sim=true,
         control_effectors=(guidance=guidance, control=(edg_control, attitude...)),
-        mission_time_s=duration, results_directory=String(results_directory))
-    et0 = ephemerides_epoch_seconds(args.environment_model.ephemerides_model, INITIAL_TIME)
-    fields = vcat(default_save_fields(args), link_heat_save_fields(), edg_save_fields(), attitude_save_fields(et0))
-    info = (members=members, aerobraker=[is_aerobraker(k) for k in members], planet=planet,
+        mission_time_s=duration, results_directory=String(results_directory), results=results)
+    fields = nothing
+    if results
+        et0 = ephemerides_epoch_seconds(args.environment_model.ephemerides_model, INITIAL_TIME)
+        fields = vcat(default_save_fields(args), link_heat_save_fields(), edg_save_fields(), attitude_save_fields(et0))
+    end
+    info = (members=members, aerobraker=[is_aerobraker(k, layout) for k in members], planet=planet,
             period_s=keplerian_period_s(planet), mission_time_s=duration, ei_m=1e3 * EI_KM,
             limits=(heat_rate=HEAT_RATE_LIMIT_W_CM2, heat_load=HEAT_LOAD_LIMIT_J_CM2, structural=STRUCTURAL_LOAD_LIMIT_PA))
     return args, fields, info
@@ -482,7 +559,7 @@ function build_example_reference(; sample_index::Integer=0, mission_time_s::Real
     planet = Mars("", SPICE_PATH)
     sc = make_three_body_spacecraft(
         bus_dims=_BUS_DIMS, panel_dims=_PANEL_DIMS, bus_mass=391.0, panel_mass_each=10.0,
-        panel_offset_y=2.6 / 2.0 + 3.76 / 4.0, ic=initial_condition(planet, 1, sample_index),
+        panel_offset_y=2.6 / 2.0 + 3.76 / 4.0, ic=initial_condition(planet, 1, sample_index, DEFAULT_LAYOUT),
         reflection_coefficient=0.9, prop_mass=50.0, id=101)
     guidance, edg_control = _edg_models(1)
     args = _configuration(

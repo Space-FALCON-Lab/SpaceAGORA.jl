@@ -1,0 +1,113 @@
+# One timed solve of the mixed-regime Mars constellation at a chosen size, with the
+# Julia thread count the process was started with, for thread-scaling measurements.
+#
+#   julia --project=<env> -t <threads> thread_scaling.jl --n-aero=N --n-vac=M
+#       [--arc-s=6000] [--sample=0] [--outdir=DIR]
+#
+# An untimed warm-up solve of the same constellation (WARMUP_ARC_S) runs first, so
+# the compilation that depends on the spacecraft count is not in the timed solve.
+# The warm-up is a vacuum coast: code reached only inside an atmosphere pass can
+# still compile during the timed solve, so compare a row against a repeat run.
+# Then the real solve is timed and one row is appended to <outdir>/thread_scaling.csv:
+# the size, thread count, arc, wall time, retcode, the integrator's step counts and
+# the engine's own parallel decision (its policy telemetry snapshot, which
+# run_simulation returns with `return_solver_metadata=true`). No results table or
+# CSV of the run itself is written (`results=false`); the final state is checked
+# instead.
+#
+# Default arc, 6000 s (ASSUMED): an orbit takes about 3 h and aerobraker 1 starts at
+# apoapsis, so its periapsis pass is near 5400 s. 6000 s therefore contains every
+# aerobraker whose nominal mean anomaly starts above about 160 degrees: aerobraker 1
+# alone in the 4 + 4 scenario, about half of the aerobrakers when n-aero > 4 (they
+# are spread over the whole orbit). The timed solve then includes atmosphere
+# passes (GRAM density, energy-depletion guidance) and not only vacuum coasting.
+# Wall times from a contended machine are not performance measurements.
+using SpaceAGORA
+using SpaceAGORAEDG
+using CSV
+using DataFrames
+using LinearAlgebra
+using Statistics
+
+const REPO_ROOT = normpath(joinpath(@__DIR__, "..", "..", ".."))
+
+# GRAMSuite must be imported at top level before the scenario is included.
+if !isdefined(SpaceAGORA, :GRAMSuite)
+    SpaceAGORA.RuntimeServices._prepare_gramsuite_load_path!(joinpath(REPO_ROOT, "data", "GRAMSuite.jl"); prepend=true)
+    @eval import GRAMSuite
+end
+SpaceAGORA.EDGServices.require_provider()
+
+include(joinpath(@__DIR__, "scenario.jl"))
+using .MarsMixedConstellation: build_scenario, set_gram_environment!
+
+const WARMUP_ARC_S = 60.0   # ASSUMED: short; no aerobraker reaches its pass in it
+
+# Fields of the engine's parallel-policy snapshot to record: the RHS execution plan
+# the pre-solve calibration installed (source :cache or :sweep, mode, thread
+# allotment, scheduler) and the last policy decision.
+const POLICY_FIELDS = (:rhs_plan_source, :rhs_plan_mode, :rhs_plan_allotment, :rhs_plan_scheduler,
+                       :last_source, :last_mode, :last_allotment, :last_use_threads,
+                       :decisions_total, :threads_enabled_total)
+
+function parse_arguments(args)
+    opts = Dict("n-aero" => "", "n-vac" => "", "arc-s" => "6000", "sample" => "0",
+                "outdir" => joinpath(REPO_ROOT, "output", "mars_mixed_regime_thread_scaling"))
+    for a in args
+        m = match(r"^--([a-z-]+)=(.*)$", a)
+        (m === nothing || !haskey(opts, m[1])) && error("Unknown argument $a")
+        opts[m[1]] = m[2]
+    end
+    (isempty(opts["n-aero"]) || isempty(opts["n-vac"])) && error("--n-aero and --n-vac are required")
+    return opts
+end
+
+# Mean specific orbital energy [J/kg] of the spacecraft at the end of the solve.
+function mean_final_energy(sol, members, μ)
+    isempty(members) && return NaN
+    return mean(members) do i
+        s = sol.u[end].sc[i]
+        norm(s.vel)^2 / 2 - μ / norm(s.pos)
+    end
+end
+
+function main(opts)
+    n_aero, n_vac = parse(Int, opts["n-aero"]), parse(Int, opts["n-vac"])
+    arc_s, sample = parse(Float64, opts["arc-s"]), parse(Int, opts["sample"])
+    outdir = abspath(opts["outdir"])
+    mkpath(outdir)
+    set_gram_environment!()
+
+    solve(mission_time_s) = begin
+        args, _, info = build_scenario(; n_aerobrakers=n_aero, n_vacuum=n_vac, sample_index=sample,
+            mission_time_s=mission_time_s, results=false, results_directory=joinpath(outdir, "unused"))
+        wall_s = @elapsed result = SpaceAGORA.run_simulation(args; return_solution=true, save_trajectory=false,
+            return_solver_metadata=true)
+        return result, wall_s, info
+    end
+
+    solve(WARMUP_ARC_S)
+    result, wall_s, info = solve(arc_s)
+
+    sol, policy = result.solution, result.parallel_policy
+    stat(name) = sol.stats === nothing || !hasproperty(sol.stats, name) ? missing : getproperty(sol.stats, name)
+    μ = info.planet.μ
+    aero = findall(info.aerobraker)
+    vac = findall(.!info.aerobraker)
+    nonfinite = count(i -> !all(isfinite, sol.u[end].sc[i].pos), eachindex(info.members))
+    row = DataFrame(n_aero=n_aero, n_vac=n_vac, threads=Threads.nthreads(), arc_s=arc_s, wall_s=wall_s,
+        retcode=result.retcode, solver_mode=result.solver_mode,
+        nf=stat(:nf), naccept=stat(:naccept), nreject=stat(:nreject),
+        n_nonfinite_final=nonfinite,
+        final_energy_aero_mean_jkg=mean_final_energy(sol, aero, μ),
+        final_energy_vac_mean_jkg=mean_final_energy(sol, vac, μ))
+    for name in POLICY_FIELDS
+        row[!, name] = [policy === nothing ? missing : getproperty(policy, name)]
+    end
+    path = joinpath(outdir, "thread_scaling.csv")
+    CSV.write(path, row; append=true, writeheader=!isfile(path))
+    println(row)
+    return nothing
+end
+
+main(parse_arguments(ARGS))

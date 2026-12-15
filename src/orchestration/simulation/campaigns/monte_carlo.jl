@@ -674,8 +674,9 @@ function run_monte_carlo(
     SimulationEngine._note_single_thread_once()
     ParallelProfiles.warn_removed_env_once()
     tuning = _monte_carlo_tuning(route_features, route_tuning)
-    return _run_monte_carlo_adaptive(f, seeds; fail_fast=fail_fast,
-                                     route_features=route_features, route_tuning=tuning)
+    features = route_features === nothing ? campaign_route_features(samples=0) : route_features
+    tuning === nothing && (tuning = _campaign_route_tuning())
+    return _run_campaign_adaptive(f, seeds; fail_fast=fail_fast, features=features, tuning=tuning)
 end
 
 """

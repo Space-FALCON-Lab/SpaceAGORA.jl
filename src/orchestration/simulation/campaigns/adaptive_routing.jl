@@ -366,15 +366,3 @@ function _run_campaign_adaptive(
         _campaign_features_for_routing(features, length(seed_values)),
         tuning; fail_fast=fail_fast)
 end
-
-function _run_monte_carlo_adaptive(
-    f,
-    seeds;
-    fail_fast::Bool,
-    route_features::Union{Nothing, OuterRouteFeatures},
-    route_tuning::Union{Nothing, OuterRouteTuning}
-)::MonteCarloResult
-    features = route_features === nothing ? campaign_route_features(samples=0) : route_features
-    tuning = route_tuning === nothing ? _campaign_route_tuning() : route_tuning
-    return _run_campaign_adaptive(f, seeds; fail_fast=fail_fast, features=features, tuning=tuning)
-end

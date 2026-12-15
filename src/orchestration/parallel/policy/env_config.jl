@@ -68,11 +68,7 @@ end
 @inline outer_parallel_active()::Bool = ParallelProfiles.inside_outer_split()
 
 @inline function _default_thread_pool_size()::Int
-    try
-        return Threads.nthreads()
-    catch
-        return Threads.nthreads()
-    end
+    return Threads.nthreads()
 end
 
 # Engine and callback code reaches the forced plan through this module, which

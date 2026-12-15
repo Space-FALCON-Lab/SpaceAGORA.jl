@@ -66,6 +66,13 @@ end
         end
     end
 
+    @testset "near members first, far members after: the degree sort permutes and scatters correctly" begin
+        mixed = [pos[1:4]; pos[end-4:end]; pos[100:103]]   # near, far, middle
+        forces = batch_forces(capped, mixed)
+        @test forces == [scalar_force(capped, p) for p in mixed]
+        @test all(f -> any(!iszero, f), forces)
+    end
+
     @test_throws ArgumentError earth_model(-1.0)
 end
 

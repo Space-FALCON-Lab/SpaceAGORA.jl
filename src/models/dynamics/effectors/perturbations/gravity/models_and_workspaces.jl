@@ -376,6 +376,8 @@ struct HarmonicsBatchWorkspace
     u_vec::Vector{Float64}   # z/r per satellite
     inv_r::Vector{Float64}
     degree_cap::Vector{Int}  # effective degree per satellite
+    perm::Vector{Int}        # position b -> batch member, ordered by degree_cap descending when capped
+    sat_idx::Vector{Int}     # position b -> satellite index for the Phase 5 scatter
     mass::Vector{Float64}
     rVec::Matrix{Float64}    # [3, B] planet-frame positions
     ρ::Vector{Float64}
@@ -410,7 +412,7 @@ function _make_harmonics_batch_workspace(model::GravitationalHarmonicsModel, bat
         diag,
         zeros(Float64, B, M + 3),
         zeros(Float64, B, M + 3),
-        z(B), z(B), z(B), z(B), zeros(Int, B), z(B),
+        z(B), z(B), z(B), z(B), zeros(Int, B), collect(1:B), zeros(Int, B), z(B),
         zeros(Float64, 3, B),
         z(B), z(B), z(B), z(B), z(B), z(B), z(B), z(B), z(B), z(B), z(B),
     )
@@ -596,8 +598,23 @@ function _harmonics_flat_batch_kernel!(
     I = ws.I
 
     # Phase 1: gather per-satellite position components and initialise accumulators.
+    # When capped, satellites are laid out by effective degree, descending (stable),
+    # so that degree l touches the leading n_l positions only. The single-worker
+    # route hands the whole constellation over as one batch, so a masked loop would
+    # leave far satellites paying for the degrees of the nearest one.
+    capped = !isempty(model.degree_cap_radii_m)
+    if capped
+        @inbounds for b = 1:B
+            sc = sc_state[work_items[item_start + b - 1]]
+            _, inv_r_b, _, _, _ = _harmonics_frame_terms(lpi, SVector{3, Float64}(sc[1], sc[2], sc[3]))
+            ws.degree_cap[b] = _harmonics_effective_degree(model, inv_r_b)
+        end
+        sortperm!(view(ws.perm, 1:B), view(ws.degree_cap, 1:B); rev=true, alg=MergeSort)
+    end
     @inbounds for b = 1:B
-        sat_idx = work_items[item_start + b - 1]
+        src = capped ? ws.perm[b] : b
+        sat_idx = work_items[item_start + src - 1]
+        ws.sat_idx[b] = sat_idx
         sc = sc_state[sat_idx]
         pos_ii = SVector{3, Float64}(sc[1], sc[2], sc[3])
         rVec, inv_r_b, s_b, t_b, u_b = _harmonics_frame_terms(lpi, pos_ii)
@@ -665,11 +682,14 @@ function _harmonics_flat_batch_kernel!(
     # pair and reused across the batch. The nesting (degree, then order, then
     # batch) is what makes this bit-identical to the scalar kernel: for a fixed
     # satellite the sums are accumulated in exactly the scalar sequence.
-    # Satellites past their own effective degree keep running through the shared
-    # loops (their scratch is discarded) but add nothing to a1..a4.
-    capped = !isempty(model.degree_cap_radii_m)
-    L_batch = capped ? maximum(@view ws.degree_cap[1:B]) : L
+    L_batch = capped ? ws.degree_cap[1] : L
+    n_active = B
     @inbounds for l = 1:L_batch
+        if capped
+            while ws.degree_cap[n_active] < l
+                n_active -= 1
+            end
+        end
         row = l + 1
         next_row = row + 1
         slot_prev = _harmonics_row_slot(row - 1)
@@ -685,7 +705,7 @@ function _harmonics_flat_batch_kernel!(
         for j = 1:jmax_next
             N1v = model.N1[next_row, j]
             N2v = model.N2[next_row, j]
-            @inbounds for b = 1:B
+            @inbounds for b = 1:n_active
                 A[b, slot_next, j] = ws.u_vec[b] * N1v * A[b, slot_row, j] - N2v * A[b, slot_prev, j]
             end
         end
@@ -696,7 +716,7 @@ function _harmonics_flat_batch_kernel!(
         m_cap = max(M, 1)
         zcol_next = (next_row - 1) <= m_cap ? (next_row + 1) : (m_cap + 2)
         if zcol_next <= L + 4
-            @inbounds for b = 1:B
+            @inbounds for b = 1:n_active
                 A[b, slot_next, zcol_next] = 0.0
             end
         end
@@ -706,12 +726,12 @@ function _harmonics_flat_batch_kernel!(
         s2n3 = model.sqrt_2n_plus_3[next_row - 2]
         sub_diag_src = ws.diag[sub_j]
         diag_next = ws.diag[next_row]
-        @inbounds for b = 1:B
+        @inbounds for b = 1:n_active
             A[b, slot_next, sub_j] = ws.u_vec[b] * s2n3 * sub_diag_src
             A[b, slot_next, next_row] = diag_next
         end
 
-        @inbounds for b = 1:B
+        @inbounds for b = 1:n_active
             ws.ρ_np1[b] *= ws.ρ[b]
             ws.rr[b]   = ws.ρ_np1[b] / RE
             ws.sum1[b] = 0.0
@@ -725,7 +745,7 @@ function _harmonics_flat_batch_kernel!(
         D0      = C0 * sqrt_2
         VR01_r1 = model.VR01[row, 1]
         VR11_r1 = model.VR11[row, 1]
-        @inbounds @simd ivdep for b = 1:B
+        @inbounds @simd ivdep for b = 1:n_active
             ws.sum3[b] += VR01_r1 * A[b, slot_row, 2] * D0
             ws.sum4[b] += VR11_r1 * A[b, slot_next, 2] * D0
         end
@@ -739,7 +759,7 @@ function _harmonics_flat_batch_kernel!(
             VR01v  = model.VR01[row, j]
             VR11v  = model.VR11[row, j]
             ordf   = Float64(ord)
-            @inbounds @simd ivdep for b = 1:B
+            @inbounds @simd ivdep for b = 1:n_active
                 R_prev = R[b, j - 1]
                 I_prev = I[b, j - 1]
                 Rj     = R[b, j]
@@ -755,28 +775,18 @@ function _harmonics_flat_batch_kernel!(
             end
         end
 
-        if capped
-            @inbounds for b = 1:B
-                keep = l <= ws.degree_cap[b]
-                ws.a1[b] += ifelse(keep, ws.rr[b] * ws.sum1[b], 0.0)
-                ws.a2[b] += ifelse(keep, ws.rr[b] * ws.sum2[b], 0.0)
-                ws.a3[b] += ifelse(keep, ws.rr[b] * ws.sum3[b], 0.0)
-                ws.a4[b] -= ifelse(keep, ws.rr[b] * ws.sum4[b], 0.0)
-            end
-        else
-            @inbounds @simd ivdep for b = 1:B
-                ws.a1[b] += ws.rr[b] * ws.sum1[b]
-                ws.a2[b] += ws.rr[b] * ws.sum2[b]
-                ws.a3[b] += ws.rr[b] * ws.sum3[b]
-                ws.a4[b] -= ws.rr[b] * ws.sum4[b]
-            end
+        @inbounds @simd ivdep for b = 1:n_active
+            ws.a1[b] += ws.rr[b] * ws.sum1[b]
+            ws.a2[b] += ws.rr[b] * ws.sum2[b]
+            ws.a3[b] += ws.rr[b] * ws.sum3[b]
+            ws.a4[b] -= ws.rr[b] * ws.sum4[b]
         end
     end
 
     # Phase 5: back-transform to inertial frame and scatter into totals.
     include_central = model.include_central
     @inbounds for b = 1:B
-        sat_idx  = work_items[item_start + b - 1]
+        sat_idx  = ws.sat_idx[b]
         sv       = ws.s_vec[b]
         tv       = ws.t_vec[b]
         uv       = ws.u_vec[b]

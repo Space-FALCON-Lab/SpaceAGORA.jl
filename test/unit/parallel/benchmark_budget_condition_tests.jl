@@ -23,7 +23,7 @@ function ppc_run_sample_batch(case::PPCCaseSpec, cfg::PPCConfig, mode::PPCModeSp
 end
 
 ppc_single_config(case_name::String, cfg::PPCConfig; seed::Int=cfg.seed, mc_index::Int=1) = (; seed)
-ppc_solve_once(args::NamedTuple, cfg::PPCConfig) = (solution=(retcode=:Success,),)
+ppc_solve_once(args::NamedTuple, cfg::PPCConfig; save_trajectory::Bool=false) = (solution=(retcode=:Success,),)
 ppc_solve_success(sol::NamedTuple) = sol.retcode === :Success
 ppc_compare_trajectories(ref, cmp, args; sample_count::Int=128) = (pass=true, samples=sample_count)
 

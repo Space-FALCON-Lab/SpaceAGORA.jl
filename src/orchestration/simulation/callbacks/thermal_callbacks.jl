@@ -32,7 +32,12 @@ function _compute_stage_heat_rates!(
         return _heat_rate_buffer_for_sat!(p, sat_idx)
     end
     heat_rates = _heat_rate_buffer_for_sat!(p, sat_idx)
-    planet_frame = CallbackServices.sample_planet_frame(x, p, sat_idx, t)
+    # Inside an RHS call whose prefill already sampled every spacecraft's planet
+    # frame at this state, read it, as the aero wrench does, instead of
+    # recomputing the frame rotation and lat/lon once more per spacecraft.
+    planet_frame = p.shared_buffers.rhs_planet_frame_prefilled[] ?
+        CallbackServices.sample_buffered_planet_frame(p, sat_idx) :
+        CallbackServices.sample_planet_frame(x, p, sat_idx, t)
     atmosphere = use_buffered_density ?
         CallbackServices.sample_buffered_atmosphere(x, p, sat_idx, t) :
         CallbackServices.sample_atmosphere(x, p, sat_idx, t; write_buffers=false)

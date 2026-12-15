@@ -931,6 +931,12 @@ solution when `return_solution=true` is also given (otherwise `nothing`).
 `return_results=true` cannot be combined with `return_solver_metadata=true`. With
 the default `return_results=false` the return value is unchanged.
 
+`save_trajectory` (default `return_solution`) decides whether the solver keeps
+every step. `return_solution=true, save_trajectory=false` returns an `ODESolution`
+that holds only its first and last state, with its `retcode` and `stats`: enough
+to check a run and read where it ended, without the per-step storage that
+dominates the allocation of a large timed run. The integration is unchanged.
+
 `extra_callback_factories=()` optionally supplies functions of the isolated
 configuration. Each is called once after epoch alignment, state isolation and
 model preflight, before run output is created, and must return a fresh solver
@@ -971,6 +977,7 @@ function run_simulation(
     args::SimulationConfiguration;
     isolate_state::Bool=true,
     return_solution::Bool=false,
+    save_trajectory::Bool=return_solution,
     return_solver_metadata::Bool=false,
     return_results::Bool=false,
     save_fields=nothing,
@@ -1230,7 +1237,7 @@ function run_simulation(
     # satellites: the CSV and feather outputs are byte-identical, while
     # allocation fell 15% (638.6 MB -> 541.0 MB at 1024) and GC went from 10.3%
     # to 0.9%.
-    needs_full_solution = return_solution || solver_mode == :gravity_backbone_split
+    needs_full_solution = save_trajectory || solver_mode == :gravity_backbone_split
 
     last_sol = nothing
     checkpoint_written = false

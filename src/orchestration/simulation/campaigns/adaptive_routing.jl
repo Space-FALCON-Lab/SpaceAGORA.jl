@@ -133,27 +133,6 @@ const _GC_DEBT = Base.Threads.Atomic{Bool}(false)
     return lowercase(strip(get(ENV, "SPACEAGORA_CAMPAIGN_DISPATCH_TRACE", "0"))) in ("1", "true", "yes", "on")
 end
 
-# SPACEAGORA_POOL_DISPATCH_PROBE=1 runs the fixed-cost attribution once per
-# process, on the campaign's own closure and the pool's own workers, before a
-# dispatch's timed region. See `_probe_pool_dispatch_cost`: a run that probes
-# is not a run whose campaign times mean anything.
-const _POOL_PROBE_DONE = Base.Threads.Atomic{Bool}(false)
-
-@inline function _pool_probe_enabled()::Bool
-    return lowercase(strip(get(ENV, "SPACEAGORA_POOL_DISPATCH_PROBE", "0"))) in ("1", "true", "yes", "on")
-end
-
-function _maybe_probe_pool_dispatch(f, seed, workers::Vector{Int}, local_slots::Int)::Nothing
-    (_pool_probe_enabled() && !isempty(workers)) || return nothing
-    Base.Threads.atomic_xchg!(_POOL_PROBE_DONE, true) && return nothing
-    try
-        _probe_pool_dispatch_cost(f, seed, workers; local_slots=local_slots)
-    catch err
-        @warn "Pool dispatch probe failed." exception=(err, catch_backtrace())
-    end
-    return nothing
-end
-
 # What the post-campaign collection on the workers is: `incremental` (the
 # default, `GC.gc(false)`), `full` (`GC.gc()`, what this hook did before), or
 # `off`. See `_collect_on_workers` for what the three cost.
@@ -168,7 +147,7 @@ end
 #
 # A full one does not fit between two campaigns. Measured on this workstation
 # at the P3 point (independent_1sat_1hr, 64 samples, 8 workers, 8 threads),
-# with SPACEAGORA_POOL_DISPATCH_PROBE=1: a trivial round trip issued right
+# with a since-removed dispatch probe: a trivial round trip issued right
 # after `remote_do(GC.gc, w)` reaches all eight workers waits 587-714 ms, and
 # the next campaign starts well inside that window. The dispatch trace shows
 # what that costs where it lands: every pool worker's FIRST sample occupied
@@ -289,7 +268,6 @@ function _run_campaign_with_route_env(f, spec::MonteCarloSpec, plan;
         # process's pool, declared once around the whole dispatch -- never per
         # task, since ENV is process-global and the tasks run concurrently.
         local_slots = hasproperty(plan, :local_slots) ? Int(plan.local_slots) : 0
-        _maybe_probe_pool_dispatch(f, first(spec.seeds), active_workers, local_slots)
         trace = _dispatch_trace_enabled()
         # Consumer bookkeeping for the trace. The caller's sinks win when it
         # has its own; otherwise the trace allocates them, so

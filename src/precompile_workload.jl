@@ -140,7 +140,6 @@ function _reset_process_local_state!()::Nothing
 
     SC = SimulationCampaigns
     SC._GC_DEBT[] = false
-    SC._POOL_PROBE_DONE[] = false
 
     RuntimeServices.reset_native_lock_stats!()
     return nothing

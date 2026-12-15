@@ -186,7 +186,7 @@ end
         affect! = CB.get_thermal_callback(N_SATS, args).affect!
         integrator = (p=p, u=u, t=0.0)
         withenv_plan(WIDE_ENV...) do
-            decision = CB._thermal_callback_thread_decision(nothing, 
+            decision = CB._thermal_callback_thread_decision(
                 p, N_SATS;
                 heavy_work=CB._thermal_callback_work_is_heavy(p, N_SATS)
             )

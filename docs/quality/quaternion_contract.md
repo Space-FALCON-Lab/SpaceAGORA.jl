@@ -90,7 +90,7 @@ canonical or articulated ones, and neither validates trajectories.
 | `ArticulatedBody` | `_qmul`, `_qconj`, `_qnormalize`, `_rotmat`, `_axis_quat`, `_axis_rotmat` and `_axis_angle` keep generic element types, including dual numbers and `BigFloat`. Normalization has no identity fallback, rotation divides by the raw squared norm, and the error vector uses a different threshold and formula. |
 | `Robotics` | `_quat_from_axis_angle` is the only owner of its norm-checked Float64 axis-angle conversion. Forward kinematics projects the raw composition. |
 | `ControlHooks` | Robot-arm conjugation and axis-angle projection use canonical projection and an axis-projected angle, not the shared projector or error vector. |
-| `FrameTransforms` | LVLH-to-quaternion construction and `rotate_vector_by_quaternion` keep their frame-specific conversion and vector formula; the vector formula does not project its input. |
+| `FrameTransforms` | LVLH-to-quaternion construction keeps its frame-specific conversion. |
 | `SceneVisualization` | Short-arc interpolation, sign continuity and velocity-aligned frames work on time histories or frame definitions, not single orientations. |
 | `SimulationCallbacks` | The accepted-step projection keeps its tolerance and activity rules; ball-joint projection skips an invalid norm instead of substituting the identity. |
 

@@ -96,38 +96,3 @@ their expression order or data contracts match this one, so they do not use it.
 elementary rotations, orthogonality and the determinant, both callers against
 independently composed active rotations, and the two-body invariants (angular
 momentum and vis-viva energy) without propagating.
-
-## Legacy geodetic velocity: `latlongtoOE`
-
-`FrameTransforms.latlongtoOE(LATLONGH, planet, γ, α, v)` converts a geodetic
-location and a speed to orbital elements:
-
-- `LATLONGH` is geodetic latitude and east longitude in radians, then height
-  above the reference ellipsoid in metres.
-- `v` is the inertial speed in m/s. `γ` is measured above the local geodetic
-  tangent plane, and the azimuth `α` from north toward east, both in radians.
-- `planet.L_PI` must hold the inertial-to-planet-fixed rotation for the caller's
-  epoch. The function has no time argument and does not update it.
-- It returns `[a, e, i, Ω, ω, ν]`, in metres, dimensionless and radians, and
-  prints its inputs and intermediate values.
-
-The local angles say how an inertial velocity vector is resolved at that
-location; they do not make the speed ground-relative or air-relative. At nonzero
-flattening, geodetic up is not the radial direction. The position goes through
-`r_pintor_i` with zero velocity, and the velocity components are only rotated
-with `planet.L_PI'`; no `ω × r` term is added.
-
-For a planet-relative Cartesian velocity, use `r_pintor_i(position, velocity, planet)`,
-which includes the transport term. `CartesianInitialCondition` takes an
-explicitly prepared inertial state and does not call `latlongtoOE`. Wind is a
-third quantity and needs its own stated convention.
-
-`test/unit/legacy_velocity_frame_contract_tests.jl` covers equatorial east and
-west cases with and without planet spin (speed, vis-viva and the difference from
-the transport-term reading) and tilted `L_PI` at non-equatorial latitudes against
-CSPICE `georec`. `test/probes/reference_system_probes.jl` checks the vis-viva
-semi-major axis and the apsis eccentricity for one case.
-
-No code in this repository calls `latlongtoOE` apart from its tests; it is still
-exported from `FrameTransforms`. That says nothing about scripts outside the
-repository.

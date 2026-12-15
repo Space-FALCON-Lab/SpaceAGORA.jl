@@ -29,7 +29,7 @@ function NBodyGravityModel(body_names::Vector{String}, primary_body_name::String
 end
 
 const _HARMONICS_MODEL_CACHE_LOCK = ReentrantLock()
-const _HARMONICS_MODEL_CACHE = Dict{Tuple{Int64, Int64, String, Symbol, Bool, Symbol, Union{Nothing, Float64}, Union{Nothing, Float64}, Bool, UInt}, Any}()
+const _HARMONICS_MODEL_CACHE = Dict{Tuple{Int64, Int64, String, Symbol, Bool, Symbol, Union{Nothing, Float64}, Union{Nothing, Float64}, Bool, Float64, UInt}, Any}()
 
 # `GravitationalHarmonicsModel(L, M, coefficients_file, planet)` streams and parses the
 # whole coefficients file on every call (row-by-row CSV.Rows iteration, real I/O; some
@@ -47,10 +47,11 @@ const _HARMONICS_MODEL_CACHE = Dict{Tuple{Int64, Int64, String, Symbol, Bool, Sy
 @inline function _harmonics_model_cache_key(
     L::Int64, M::Int64, coefficients_file::String, coefficient_normalization::Symbol,
     coefficients_normalized::Bool, j2_source::Symbol, reference_radius_m::Union{Nothing, Float64},
-    gm_m3s2::Union{Nothing, Float64}, include_central::Bool, planet::AbstractPlanet,
+    gm_m3s2::Union{Nothing, Float64}, include_central::Bool, degree_cap_tolerance::Float64,
+    planet::AbstractPlanet,
 )
     return (L, M, coefficients_file, coefficient_normalization, coefficients_normalized,
-            j2_source, reference_radius_m, gm_m3s2, include_central, objectid(planet))
+            j2_source, reference_radius_m, gm_m3s2, include_central, degree_cap_tolerance, objectid(planet))
 end
 
 """
@@ -67,6 +68,12 @@ Accepted `coefficient_normalization` values are:
 
 Set `include_central=false` to recover the legacy non-central perturbation-only
 behavior.
+
+`degree_cap_tolerance` (default `0.0`, no cap) enables a radius-based degree cap: each
+evaluation sums only degrees `1:L_eff(r)`, where `L_eff` is the smallest degree whose
+dropped tail is estimated to stay below the tolerance. The tolerance is the allowed
+estimated acceleration of the dropped degrees, relative to the central acceleration
+`GM/r^2`. It must be non-negative.
 """
 function GravitationalHarmonicsModel(
     L::Int64,
@@ -78,7 +85,8 @@ function GravitationalHarmonicsModel(
     j2_source::Symbol=:file_c20,
     reference_radius_m::Union{Nothing, Float64}=nothing,
     gm_m3s2::Union{Nothing, Float64}=nothing,
-    include_central::Bool=true
+    include_central::Bool=true,
+    degree_cap_tolerance::Float64=0.0
 ) where P <: AbstractPlanet
     if L < 0 || M < 0
         throw(ArgumentError("Gravitational harmonics degree/order must be non-negative, got L=$L, M=$M."))
@@ -86,9 +94,11 @@ function GravitationalHarmonicsModel(
     if M > L
         throw(ArgumentError("Gravitational harmonics order must satisfy M <= L, got L=$L, M=$M."))
     end
+    degree_cap_tolerance >= 0.0 ||
+        throw(ArgumentError("degree_cap_tolerance must be non-negative, got $degree_cap_tolerance."))
     cache_key = _harmonics_model_cache_key(
         L, M, coefficients_file, coefficient_normalization, coefficients_normalized,
-        j2_source, reference_radius_m, gm_m3s2, include_central, planet,
+        j2_source, reference_radius_m, gm_m3s2, include_central, degree_cap_tolerance, planet,
     )
     cached = lock(_HARMONICS_MODEL_CACHE_LOCK) do
         get(_HARMONICS_MODEL_CACHE, cache_key, nothing)
@@ -265,6 +275,8 @@ function GravitationalHarmonicsModel(
         end
     end
 
+    reference_radius = reference_radius_m === nothing ?
+        _harmonics_file_parameter(coefficients_file, "reference_radius_m") : reference_radius_m
     model = GravitationalHarmonicsModel(
         L,
         M,
@@ -280,9 +292,11 @@ function GravitationalHarmonicsModel(
         sqrt_2n_plus_3,
         normalized_source,
         active_orders_by_degree,
-        reference_radius_m === nothing ? _harmonics_file_parameter(coefficients_file, "reference_radius_m") : reference_radius_m,
+        reference_radius,
         gm_m3s2 === nothing ? _harmonics_file_parameter(coefficients_file, "gm_m3s2") : gm_m3s2,
         include_central,
+        degree_cap_tolerance,
+        _harmonics_degree_cap_radii(C_trunc, S_trunc, L, M, reference_radius, degree_cap_tolerance),
         planet
     )
     return lock(_HARMONICS_MODEL_CACHE_LOCK) do

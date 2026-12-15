@@ -221,6 +221,8 @@ struct GravitationalHarmonicsModel{P <: AbstractPlanet} <: AbstractForceTorqueMo
     reference_radius_m::Float64 # Reference radius the harmonics coefficients were solved/normalized against
     gm_m3s2::Float64 # Gravitational parameter associated with this specific gravity solution
     include_central::Bool # Include the inverse-square primary-body term in this gravity model
+    degree_cap_tolerance::Float64 # Allowed dropped-degree acceleration relative to GM/r^2; 0 disables the cap
+    degree_cap_radii_m::Vector{Float64} # [c + 1] smallest radius at which cutting after degree c meets the tolerance; empty when disabled
     planet::P # Planet data for primary body
 end
 
@@ -313,6 +315,45 @@ end
 # always three distinct slots.
 @inline _harmonics_row_slot(row::Int)::Int = ((row - 1) % 3) + 1
 
+# Tail of the degree sum beyond degree `c`, as an acceleration relative to
+# GM/r^2: each degree l contributes at most (l+1) sqrt(2l+1) K_l (Re/r)^l, with
+# K_l the root-sum-square of its fully normalized coefficients.
+function _harmonics_degree_cap_radii(
+    C::Matrix{Float64}, S::Matrix{Float64}, L::Int, M::Int, RE::Float64, tolerance::Float64,
+)::Vector{Float64}
+    tolerance > 0.0 || return Float64[]
+    K = [sqrt(sum(abs2, C[l + 1, 1:(min(l, M) + 1)]) + sum(abs2, S[l + 1, 1:(min(l, M) + 1)])) for l in 0:L]
+    tail(c, r) = sum((l + 1) * sqrt(2l + 1) * K[l + 1] * (RE / r)^l for l in (c + 1):L; init=0.0)
+    radii = zeros(Float64, L + 1)
+    for c in 0:(L - 1)
+        lo, hi = 0.5 * RE, 1.0e6 * RE
+        # Bisection on log r; the tail decreases monotonically in r.
+        while hi / lo > 1 + 1e-12
+            mid = sqrt(lo * hi)
+            tail(c, mid) <= tolerance ? (hi = mid) : (lo = mid)
+        end
+        radii[c + 1] = hi
+    end
+    # Cutting fewer degrees never needs a larger radius.
+    for c in (L - 1):-1:0
+        radii[c + 1] = max(radii[c + 1], radii[c + 2])
+    end
+    return radii
+end
+
+# Smallest degree whose dropped tail is within tolerance at this radius; L when
+# the cap is off.
+@inline function _harmonics_effective_degree(model::GravitationalHarmonicsModel, inv_r::Float64)::Int
+    radii = model.degree_cap_radii_m
+    isempty(radii) && return model.L
+    r = 1.0 / inv_r
+    c = 0
+    @inbounds while c < model.L && r < radii[c + 1]
+        c += 1
+    end
+    return c
+end
+
 struct HarmonicsBatchWorkspace
     # Rolling 3-row window over the ALF triangle, not the whole [B, L+4, L+4]
     # triangle. Degree l reads rows l and l+1 and writes row l+2, so exactly
@@ -334,6 +375,7 @@ struct HarmonicsBatchWorkspace
     t_vec::Vector{Float64}   # y/r per satellite
     u_vec::Vector{Float64}   # z/r per satellite
     inv_r::Vector{Float64}
+    degree_cap::Vector{Int}  # effective degree per satellite
     mass::Vector{Float64}
     rVec::Matrix{Float64}    # [3, B] planet-frame positions
     ρ::Vector{Float64}
@@ -368,7 +410,7 @@ function _make_harmonics_batch_workspace(model::GravitationalHarmonicsModel, bat
         diag,
         zeros(Float64, B, M + 3),
         zeros(Float64, B, M + 3),
-        z(B), z(B), z(B), z(B), z(B),
+        z(B), z(B), z(B), z(B), zeros(Int, B), z(B),
         zeros(Float64, 3, B),
         z(B), z(B), z(B), z(B), z(B), z(B), z(B), z(B), z(B), z(B), z(B),
     )
@@ -566,6 +608,7 @@ function _harmonics_flat_batch_kernel!(
         ws.t_vec[b]   = t_b
         ws.u_vec[b]   = u_b
         ws.inv_r[b]   = inv_r_b
+        ws.degree_cap[b] = _harmonics_effective_degree(model, inv_r_b)
         ws.mass[b]    = sc[7]
         ws.ρ[b]       = RE * inv_r_b
         ws.ρ_np1[b]   = -μ * inv_r_b * ws.ρ[b]
@@ -622,7 +665,11 @@ function _harmonics_flat_batch_kernel!(
     # pair and reused across the batch. The nesting (degree, then order, then
     # batch) is what makes this bit-identical to the scalar kernel: for a fixed
     # satellite the sums are accumulated in exactly the scalar sequence.
-    @inbounds for l = 1:L
+    # Satellites past their own effective degree keep running through the shared
+    # loops (their scratch is discarded) but add nothing to a1..a4.
+    capped = !isempty(model.degree_cap_radii_m)
+    L_batch = capped ? maximum(@view ws.degree_cap[1:B]) : L
+    @inbounds for l = 1:L_batch
         row = l + 1
         next_row = row + 1
         slot_prev = _harmonics_row_slot(row - 1)
@@ -708,11 +755,21 @@ function _harmonics_flat_batch_kernel!(
             end
         end
 
-        @inbounds @simd ivdep for b = 1:B
-            ws.a1[b] += ws.rr[b] * ws.sum1[b]
-            ws.a2[b] += ws.rr[b] * ws.sum2[b]
-            ws.a3[b] += ws.rr[b] * ws.sum3[b]
-            ws.a4[b] -= ws.rr[b] * ws.sum4[b]
+        if capped
+            @inbounds for b = 1:B
+                keep = l <= ws.degree_cap[b]
+                ws.a1[b] += ifelse(keep, ws.rr[b] * ws.sum1[b], 0.0)
+                ws.a2[b] += ifelse(keep, ws.rr[b] * ws.sum2[b], 0.0)
+                ws.a3[b] += ifelse(keep, ws.rr[b] * ws.sum3[b], 0.0)
+                ws.a4[b] -= ifelse(keep, ws.rr[b] * ws.sum4[b], 0.0)
+            end
+        else
+            @inbounds @simd ivdep for b = 1:B
+                ws.a1[b] += ws.rr[b] * ws.sum1[b]
+                ws.a2[b] += ws.rr[b] * ws.sum2[b]
+                ws.a3[b] += ws.rr[b] * ws.sum3[b]
+                ws.a4[b] -= ws.rr[b] * ws.sum4[b]
+            end
         end
     end
 

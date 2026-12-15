@@ -107,7 +107,7 @@ function _harmonics_scalar_force_ii(
     a1 = a2 = a3 = a4 = 0.0
     ρ_np1 = -model.gm_m3s2 * inv_r * ρ
     m_cap = max(M, 1)
-    @inbounds for l = 1:L
+    @inbounds for l = 1:_harmonics_effective_degree(model, inv_r)
         row = l + 1
         next_row = row + 1
         slot_prev = _harmonics_row_slot(row - 1)

@@ -237,21 +237,25 @@ strays from the prediction. Its knot count, look-ahead and deviation threshold
 are `SPACEAGORA_VACUUM_GRAM_CACHE_NPOINTS` (default 20),
 `SPACEAGORA_VACUUM_GRAM_CACHE_HORIZON_S` (default 600 s) and
 `SPACEAGORA_VACUUM_GRAM_CACHE_DEVIATION_M` (default 5000 m). It supports
-per-satellite GRAM queries at constellation scale. Without it, and with the
-default per-stage sampling, the dynamics query native GRAM at every stage, and
-an adaptive solver that reacts to query-dependent perturbations makes many
-such queries. Freezing the sample for a step is an explicit alternative, whose
-accuracy must be checked for the application.
+per-satellite GRAM queries at constellation scale. With per-stage sampling the
+dynamics query native GRAM at every stage, about seven times per accepted step
+with the default explicit solver, and native GRAM then dominates the run.
 
-`SPACEAGORA_DENSITY_FREEZE_PER_STEP` keeps per-stage sampling for every model
-except native Venus-GRAM. Venus-GRAM's mean density depends on the previous
-query position (up to 45% at the measured point, nominal winds), so with
-per-stage sampling the right-hand side depends on the order the stages were
-queried in; an unset or empty value therefore freezes a Venus run, and `0` or
-`off` opts out of that. Set `auto` explicitly to freeze additionally when the
-run's density model has history-dependent winds and `environment_model.wind` is
-true. Set `1` or `on` to freeze every density model, including nominal-wind
-GRAM. Perturbed winds are never frozen unless you ask.
+`SPACEAGORA_DENSITY_FREEZE_PER_STEP` freezes native point GRAM
+(`GRAMAtmosphereModel`) by default and keeps per-stage sampling for every other
+model. On the full Mars Odyssey MarsGRAM reconstruction, freezing cut native
+GRAM calls 6.0x and wall time 3.1x, while apoapsis and periapsis RMSE moved by
+0.04 km or less; in a 1200 s LEO constellation it moved final positions by at
+most 4 cm. For Venus-GRAM the freeze is also needed for a well-posed
+right-hand side: its mean density depends on the previous query position (up
+to 45% at the measured point, nominal winds), so per-stage results would
+depend on the order the stages were queried in. Set `0` or `off` to return to
+per-stage sampling. Set `auto` to freeze only when the run's density model has
+history-dependent winds (with `environment_model.wind` true) or a
+history-dependent mean. Set `1` or `on` to freeze every density model,
+including analytic ones. Perturbed GRAM winds are frozen with the rest of the
+native sample; with per-stage sampling they make the right-hand side depend on
+how often it was evaluated, and the adaptive solver collapses its step size.
 
 The isolated GRAM pool does not serve Venus-GRAM, for the same reason: each
 worker instance keeps its own previous position. Automatic routing keeps the
@@ -295,8 +299,8 @@ velocity, apsides and thermal outputs before accepting a sampling policy; a
 check made for one mission configuration or phase policy does not establish
 limits for another.
 
-Except for Venus-GRAM, the default keeps per-stage sampling. Enabling freezing can change
-GRAM-backed trajectories and thermal outputs, even at the same seed. Set
+Native GRAM runs freeze by default, so their trajectories and thermal outputs
+differ slightly from per-stage sampling, even at the same seed. Set
 `SPACEAGORA_DENSITY_FREEZE_PER_STEP=0` to return to per-stage sampling.
 
 A freeze in effect takes precedence over the vacuum-predicted cache

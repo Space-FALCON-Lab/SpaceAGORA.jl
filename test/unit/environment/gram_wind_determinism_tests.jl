@@ -91,6 +91,10 @@ EM._gram_core_mean_is_history_dependent(::MeanHistoryCore) = true
             cfg = CB._snapshot_callback_env_config()
             @test !cfg.density_history_dependent
             @test cfg.density_freeze_per_step == (mode === :on)
+            # Native point GRAM is frozen by default; other models are not.
+            @test CB._density_freeze_per_step_enabled(false, false, true) == (mode in (:on, :model_default))
+            cfg = CB._snapshot_callback_env_config(; native_gram=true)
+            @test cfg.density_freeze_per_step == (mode in (:on, :model_default))
         end
     end
     withenv("SPACEAGORA_DENSITY_FREEZE_PER_STEP" => "maybe") do
@@ -121,9 +125,18 @@ end
             end
         end
     end
-    # Other models keep per-stage sampling by default.
+    # Native point GRAM is frozen by default even with nominal winds; analytic
+    # models and grid surrogates keep per-stage sampling.
     nominal = (environment_model=env(EM.GRAMAtmosphereModel(WindHistoryCore(false)); wind=true),)
+    analytic = (environment_model=env(SM.ExponentialAtmosphereModel(planet); wind=true),)
+    grid = (environment_model=env(EM.GRAMAtmosphereModelSurrogate(
+        EM.GRAMAtmosphereModel(WindHistoryCore(false)), "", nothing); wind=true),)
     withenv("SPACEAGORA_DENSITY_FREEZE_PER_STEP" => nothing) do
+        @test CB._snapshot_callback_env_config(nominal).density_freeze_per_step
+        @test !CB._snapshot_callback_env_config(analytic).density_freeze_per_step
+        @test !CB._snapshot_callback_env_config(grid).density_freeze_per_step
+    end
+    withenv("SPACEAGORA_DENSITY_FREEZE_PER_STEP" => "off") do
         @test !CB._snapshot_callback_env_config(nominal).density_freeze_per_step
     end
 end
@@ -416,42 +429,43 @@ function native_testsets()
         end
     end
 
-    @testset "native perturbed winds keep per-stage sampling unless opted in" begin
+    # Native GRAM is frozen by default (record of 2026-12-10); `0` returns to
+    # per-stage sampling, which with perturbed winds collapses the step size.
+    @testset "native perturbed winds are frozen unless opted out" begin
         withenv("SPACEAGORA_GRAM_WIND_MODE" => "perturbed",
                 "SPACEAGORA_DENSITY_FREEZE_PER_STEP" => nothing) do
             args = wind_case_args(wind_case_model(); n=1, mission_time=20.0)
             cfg = CB._snapshot_callback_env_config(args)
             @test cfg.density_history_dependent
-            @test !cfg.density_freeze_per_step
+            @test cfg.density_freeze_per_step
             default = wind_case_final(args)
-            for raw in ("", "0")
+            for raw in ("", "auto", "1")
                 other = withenv(() -> wind_case_final(args),
                     "SPACEAGORA_DENSITY_FREEZE_PER_STEP" => raw)
                 @test default.u == other.u
                 @test default.t == other.t
             end
-            automatic = withenv(() -> wind_case_final(args),
-                "SPACEAGORA_DENSITY_FREEZE_PER_STEP" => "auto")
-            forced = withenv(() -> wind_case_final(args),
-                "SPACEAGORA_DENSITY_FREEZE_PER_STEP" => "1")
-            @test automatic.u == forced.u
-            @test automatic.t == forced.t
-            @test default.u != automatic.u
+            per_stage = withenv(() -> wind_case_final(args),
+                "SPACEAGORA_DENSITY_FREEZE_PER_STEP" => "0")
+            @test default.u != per_stage.u
         end
     end
 
     withenv("SPACEAGORA_GRAM_WIND_MODE" => "nominal",
             "SPACEAGORA_DENSITY_FREEZE_PER_STEP" => nothing) do
-        @testset "nominal winds keep per-stage sampling" begin
+        @testset "nominal winds are frozen unless opted out" begin
             args = wind_case_args(wind_case_model(); mission_time=20.0)
             cfg = CB._snapshot_callback_env_config(args)
             @test !cfg.density_history_dependent
-            @test !cfg.density_freeze_per_step
+            @test cfg.density_freeze_per_step
             default = wind_case_final(args)
+            explicit_on = withenv(() -> wind_case_final(args),
+                "SPACEAGORA_DENSITY_FREEZE_PER_STEP" => "1")
             explicit_off = withenv(() -> wind_case_final(args),
                 "SPACEAGORA_DENSITY_FREEZE_PER_STEP" => "0")
-            @test default.u == explicit_off.u
-            @test default.t == explicit_off.t
+            @test default.u == explicit_on.u
+            @test default.t == explicit_on.t
+            @test default.u != explicit_off.u
         end
     end
 

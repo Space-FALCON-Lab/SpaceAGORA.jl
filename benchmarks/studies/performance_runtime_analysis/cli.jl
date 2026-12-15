@@ -23,7 +23,6 @@ end
 function main()
     spec, outdir = parse_cli()
     mkpath(outdir)
-    outer_route_state = _load_outer_route_history!(spec, outdir)
 
     solver_mode_default = _perf_default_solver_mode(spec.name)
     solver_mode_effective = _perf_solver_mode_env(spec.name)
@@ -39,25 +38,9 @@ function main()
     println("Solver mode default: $(solver_mode_default)")
     println("Solver mode effective: $(solver_mode_effective)")
     println(
-        "Outer-route adaptive=$(_outer_route_adaptive_enabled() ? "on" : "off"), " *
-        "min_samples=$(_outer_route_min_samples()), " *
-        "mc_process_min_samples=$(_outer_route_mc_process_min_samples()), " *
+        "Outer-route mc_process_min_samples=$(_outer_route_mc_process_min_samples()), " *
         "mc_process_min_mission_s=$(round(_outer_route_mc_process_min_mission_s(); digits=3))"
     )
-    if outer_route_state.persist
-        if outer_route_state.reset_requested
-            println("Outer-route state cache reset requested; starting from empty history.")
-        elseif outer_route_state.loaded_rows > 0
-            println(
-                "Outer-route state cache loaded rows=$(outer_route_state.loaded_rows), " *
-                "signatures=$(outer_route_state.loaded_signatures) from $(outer_route_state.path)"
-            )
-        else
-            println("Outer-route state cache path: $(outer_route_state.path) (no prior state loaded)")
-        end
-    else
-        println("Outer-route state cache persistence: off")
-    end
     println(
         "Priority thresholds: inner_sat=$(sat_threshold), inner_link=$(link_threshold), " *
         "outer_light_sat=$(outer_light_sat), outer_light_link=$(outer_light_link), " *
@@ -112,7 +95,6 @@ function main()
     entry_duration_summary_df = summarize_entry_duration_results(entry_duration_raw_df)
     entry_duration_elapsed_s = (time_ns() - entry_duration_started_ns) / 1e9
     total_elapsed_s = bench_elapsed_s + split_gate_elapsed_s + multirate_gate_elapsed_s + orbit_elapsed_s + entry_duration_elapsed_s
-    outer_route_state_saved = _save_outer_route_history!(spec, outer_route_state.path, outer_route_state.persist)
 
     stamp = Dates.format(now(UTC), dateformat"yyyymmdd_HHMMSS")
     raw_path = joinpath(outdir, "runtime_raw_$(spec.name)_$(stamp).csv")
@@ -123,11 +105,9 @@ function main()
     entry_duration_summary_path = joinpath(outdir, "runtime_entry_duration_summary_$(spec.name)_$(stamp).csv")
     stage_timing_path = joinpath(outdir, "runtime_stage_timing_$(spec.name)_$(stamp).csv")
     hardware_info_path = joinpath(outdir, "runtime_hardware_info_$(spec.name)_$(stamp).csv")
-    inner_hint_layer_path = joinpath(outdir, "runtime_inner_hint_layers_$(spec.name)_$(stamp).csv")
     density_backend_breakdown_path = joinpath(outdir, "runtime_density_backend_breakdown_$(spec.name)_$(stamp).csv")
     report_path = joinpath(outdir, "runtime_report_$(spec.name)_$(stamp).md")
     hw = _runtime_hardware_snapshot()
-    inner_hint_layer_df = _inner_hint_layer_report_df(spec, hw)
     plot_paths = generate_runtime_plots(
         outdir,
         spec,
@@ -138,7 +118,6 @@ function main()
         entry_duration_summary_df;
         split_gate_df=split_gate_df,
         multirate_gate_df=multirate_gate_df,
-        inner_hint_layer_df=inner_hint_layer_df,
         density_backend_breakdown_df=density_backend_breakdown_df
     )
 
@@ -183,7 +162,6 @@ function main()
     CSV.write(entry_duration_summary_path, entry_duration_summary_df)
     CSV.write(stage_timing_path, stage_timing_df)
     CSV.write(hardware_info_path, hardware_info_df)
-    CSV.write(inner_hint_layer_path, inner_hint_layer_df)
     CSV.write(density_backend_breakdown_path, density_backend_breakdown_df)
     write_report(
         report_path,
@@ -200,8 +178,6 @@ function main()
         multirate_gate_csv_path=multirate_gate_csv_path,
         multirate_gate_report_path=multirate_gate_report_path,
         stage_timing_df=stage_timing_df,
-        inner_hint_layer_df=inner_hint_layer_df,
-        inner_hint_layer_csv_path=inner_hint_layer_path,
         density_backend_breakdown_df=density_backend_breakdown_df,
         density_backend_breakdown_csv_path=density_backend_breakdown_path,
         entry_duration_summary_csv_path=entry_duration_summary_path
@@ -220,7 +196,6 @@ function main()
     println("Entry-duration-sweep summary: $entry_duration_summary_path")
     println("Stage timing: $stage_timing_path")
     println("Hardware info: $hardware_info_path")
-    println("Inner hint layers: $inner_hint_layer_path")
     println("Density backend breakdown: $density_backend_breakdown_path")
     if !(split_gate_df === nothing)
         pass_count = (:pass_all in names(split_gate_df)) ? count(Bool.(split_gate_df.pass_all)) : 0
@@ -241,12 +216,6 @@ function main()
     end
     if !(multirate_gate_report_path === nothing)
         println("Multirate rollout gate report: $(multirate_gate_report_path)")
-    end
-    if outer_route_state.persist
-        println(
-            "Outer-route state cache: $(outer_route_state_saved.path) " *
-            "(rows_saved=$(outer_route_state_saved.rows), signatures=$(outer_route_state_saved.signatures))"
-        )
     end
     println("Plots generated: $(length(plot_paths))")
     println("Report: $report_path")

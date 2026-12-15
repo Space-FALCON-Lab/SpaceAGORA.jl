@@ -9,6 +9,7 @@ using StaticArrays
 using DataFrames
 using TOML
 using SpaceAGORA
+include(joinpath(@__DIR__, "..", "helpers", "withenv_plan.jl"))
 using SpaceAGORA.TelemetryVerification: make_example_config
 
 const SM = SpaceAGORA.SimulationModel
@@ -564,7 +565,7 @@ end
     end
     @test_throws ArgumentError SpaceAGORA.run_simulation(engine_args(sc; mission_time=1.0, solver_mode=:split_imex))
     # forced flat route
-    withenv("SPACEAGORA_RHS_EXECUTION_MODE" => "flat") do
+    SpaceAGORA.ParallelProfiles.with_forced_plan(; rhs_mode=:flat_constellation_effector_queue) do
         @test_throws ArgumentError SpaceAGORA.run_simulation(engine_args(sc; mission_time=1.0))
     end
     # robot arm on the same spacecraft
@@ -633,7 +634,7 @@ end
     sc2, _ = rigid_sc(b -> [SM.CompliantAttachment(; model=chain_build(n=3, deflect=false), link=b, mount_point=(0.5, 0.0, 0.0))]; ic=ic2)
     two = engine_args([sc1, sc2]; mission_time=5.0, data_rate=1.0, effectors=(SM.InverseSquaredGravityModel(),), solver_mode=:tsit5, tol=tight_tolerances(dt_max=0.05, rel=1e-10))
     for mode in ("auto", "serial", "satellite")
-        r = withenv("SPACEAGORA_RHS_EXECUTION_MODE" => mode) do
+        r = SpaceAGORA.ParallelProfiles.with_forced_plan(; rhs_mode=plan_rhs_mode(mode)) do
             SpaceAGORA.run_simulation(two; return_results=true).table
         end
         @test "sc2_attachment_pose_21" in names(r)

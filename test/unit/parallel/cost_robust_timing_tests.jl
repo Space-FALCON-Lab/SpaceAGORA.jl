@@ -1,3 +1,4 @@
+using Random
 using Test
 using SpaceAGORA
 
@@ -118,4 +119,115 @@ end
     @timing_test cmp.wins_a > 0
     @timing_test cmp.wins_b > 0
     @timing_test 0.5 < cmp.median_ratio < 2.0
+end
+
+# ── Confidence-interval decisions ────────────────────────────────────────────
+#
+# Fabricated block times throughout: the rule's guarantees are about the noise
+# distribution, so they are checked against known noise, not against the clock.
+
+# Student t with 2 degrees of freedom: the heavy tail the sweep's timings have.
+student_t2(rng) = randn(rng) / sqrt(-log(rand(rng)))
+
+# One comparison through the production path. `pair_noise(rng)` is the
+# challenger-over-incumbent log ratio's noise for one pair; `theta` is the
+# true log ratio. The noise is drawn when a pair starts, so both blocks of the
+# pair see it. Returns the verdict.
+function ci_compare_fabricated(rng, theta, pair_noise; max_cost_ns = Inf)
+    calls = 0
+    e = 0.0
+    measure(arm) = begin
+        calls += 1
+        isodd(calls) && (e = pair_noise(rng))
+        return exp(arm == 2 ? theta + e : 0.0)
+    end
+    return PC.paired_ci_compare(measure, 10, max_cost_ns)[1]
+end
+
+const _CI_COMPARISONS = 2000
+
+function challenger_rate(theta, pair_noise)
+    rng = Random.Xoshiro(1)
+    picks = count(_ -> ci_compare_fabricated(rng, theta, pair_noise) === :challenger, 1:_CI_COMPARISONS)
+    return picks / _CI_COMPARISONS
+end
+
+# delta, plus three standard deviations of the observed rate.
+const _CI_SLACK = 3 * sqrt(PC.CALIBRATION_DELTA * (1 - PC.CALIBRATION_DELTA) / _CI_COMPARISONS)
+
+@testset "median_interval is the exact sign-test interval" begin
+    # P(Bin(8, 1/2) <= 0) * 2 = 2/256 <= 0.01 < 2 * 9/256: one rank off each end.
+    @test PC.median_interval(collect(1.0:8.0), 0.01) == (1.0, 8.0)
+    # 2 * 1/128 > 0.01: seven values exclude nothing at this level.
+    @test PC.median_interval(collect(1.0:7.0), 0.01) == (-Inf, Inf)
+    @test PC.median_interval(Float64[], 0.01) == (-Inf, Inf)
+    # The input order does not matter.
+    @test PC.median_interval([3.0, 1.0, 2.0, 8.0, 7.0, 5.0, 6.0, 4.0], 0.01) == (1.0, 8.0)
+end
+
+@testset "ci_verdict decides on the interval against zero and log(1 - epsilon)" begin
+    @test PC.ci_verdict(collect(range(-0.3, -0.01; length = 8))) === :challenger
+    # log(0.95) = -0.0513 is below every value: the challenger is not worse by
+    # more than epsilon, and not shown to be better.
+    @test PC.ci_verdict(collect(range(-0.04, 0.2; length = 8))) === :incumbent
+    @test PC.ci_verdict([-0.1, -0.1, -0.1, -0.1, 0.1, 0.1, 0.1, 0.1]) === :undecided
+end
+
+@testset "paired_ci_compare alternates ABBA" begin
+    arms = Int[]
+    measure(arm) = (push!(arms, arm); 1.0)
+    verdict, pairs = PC.paired_ci_compare(measure, 10, Inf)
+    @test arms[1:8] == [1, 2, 2, 1, 1, 2, 2, 1]
+    # Identical arms: certified at the first look, 8 pairs.
+    @test verdict === :incumbent
+    @test pairs == 8 && length(arms) == 16
+end
+
+@testset "a heavy-tailed A/A comparison picks the challenger at most delta of the time" begin
+    # Fails under a fixed 10% margin on one pair: P(0.1 * t2 < log(0.9)) ~ 0.2.
+    @test challenger_rate(0.0, rng -> 0.1 * student_t2(rng)) <= PC.CALIBRATION_DELTA + _CI_SLACK
+end
+
+@testset "a slower challenger is never picked" begin
+    @test challenger_rate(log(1.2), rng -> 0.1 * student_t2(rng)) == 0.0
+end
+
+@testset "a 7% gain the 10% margin rejected is captured" begin
+    # A margin rule pins this with probability ~ Phi((log 0.9 - log 0.93) / 0.02) = 0.05.
+    rate = challenger_rate(log(0.93), rng -> 0.02 * randn(rng))
+    @test rate >= 1 - PC.CALIBRATION_DELTA - _CI_SLACK
+end
+
+@testset "a regime shared by both blocks of a pair cancels" begin
+    # Each block carries its own small noise; the 1.0 / 1.3 regime multiplies
+    # both blocks of the pair and so drops out of their ratio.
+    rng = Random.Xoshiro(1)
+    picked = 0
+    for _ in 1:_CI_COMPARISONS
+        regime = 0.0
+        calls = 0
+        measure(arm) = begin
+            calls += 1
+            isodd(calls) && (regime = rand(rng) < 0.25 ? log(1.3) : 0.0)
+            return exp(regime + 0.02 * randn(rng))
+        end
+        picked += PC.paired_ci_compare(measure, 10, Inf)[1] === :challenger
+    end
+    @test picked / _CI_COMPARISONS <= PC.CALIBRATION_DELTA + _CI_SLACK
+end
+
+@testset "the cost budget ends a comparison undecided" begin
+    pair_cost_ns = 10 * (100.0 + 100.0)
+    verdict, pairs = PC.paired_ci_compare(_ -> 100.0, 10, pair_cost_ns / 2)
+    @test verdict === :undecided && pairs == 1
+    # Enough budget for the first look: identical arms are certified there.
+    verdict, pairs = PC.paired_ci_compare(_ -> 100.0, 10, 8 * pair_cost_ns)
+    @test verdict === :incumbent && pairs == 8
+end
+
+@testset "an arm that cannot be measured loses at once" begin
+    @test PC.paired_ci_compare(arm -> arm == 2 ? Inf : 100.0, 10, Inf)[1] === :incumbent
+    @test PC.paired_ci_compare(arm -> arm == 1 ? Inf : 100.0, 10, Inf)[1] === :challenger
+    # Both unmeasurable: nothing to prefer, keep the incumbent.
+    @test PC.paired_ci_compare(_ -> Inf, 10, Inf)[1] === :incumbent
 end

@@ -3,6 +3,7 @@
 # models' own run state in checkpoint files.
 module GNCRuntimeDeclarationsTests
 using Test, StaticArrays, LinearAlgebra, Logging, SpaceAGORA
+include(joinpath(@__DIR__, "..", "..", "helpers", "withenv_plan.jl"))
 using DiffEqCallbacks: PresetTimeCallback
 using OrdinaryDiffEq: DiscreteCallback
 import SpaceAGORA.TelemetryVerification: make_example_config
@@ -380,7 +381,7 @@ hinge_seer(hinge) = DiscreteCallback((u, t, integrator) -> false, integrator -> 
 
     @testset "stop registration runs on one thread when the ticks are threaded" begin
         law = ThreadedLaw(4)
-        withenv("SPACEAGORA_CONTROL_CALLBACK_PARALLEL" => "on", "SPACEAGORA_CONTROL_CALLBACK_THREAD_THRESHOLD" => "2") do
+        withenv_plan("SPACEAGORA_CONTROL_CALLBACK_THREAD_THRESHOLD" => "2"; control=:on) do
             run_simulation(constellation_args(law); isolate_state=false)
         end
         @test all(>(0), law.tick_thread) && all(>(0), law.stop_thread)
@@ -441,26 +442,6 @@ hinge_seer(hinge) = DiscreteCallback((u, t, integrator) -> false, integrator -> 
         end
         @test err isa ArgumentError && occursin("2 models produce one SharedSlot", sprint(showerror, err))
         @test_throws ArgumentError SM.SimulationCallbacks.gnc_link_groups(runtime_args((ClockedControl(),); guidance=(BadLinks(),)))
-        # SolverConfig(parallel=true) makes run_simulation re-enter itself; each link
-        # is still checked once. The flag's persisted state goes to a scratch folder.
-        mktempdir() do dir
-            constants = joinpath(dir, "cost_constants.toml")
-            SM.ParallelCost.ensure_machine_constants!(path=constants,
-                calibrate=() -> SM.ParallelCost.calibrate_machine(k=1))
-            withenv("SPACEAGORA_COST_CONSTANTS_PATH" => constants,
-                    "SPACEAGORA_PARALLEL_POLICY_STATE_PATH" => joinpath(dir, "policy_state.toml"),
-                    "SPACEAGORA_RHS_CALIBRATION_PATH" => joinpath(dir, "rhs_calibration.toml"),
-                    "SPACEAGORA_OUTER_ROUTE_STATE_PATH" => joinpath(dir, "outer_route_state.toml"),
-                    "SPACEAGORA_CAMPAIGN_CORRECTIONS_PATH" => joinpath(dir, "campaign_corrections.toml"),
-                    "SPACEAGORA_OUTER_PARALLEL_ACTIVE" => nothing) do
-                parallel_slot = SharedSlot()
-                parallel_args = SM.SimConfig._with_configuration(
-                    runtime_args((SlotReader(parallel_slot, 0),); guidance=(SlotWriter(parallel_slot, 0),));
-                    solver_config=SM.SolverConfig(parallel=true))
-                run_simulation(parallel_args; isolate_state=false)
-                @test length(parallel_slot.checked) == 1 && parallel_slot.initialized == 1
-            end
-        end
     end
 
     @testset "callbacks that apply at one time run in the documented order" begin

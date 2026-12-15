@@ -9,8 +9,6 @@ using DiffEqBase
 using DiffEqCallbacks
 using LinearAlgebra
 using StaticArrays
-using SPICE
-using Dates
 using ...RuntimeServices: SPICE_LOCK, GRAM_LOCK, tracked_lock
 using ..SimulationModel: PlanetFrameEphemerisCache, rot
 using ..SimulationModel: ExternalPropagation
@@ -26,7 +24,7 @@ using ..ThrusterModels: BaseThrusterModel
 using ..DynamicEffectors: PlumeSurfaceInteraction
 using ..DynamicEffectors.AerodynamicEffectors: AerodynamicCoefficientConstant, AerodynamicCoefficientfM, AerodynamicCoefficientNoBallisticFlight
 using ..GravityEffectors: InverseSquaredJ2GravityModel, j2_secular_rates
-using ..AbstractTypes: AbstractPlanet, AbstractDensityModel
+using ..AbstractTypes: AbstractDensityModel
 using ..ConfigTypes: SaveData
 using ..SceneVisualization: link_pose_vector, link_pose_link_indices, arm_pose_vector, robot_arm_plan_for
 import ..ConfigTypes: GramTrackCache, VacuumPredictedGRAMCache, DensityQueryMemo, GramDensityPerturbationState
@@ -51,11 +49,11 @@ using ..InterLinkModels: LinkContext, PowerBeamLink, has_data_links
 using ..DynamicEffectors: eclipse_area_calc, MagneticTorqueRodModel, rod_field_body
 using ..DynamicEffectors: is_gravitational
 using ..ActuatorFaults: has_faults, faulted_levels, refresh_faults!, fault_edge, resolve_faults!
-using ..Sensors: SensorTruth, sensor_measure, sensor_requirements, sensor_period_s, initialize_sensor!, sensor_needs_specific_force
+using ..Sensors: SensorTruth, sensor_measure, sensor_requirements, initialize_sensor!, sensor_needs_specific_force
 using ..SensorMounting: SensorMounting, mounted_sensors, reset_sensors!
 using ..ActuatorMounting: actuator_context
 using ..TerrainModels: AbstractTerrainModel, DEMTerrainModel, terrain_radius
-using ..ControlHooks: _edg_heat_states, _edg_heat_boundary_distance, _edg_heat_boundary_vertical_speed, _edg_capture_entry_heat!, _edg_capture_exit_heat!, _edg_reconcile_heat_boundary!
+using ..ControlHooks: _edg_heat_states, _edg_heat_boundary_distance, _edg_heat_boundary_vertical_speed, _edg_reconcile_heat_boundary!
 using ..GuidanceHooks: update_guidance!
 using ..NavigationHooks: update_navigation!
 using ..SimConfig: SimulationConfiguration, MissionOrbits

@@ -79,6 +79,81 @@ function _run_spaceagora_precompile_workload(; workspace::AbstractString=tempdir
     end
 end
 
+const _PRECOMPILE_SPICE_PATH = joinpath(dirname(@__DIR__), "data", "GRAMSuite.jl", "GRAM Suite 2.0", "SPICE")
+
+# A one-link spacecraft, as most propagation studies fly: the state vector's type
+# carries each spacecraft's link count, so the three-link spacecraft above
+# compiles nothing a one-link run can reuse.
+function _one_link_spacecraft(planet, ra_alt_m, rp_alt_m)
+    SM = SimulationModel
+    root = SM.Link(root=true, m=500.0, ref_area=12.0)
+    ic = SM.InitialCondition(ra=planet.Rp_e + ra_alt_m, rp=planet.Rp_e + rp_alt_m,
+                             i=35.0, ω=40.0, Ω=10.0, ν=10.0)
+    return SM.SpacecraftModel(SM.Joint[], [root], root, true, root.m, 0.0, root.inertia, 0, 0, ic, 1)
+end
+
+function _one_link_config(planet, spacecraft, effectors, density_model; ei_km, dt_max_orbit)
+    SM = SimulationModel
+    return SM.SimulationConfiguration(
+        simulation_settings=SM.SimulationSettings(results=false, verbose=false, generate_plots=false,
+                                                  normalize=false, save_csv=false),
+        mission_configuration=SM.MissionConfiguration(mission_type=SM.MissionTime, keplerian=true,
+                                                      mission_time=10.0, orientation_sim=false),
+        environment_model=SM.EnvironmentModel(planet=planet, EI=ei_km, density_model=density_model,
+            thermal_model=SM.MaxwellianHeat(thermal_accomodation_factor=1.0, planet=planet),
+            topography=false, wind=false),
+        dynamics_model=SM.DynamicsModel([spacecraft], effectors),
+        guidance_model=SM.GuidanceModel(guidance_effectors=(), guidance_rates=Float64[]),
+        navigation_model=SM.NavigationModel(navigation_effectors=(), navigation_rates=Float64[]),
+        control_model=SM.ControlModel(control_effectors=(), control_rates=Float64[]),
+        initial_time=SM.InitialTime(year=2020, month=1, day=1, hour=0, minute=0, second=0.0),
+        integration_tolerances=SM.IntegrationTolerances(reltol_orbit=1e-9, abstol_orbit=1e-9,
+                                                        dt_max_orbit=dt_max_orbit),
+    )
+end
+
+# The SPICE-ephemerides configurations most first solves start from, one
+# spacecraft each, solved for 10 s with the automatic stiff-switching solver:
+# Earth degree-50 gravity in vacuum, with SRP and Sun/Moon third body, and with
+# drag in an exponential atmosphere (inside and outside the entry interface),
+# and Mars drag passes. Every distinct effector tuple, density model, planet and
+# solver is its own specialization of the whole solve, compiled for 10-22 s on
+# first use. These need the SPICE kernels from the GRAMSuite.jl checkout, so the
+# workload skips them where that checkout is absent; the image then simply lacks
+# them, as before.
+function _run_spice_precompile_workload()
+    isdir(_PRECOMPILE_SPICE_PATH) || return nothing
+    SM = SimulationModel
+    earth = SM.Earth("", _PRECOMPILE_SPICE_PATH)
+    mars = SM.Mars("", _PRECOMPILE_SPICE_PATH)
+    harmonics = SM.GravitationalHarmonicsModel(
+        50, 50, joinpath(dirname(@__DIR__), "data", "planets", "gravity", "EarthGGM05C.csv"), earth)
+    nbody = SM.NBodyGravityModel(body_names=("Sun", "Moon"), primary_body_name="Earth", planet=earth)
+    leo = _one_link_spacecraft(earth, 550e3, 500e3)
+    configs = (
+        _one_link_config(earth, leo, (harmonics,), SM.NoAtmosphereModel(); ei_km=120.0, dt_max_orbit=20.0),
+        _one_link_config(earth, leo, (harmonics, SM.SolarRadiationPressureModel(1.2, 12.0), nbody),
+                         SM.NoAtmosphereModel(); ei_km=120.0, dt_max_orbit=20.0),
+        _one_link_config(earth, leo, (harmonics, SM.AerodynamicCoefficientfM()),
+                         SM.ExponentialAtmosphereModel(earth); ei_km=120.0, dt_max_orbit=20.0),
+        _one_link_config(earth, leo, (harmonics, SM.AerodynamicCoefficientfM()),
+                         SM.ExponentialAtmosphereModel(earth); ei_km=600.0, dt_max_orbit=5.0),
+        _one_link_config(mars, _one_link_spacecraft(mars, 4500e3, 135e3),
+                         (SM.InverseSquaredGravityModel(), SM.AerodynamicCoefficientfM()),
+                         SM.ExponentialAtmosphereModel(mars); ei_km=160.0, dt_max_orbit=1.0),
+    )
+    engine_config = simulation_engine_config_from_env(
+        merge(_SPACEAGORA_PRECOMPILE_ENV, Dict("SPACEAGORA_SOLVER_MODE" => "auto_stiff")))
+    mktempdir() do tmp
+        cd(tmp) do
+            for args in configs
+                run_simulation(engine_config, args)
+            end
+        end
+    end
+    return nothing
+end
+
 # `_warm_campaign_dispatchers` (SimulationCampaigns, monte_carlo.jl) calls the
 # low-level Monte Carlo dispatchers directly, never through `run_monte_carlo`,
 # so the campaign-level allocation above them (the earned dispatcher) would
@@ -105,7 +180,9 @@ Clear every module-level cache that records a fact about the process or host
 it was filled in: the machine topology (cores, affinity, cgroup quota and
 memory limit, and the `SPACEAGORA_CORE_BUDGET` / `SPACEAGORA_PHYSICAL_CORES`
 overrides read when it was filled), the RHS calibration machine label and its
-loaded store, and the native-lock counters with the time their window started.
+loaded store, the native-lock counters with the time their window started,
+the gravity-harmonics model cache (keyed by planet `objectid`), and whether the
+pass-density log variable was set.
 
 A `const` cache filled during precompilation is serialized into the pkgimage
 and served, unchanged, to every process that loads it: a container image built
@@ -133,6 +210,13 @@ function _reset_process_local_state!()::Nothing
     end
     SE._SINGLE_THREAD_NOTED[] = false
     SE._clear_ephemeris_reuse_cache!()
+    # Keyed by the planet's `objectid`, which means nothing in another process.
+    PE = SimulationModel.DynamicEffectors.PerturbationEffectors
+    lock(PE._HARMONICS_MODEL_CACHE_LOCK) do
+        empty!(PE._HARMONICS_MODEL_CACHE)
+    end
+    # Records whether SPACEAGORA_PASS_DENSITY_LOG was set when first checked.
+    SimulationModel.SimulationCallbacks._PASS_LOG_STATE[] = 0
 
     PPol = SimulationModel.ParallelPolicy
     PPol._MULTIBODY_MODE_CACHE[] = nothing
@@ -140,7 +224,6 @@ function _reset_process_local_state!()::Nothing
 
     SC = SimulationCampaigns
     SC._GC_DEBT[] = false
-    SC._POOL_PROBE_DONE[] = false
 
     RuntimeServices.reset_native_lock_stats!()
     return nothing
@@ -149,6 +232,7 @@ end
 @setup_workload begin
     @compile_workload begin
         _run_spaceagora_precompile_workload()
+        _run_spice_precompile_workload()
         _warm_campaign_entry()
         # The Monte Carlo dispatchers compile on their first campaign in a
         # process: the job channel, the feeders and local consumers of the mixed

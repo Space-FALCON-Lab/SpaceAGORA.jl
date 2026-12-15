@@ -161,14 +161,8 @@ function _check_gnc_model(model, kind::Symbol, fixture::ConformanceFixture, spac
     copy_gap = _model_run_difference(original, base)
     seed_gap = _model_run_difference(seeded...)
     runs = [
-        _check(:repeatable_run, since, repeat_gap === nothing,
-            "two runs of the fixture with isolate_state=true differ: $(repeat_gap)"),
-        _check(:deepcopy_equivalent, since, copy_gap === nothing,
-            "a run of the model itself (isolate_state=false) and a run of its deep copy (isolate_state=true) " *
-            "differ: $(copy_gap)"),
-        _check(:global_rng_independent, since, seed_gap === nothing,
-            "runs with the global random number generator seeded 1 and 2 differ: $(seed_gap); draw random " *
-            "numbers only from a stream the engine supplies, never from rand() or Random.default_rng()"),
+        _determinism_checks(since, repeat_gap, copy_gap, seed_gap; subject="model",
+            rng_hint="draw random numbers only from a stream the engine supplies, never from rand() or Random.default_rng()")...,
         concurrency,
     ]
     checks = if kind === :control_model

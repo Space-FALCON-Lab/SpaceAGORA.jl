@@ -8,6 +8,7 @@ module SimConfig
     using ..SchedulingPolicies: SchedulingPolicyModel, SemimajorAxisRatePolicy, AbstractSchedulingPolicy
     using ..EphemeridesModels: SpiceEphemeridesModel
     using ..Planets: Earth
+    import ...ParallelProfiles
 
     include("run_settings.jl")
     include("solver_settings.jl")

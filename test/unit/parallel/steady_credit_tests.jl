@@ -36,7 +36,4 @@ end
         @test length(mixed) == 8 && all(s -> isfinite(s.finished_ns), mixed)
         @test SCamp.steady_per_sample_s(SCamp.MonteCarloResult(mixed, 0.01, 2)) >= 0.0
     end
-    # A re-indexed sample keeps its stamp.
-    s = SCamp._reindexed_sample(serial[1], 42)
-    @test s.index == 42 && s.finished_ns == serial[1].finished_ns
 end

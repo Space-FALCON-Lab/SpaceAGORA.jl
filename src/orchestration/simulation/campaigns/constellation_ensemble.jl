@@ -196,7 +196,7 @@ function _validate_ensemble_uncoupled(args::SimulationConfiguration, allow_gnc_e
 end
 
 """
-    run_constellation_ensemble(args::SimulationConfiguration; threads=1, fail_fast=false,
+    run_constellation_ensemble(args::SimulationConfiguration; fail_fast=false,
                                allow_gnc_effectors=false, merge_results=false,
                                run_kwargs...) -> MonteCarloResult or ConstellationEnsembleResult
 
@@ -222,35 +222,30 @@ earlier, `sat_1_id_1`) resumes from that folder and keeps writing to it.
 
 # Parallel execution
 
-When `args.solver_config` is `SolverConfig(parallel=true)`, the ensemble lets the
-predictive planner choose serial, threaded or process-worker execution for its
-members, under the flag's settings for the duration of the call:
+The ensemble starts its members on threads and adds process workers only when
+the remaining work earns their startup, exactly as [`run_monte_carlo`](@ref)
+does; with one member or one thread and no worthwhile pool it runs serially:
 
 ```julia
-args = SimulationConfiguration(...; solver_config=SolverConfig(parallel=true))
 result = run_constellation_ensemble(args; return_solution=true)
 solutions = [sample.value for sample in result.successful]
 ```
 
-The flag chooses the worker count itself, so combining it with an integer `threads`
-throws an `ArgumentError`. Without the flag the ensemble is serial unless `threads`
-gives a fixed number of worker tasks, exactly as in [`run_monte_carlo`](@ref); Julia
-must be started with at least that many threads. While more than one worker is active
-the runner sets `SPACEAGORA_OUTER_PARALLEL_ACTIVE=1` so inner thread policies yield to
-the outer split, and an ensemble started inside another campaign's worker yields to
-the enclosing split.
+The `threads` keyword was removed. It is still accepted: it is ignored, with a
+one-time warning. While more than one worker is active the runner declares an
+outer split so inner thread policies yield to it, and an ensemble started inside
+another campaign's worker yields to the enclosing split.
 
 Isolation: when more than one worker is active, each member solves a `deepcopy` of its
 configuration taken inside its worker task, because model state such as
 `environment_model.planet.L_PI` is mutated during a solve and must never be shared
 between concurrent members. The copy replaces (not adds to) `run_simulation`'s own
 `isolate_state` copy, so the total cost matches a plain isolated run; an explicit
-`isolate_state=false` is ignored under parallel execution. With `threads=1` the
-keyword is forwarded to [`run_simulation`](@ref) unchanged.
+`isolate_state=false` is ignored under parallel execution.
 
-`threads=:auto`, `route_state` and `route_tuning` drive the internal routing machinery
-the benchmark harness measures (see `SpaceAGORA.ParallelProfiles`); they are not the
-supported way to parallelize an ensemble.
+`route_tuning` drives the internal routing machinery the benchmark harness
+measures (see `SpaceAGORA.ParallelProfiles`); it is not needed to parallelize an
+ensemble.
 
 The configuration must be uncoupled: `interlink_model` must be `nothing`, and configuration-level guidance, navigation, and control
 effector tuples must be empty, because effectors that coordinate several satellites cannot
@@ -305,11 +300,10 @@ Remaining keyword arguments are forwarded to [`run_simulation`](@ref) (for examp
 """
 function run_constellation_ensemble(
     args::SimulationConfiguration;
-    threads::Union{Nothing, Integer, Symbol}=nothing,
+    threads=nothing,
     fail_fast::Bool=false,
     allow_gnc_effectors::Bool=false,
     merge_results::Bool=false,
-    route_state::Union{Nothing, OuterRouteState}=nothing,
     route_tuning::Union{Nothing, OuterRouteTuning}=nothing,
     run_kwargs...
 )
@@ -343,70 +337,35 @@ function run_constellation_ensemble(
         for (idx, sc) in enumerate(spacecraft)
     ]
 
-    # SolverConfig(parallel=true) on the members: the whole ensemble runs under
-    # the flag's scope with the planner choosing the route (threads=:auto).
-    parallel = _campaign_parallel_flag(member_configs)
-    threads_resolved = _campaign_threads(threads, parallel, "run_constellation_ensemble")
-    run_members() = _run_constellation_members(args, member_configs, threads_resolved, fail_fast,
-                                               route_state, route_tuning, run_kwargs, merge_results)
-    campaign = parallel ? SimulationEngine._with_parallel_flag(run_members, true) : run_members()
+    warn_removed_campaign_keywords("run_constellation_ensemble", nothing, threads)
+    SimulationEngine._note_single_thread_once()
+    ParallelProfiles.warn_removed_env_once()
+    campaign = _run_constellation_members(args, member_configs, fail_fast,
+                                          route_tuning, run_kwargs, merge_results)
     merge_results || return campaign
     return _constellation_ensemble_result(args, member_configs, campaign)
 end
 
-function _run_constellation_members(args::SimulationConfiguration, member_configs, threads, fail_fast::Bool,
-                                    route_state, route_tuning, run_kwargs, merge_results::Bool=false)
-    if threads isa Symbol
-        threads === :auto || throw(ArgumentError(
-            "run_constellation_ensemble threads must be a positive integer or :auto; got :$(threads)."
-        ))
-        # The bandit may route this campaign to threaded execution, so members
-        # must be isolated exactly as in the fixed-thread parallel path below:
-        # a per-member deepcopy inside the worker replaces run_simulation's own
-        # isolate_state copy (cost-equivalent when the route is serial, required
-        # when it is threaded).
-        adaptive_kwargs = Dict{Symbol, Any}(pairs(run_kwargs))
-        adaptive_kwargs[:isolate_state] = false
-        run_member_isolated = idx -> _constellation_member_run(
-            deepcopy(member_configs[idx]), adaptive_kwargs, merge_results
-        )
-        # Each ensemble member propagates one satellite, so the routed workload
-        # is single-sat per sample regardless of the constellation size.
-        features = campaign_route_features(args; samples=length(member_configs), n_sats=1)
-        state = route_state === nothing ? campaign_outer_route_state() : route_state
-        tuning = route_tuning === nothing ? _campaign_route_tuning() : route_tuning
-        return _run_campaign_adaptive(
-            run_member_isolated,
-            1:length(member_configs);
-            fail_fast=fail_fast,
-            features=features,
-            state=state,
-            tuning=tuning
-        )
-    end
-    if !(route_state === nothing && route_tuning === nothing)
-        throw(ArgumentError(
-            "run_constellation_ensemble route_state/route_tuning are only consulted with threads=:auto."
-        ))
-    end
-    spec = MonteCarloSpec(seeds=1:length(member_configs), threads=threads, fail_fast=fail_fast)
-    worker_count = min(spec.threads, length(member_configs))
-
-    if worker_count > 1
-        # Member splits alias the parent's environment/GNC models, and solves mutate
-        # model state (for example planet.L_PI in the planet-frame callback). Copy per
-        # member inside the worker so concurrent members share nothing, and disable
-        # run_simulation's own isolate_state copy so isolation is paid exactly once.
-        parallel_kwargs = Dict{Symbol, Any}(pairs(run_kwargs))
-        parallel_kwargs[:isolate_state] = false
-        run_member = idx -> _constellation_member_run(
-            deepcopy(member_configs[idx]), parallel_kwargs, merge_results
-        )
-        return withenv("SPACEAGORA_OUTER_PARALLEL_ACTIVE" => "1") do
-            run_monte_carlo(run_member, spec)
-        end
-    end
-
-    run_member = idx -> _constellation_member_run(member_configs[idx], run_kwargs, merge_results)
-    return run_monte_carlo(run_member, spec)
+function _run_constellation_members(args::SimulationConfiguration, member_configs, fail_fast::Bool,
+                                    route_tuning, run_kwargs, merge_results::Bool=false)
+    # The planner may route this campaign to threaded execution, so members must
+    # be isolated: a per-member deepcopy inside the worker replaces
+    # run_simulation's own isolate_state copy (cost-equivalent when the route is
+    # serial, required when it is threaded).
+    adaptive_kwargs = Dict{Symbol, Any}(pairs(run_kwargs))
+    adaptive_kwargs[:isolate_state] = false
+    run_member_isolated = idx -> _constellation_member_run(
+        deepcopy(member_configs[idx]), adaptive_kwargs, merge_results
+    )
+    # Each ensemble member propagates one satellite, so the routed workload
+    # is single-sat per sample regardless of the constellation size.
+    features = campaign_route_features(args; samples=length(member_configs), n_sats=1)
+    tuning = route_tuning === nothing ? _campaign_route_tuning() : route_tuning
+    return _run_campaign_adaptive(
+        run_member_isolated,
+        1:length(member_configs);
+        fail_fast=fail_fast,
+        features=features,
+        tuning=tuning
+    )
 end

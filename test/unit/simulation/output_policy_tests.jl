@@ -22,7 +22,7 @@ function configuration(directory; results=true, save_csv=true, save_scene=false)
         dynamic_effectors=(InverseSquaredJ2GravityModel(),),
         density_model=NoAtmosphereModel(), ephemerides_model=SimpleEphemeridesModel(),
         orientation_sim=false, keplerian=true, verbose=false, results,
-        results_directory=directory, solver_config=SolverConfig(solver_mode=:tsit5, parallel=false))
+        results_directory=directory, solver_config=SolverConfig(solver_mode=:tsit5))
     settings = config.simulation_settings
     fields = fieldnames(typeof(settings))
     values = NamedTuple{fields}(map(n -> getfield(settings, n), fields))

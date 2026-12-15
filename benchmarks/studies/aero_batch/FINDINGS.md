@@ -58,9 +58,9 @@ atmosphere model nor the locking around native GRAM.
 Both pre-passes run on the flat constellation route. With a thread budget of
 one, the automatic route can still choose a stack made only of pre-pass
 effectors, through `_rhs_all_prepass_effectors`, once there are at least
-`flat_min_sats` spacecraft; it starts no worker team. An explicit
-`SPACEAGORA_RHS_EXECUTION_MODE=flat` request at that budget follows its own
-fallback rules. An fM model with per-link atmosphere does not count as a
+`flat_min_sats` spacecraft; it starts no worker team. A forced
+`rhs_mode=:flat_constellation_effector_queue` plan at that budget follows its
+own fallback rules. An fM model with per-link atmosphere does not count as a
 pre-pass effector.
 
 ## Validation and measurement

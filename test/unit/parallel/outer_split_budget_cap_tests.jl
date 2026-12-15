@@ -1,6 +1,7 @@
 using Test
 using SpaceAGORA
 
+include(joinpath(@__DIR__, "..", "..", "helpers", "withenv_plan.jl"))
 # An outer split caps an inherited inner thread budget; it does not obey it.
 #
 # `SPACEAGORA_INNER_THREAD_BUDGET` used to outrank the split's own share
@@ -9,7 +10,7 @@ using SpaceAGORA
 # written by something that did not know how many samples would run beside
 # each other, and the split is the only thing that does. Honoring a whole-pool
 # budget under a W-wide split hands each of W concurrent samples the whole
-# pool -- the overstatement `outer_split_env_pairs` is documented to prevent --
+# pool -- the overstatement `with_outer_split_share` is documented to prevent --
 # and nothing downstream can see it, because the route and the width are both
 # still right.
 #
@@ -52,15 +53,26 @@ const PPolCap = SpaceAGORA.SimulationModel.ParallelPolicy
     end
 end
 
-@testset "outer_split_env_pairs caps a wider inherited budget" begin
+@testset "an outer split caps a wider inherited budget" begin
     n = Base.Threads.nthreads()
-    withenv("SPACEAGORA_INNER_THREAD_BUDGET" => string(max(2, 4 * n))) do
-        pairs = Dict(SCampCap.outer_split_env_pairs(8))
-        @test pairs["SPACEAGORA_OUTER_PARALLEL_ACTIVE"] == "1"
-        # Pre-fix this key was absent, leaving every concurrent sample on the
-        # inherited whole-pool budget.
-        @test haskey(pairs, "SPACEAGORA_INNER_THREAD_BUDGET")
-        @test pairs["SPACEAGORA_INNER_THREAD_BUDGET"] == string(max(1, fld(n, 8)))
+    withenv_plan("SPACEAGORA_INNER_THREAD_BUDGET" => string(max(2, 4 * n))) do
+        view = SCampCap.with_outer_split_share(SCampCap.split_share(8)) do
+            (outer = PPolCap.outer_parallel_active(), budget = PPolCap.effective_inner_thread_budget())
+        end
+        @test view.outer
+        # Pre-fix every concurrent sample stayed on the inherited whole-pool budget.
+        @test view.budget == max(1, fld(n, 8))
+    end
+end
+
+@testset "a nested split keeps the narrower budget of the splits around it" begin
+    withenv("SPACEAGORA_INNER_THREAD_BUDGET" => nothing) do
+        budget = SCampCap.with_outer_split_share(2) do
+            SCampCap.with_outer_split_share(8) do
+                PPolCap.effective_inner_thread_budget()
+            end
+        end
+        @test budget == min(2, Base.Threads.nthreads())
     end
 end
 
@@ -73,17 +85,15 @@ end
         share = max(1, fld(n, 2))
         # An inherited budget wider than the split can afford. Pre-fix every
         # sample resolved to `n`; post-fix none exceeds its share.
-        withenv("SPACEAGORA_INNER_THREAD_BUDGET" => string(4 * n),
-                "SPACEAGORA_OUTER_PARALLEL_ACTIVE" => nothing) do
-            r = SCampCap.run_monte_carlo(probe, 1:4; threads = 2)
+        withenv_plan("SPACEAGORA_INNER_THREAD_BUDGET" => string(4 * n)) do
+            r = SCampCap.run_monte_carlo(probe, SCampCap.MonteCarloSpec(seeds = 1:4, threads = 2))
             @test all(s -> s.value == share, r.samples)
             # Scoped to the dispatch: what the caller set is restored.
             @test ENV["SPACEAGORA_INNER_THREAD_BUDGET"] == string(4 * n)
         end
         # A narrower inherited budget is still honored.
-        withenv("SPACEAGORA_INNER_THREAD_BUDGET" => "1",
-                "SPACEAGORA_OUTER_PARALLEL_ACTIVE" => nothing) do
-            r = SCampCap.run_monte_carlo(probe, 1:4; threads = 2)
+        withenv_plan("SPACEAGORA_INNER_THREAD_BUDGET" => "1") do
+            r = SCampCap.run_monte_carlo(probe, SCampCap.MonteCarloSpec(seeds = 1:4, threads = 2))
             @test all(s -> s.value == 1, r.samples)
         end
     end
@@ -100,18 +110,12 @@ end
             harmonics_degree = 50, density_family = "exponential",
             dynamic_effector_count = 2, montecarlo_samples = 8,
         )
-        state = PPro.OuterRouteState()
         probe = seed -> (budget = PPolCap.effective_inner_thread_budget(),
                          outer = PPolCap.outer_parallel_active())
-        withenv("SPACEAGORA_PARALLEL_POLICY_V2" => "1",
-                # One process worker withdraws the process route, so this
+        withenv_plan(# One process worker withdraws the process route, so this
                 # exercises the threads route the collapse was observed on.
-                "SPACEAGORA_PERF_PROCS" => "1",
-                "SPACEAGORA_OUTER_PARALLEL_ACTIVE" => nothing,
-                "SPACEAGORA_INNER_THREAD_BUDGET" => string(4 * n),
-                "SPACEAGORA_OUTER_ROUTE_STATE_PATH" => tempname()) do
-            r = SCampCap.run_monte_carlo(probe, collect(1:8); threads = :auto,
-                                         route_features = features, route_state = state)
+                "SPACEAGORA_PERF_PROCS" => "1", "SPACEAGORA_INNER_THREAD_BUDGET" => string(4 * n)) do
+            r = SCampCap.run_monte_carlo(probe, collect(1:8); route_features = features)
             @test all(s -> s.value.outer, r.samples)
             # Whatever width the router picked, no sample may claim more than
             # the pool divided by the number of samples running beside it.

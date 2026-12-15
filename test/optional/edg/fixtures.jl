@@ -30,5 +30,5 @@ function missing_provider_configuration(directory)
         guidance_model=GuidanceModel((guidance,), [1/3]),
         control_model=ControlModel((control,), [1/3]),
         initial_time=InitialTime(year=2024, month=1, day=1),
-        solver_config=SolverConfig(solver_mode=:tsit5, parallel=false))
+        solver_config=SolverConfig(solver_mode=:tsit5))
 end

@@ -132,9 +132,8 @@ function main()
     mode = ppc_mode_specs()[TBC_MODE]
     cfg = PPCConfig(profile="full", solver_mode=TBC_SOLVER)
     envpairs = copy(ppc_mode_env_pairs(mode, cfg; outer_tasks=1))
-    if TBC_RHS != "auto"
-        push!(envpairs, "SPACEAGORA_RHS_EXECUTION_MODE" => TBC_RHS)
-    end
+    # A pinned RHS plan is a forced plan field, not a variable.
+    rhs_forced = TBC_RHS == "auto" ? (;) : (rhs_mode=PPC_RHS_MODE_SYMBOLS[TBC_RHS],)
 
     @printf("host=%s threads=%d N=%d mission=%.0fs solver=%s rhs_mode=%s parallel_mode=%s\n",
             gethostname(), Threads.nthreads(), TBC_N, TBC_MISSION, TBC_SOLVER, TBC_RHS, TBC_MODE)
@@ -142,7 +141,7 @@ function main()
     flush(stdout)
 
     for v in TBC_VARIANTS
-        withenv(envpairs...) do
+        ppc_with_envpairs(mode, envpairs; outer_tasks=1, rhs_forced...) do
             tbc_solve(v, 10.0)
         end
     end
@@ -150,7 +149,7 @@ function main()
 
     rows = Dict{String, Vector{NamedTuple}}()
     for rep in 1:TBC_REPEATS, v in TBC_VARIANTS
-        r = withenv(envpairs...) do
+        r = ppc_with_envpairs(mode, envpairs; outer_tasks=1, rhs_forced...) do
             tbc_solve(v, TBC_MISSION)
         end
         if !isempty(TBC_DUMP)
@@ -193,7 +192,7 @@ function main()
         for v in TBC_VARIANTS
             Profile.clear()
             Profile.init(n = 20_000_000, delay = 0.0005)
-            withenv(envpairs...) do
+            ppc_with_envpairs(mode, envpairs; outer_tasks=1, rhs_forced...) do
                 @profile tbc_solve(v, TBC_MISSION)
             end
             tag = "$(v)_$(TBC_N)sat_$(round(Int, TBC_MISSION))s_$(TBC_SOLVER)_$(TBC_RHS)"

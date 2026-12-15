@@ -48,7 +48,8 @@ function main()
     for case in AB_CASES
         dir = mktempdir()
         args = ab_config_with_outputs(case, dir)
-        withenv("SPACEAGORA_RHS_EXECUTION_MODE" => AB_RHS) do
+        forced = AB_RHS == "auto" ? (;) : (rhs_mode=PPC_RHS_MODE_SYMBOLS[AB_RHS],)
+        SpaceAGORA.ParallelProfiles.with_forced_plan(; forced...) do
             SimulationEngine.run_simulation(args; isolate_state=false)
         end
         csvs = String[]

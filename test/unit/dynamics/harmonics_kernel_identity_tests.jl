@@ -20,6 +20,7 @@ using StaticArrays
 using LinearAlgebra
 using Random
 using SpaceAGORA
+include(joinpath(@__DIR__, "..", "..", "helpers", "withenv_plan.jl"))
 using SpaceAGORA.SimulationModel
 
 const SM_HKI = SpaceAGORA.SimulationModel
@@ -161,11 +162,7 @@ function hki_run(args, mode::String)
         SaveField(:vel, (u, t, int) -> [SVector{3, Float64}(sc.vel) for sc in u.sc]; per_satellite=true),
     ]
     recorder = TrajectoryRecorder(args; save_fields=fields)
-    result = withenv(
-        "SPACEAGORA_RHS_EXECUTION_MODE" => mode,
-        "SPACEAGORA_PARALLEL_POLICY_PERSISTENT_HINTS" => "0",
-        "SPACEAGORA_PARALLEL_POLICY_STATE_PERSIST" => "0",
-    ) do
+    result = SpaceAGORA.ParallelProfiles.with_forced_plan(; rhs_mode=plan_rhs_mode(mode)) do
         run_simulation(
             args; return_solver_metadata=true, return_solution=true, visualization=false,
             extra_callbacks=(get_trajectory_recorder_callback(recorder),),

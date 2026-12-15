@@ -58,8 +58,8 @@ function run_entry_duration_sweep(spec::ProfileSpec, cases::Vector{BenchmarkCase
         end
 
         if !isempty(thread_indices)
-            for (env_pairs, payload) in _thread_plan_groups(selected, thread_indices, :threads)
-                withenv(env_pairs...) do
+            for (in_plan, payload) in _thread_plan_groups(selected, thread_indices, :threads)
+                in_plan() do
                     Threads.@threads for j in eachindex(payload)
                         idx, _ = payload[j]
                         local_rows, local_logs = measure_entry_duration_scenario(
@@ -122,8 +122,8 @@ function run_entry_duration_sweep(spec::ProfileSpec, cases::Vector{BenchmarkCase
         scenario_logs = Vector{Vector{String}}(undef, length(selected))
         thread_indices, serial_indices = _split_threadsafe_indices(selected, collect(eachindex(selected)))
 
-        for (env_pairs, payload) in _thread_plan_groups(selected, thread_indices, :threads)
-            withenv(env_pairs...) do
+        for (in_plan, payload) in _thread_plan_groups(selected, thread_indices, :threads)
+            in_plan() do
                 Threads.@threads for j in eachindex(payload)
                     idx, _ = payload[j]
                     local_rows, local_logs = measure_entry_duration_scenario(

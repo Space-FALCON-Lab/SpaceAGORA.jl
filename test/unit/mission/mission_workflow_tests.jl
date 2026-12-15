@@ -20,7 +20,7 @@ function configuration(; duration_s=30.0)
         dynamic_effectors=(InverseSquaredJ2GravityModel(),),
         density_model=NoAtmosphereModel(), ephemerides_model=SimpleEphemeridesModel(),
         orientation_sim=false, keplerian=true, verbose=false, results=false,
-        solver_config=SolverConfig(solver_mode=:tsit5, parallel=false))
+        solver_config=SolverConfig(solver_mode=:tsit5))
 end
 
 function with_settings(config; kwargs...)

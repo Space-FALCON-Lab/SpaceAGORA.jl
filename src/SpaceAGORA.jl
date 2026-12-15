@@ -348,15 +348,15 @@ export RetainedPathRPOPlanner
 
 ## 2. Bring needed names from package modules into the scope of SpaceAGORA.jl
 # 2.1. Parallel Profiles
-# The R0-R7 profiles and the outer-route bandit are internal and benchmark
-# machinery, reachable qualified as `SpaceAGORA.ParallelProfiles.<name>`. The
-# supported way to parallelize is `SolverConfig(parallel=true)`.
+# The outer-route rules and the forced-plan hook are internal and benchmark
+# machinery, reachable qualified as `SpaceAGORA.ParallelProfiles.<name>`.
+# Parallel execution is the default; there is nothing to enable.
 
 # 2.2. Parallel Process
 using .ParallelProcess: ProcessPool, campaign_process_pool, ensure_process_workers!, shutdown_process_pool!, adopt_process_workers!, PROCESS_WARMUP
 
 ## 2.3. Simulation Engine
-using .SimulationEngine: ParallelConfig, SolverConfig, RuntimePolicyConfig, ArtifactConfig, SimulationEngineConfig
+using .SimulationEngine: SolverConfig, RuntimePolicyConfig, ArtifactConfig, SimulationEngineConfig
 using .SimulationEngine: simulation_engine_config_from_env
 using .SimulationEngine: SimulationResults, link_schedule, run_table, long_table
 using .SimulationEngine: ControlForecastSnapshot, capture_control_forecast, run_control_forecast, with_control_forecast_worker
@@ -565,7 +565,6 @@ function _flat_doc(md::T) where {T}
 end
 
 # 3.1. Simulation Engine
-@doc (@doc SimulationEngine.ParallelConfig) ParallelConfig
 @doc (@doc SimulationEngine.SolverConfig) SolverConfig
 @doc (@doc SimulationEngine.RuntimePolicyConfig) RuntimePolicyConfig
 @doc (@doc SimulationEngine.ArtifactConfig) ArtifactConfig
@@ -909,7 +908,7 @@ the existing backend; it does not download or load kernels itself.
 
 ## 4. Declare exports
 export ProcessPool, campaign_process_pool, ensure_process_workers!, shutdown_process_pool!, adopt_process_workers!, PROCESS_WARMUP
-export ParallelConfig, SolverConfig, RuntimePolicyConfig, ArtifactConfig, SimulationEngineConfig
+export SolverConfig, RuntimePolicyConfig, ArtifactConfig, SimulationEngineConfig
 export simulation_engine_config_from_env
 export prewarm_nbody_ephemeris_cache, load_nbody_ephemeris_cache!
 export MonteCarloSpec, MonteCarloSampleResult, MonteCarloResult, run_monte_carlo

@@ -80,6 +80,28 @@ module Planets
         end
         return nothing
     end
+    # Kernels loaded directly (not through a meta-kernel), in load order. CSPICE
+    # answers overlapping kernels by load order, so this list, not the set of
+    # paths, is what fixes the ephemeris.
+    function _loaded_kernel_files()::Vector{String}
+        lock(_SPICE_BODY_LOCK) do
+            files = String[]
+            for i in 1:ktotal("ALL")
+                file, _, source, _ = kdata(i, "ALL")
+                isempty(source) && push!(files, file)
+            end
+            return files
+        end
+    end
+
+    # Make this process's kernel pool exactly `files`, in order.
+    function _load_kernel_files!(files::AbstractVector{<:AbstractString})::Nothing
+        _loaded_kernel_files() == files && return nothing
+        lock(kclear, _SPICE_BODY_LOCK)
+        _reset_furnished_kernels!()
+        foreach(_furnsh_once, files)
+        return nothing
+    end
     δ(i, j) = ==(i, j)
 
     @kwdef mutable struct TopographyHarmonicsWorkspace

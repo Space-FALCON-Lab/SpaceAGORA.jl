@@ -189,26 +189,14 @@ environment itself.
 # Examples
 ```jldoctest
 julia> config = simulation_engine_config_from_env(Dict(
-           "SPACEAGORA_PARALLEL_PROFILE" => "R2",
            "SPACEAGORA_SAVE_BUNDLE" => "0",
        ));
 
-julia> (config.parallel.profile, config.artifacts.save_bundle)
-("R2", false)
+julia> config.artifacts.save_bundle
+false
 ```
 """
 function simulation_engine_config_from_env(env::AbstractDict{<:Any, <:Any}=ENV; solver_strict::Bool=false)::SimulationEngineConfig
-    parallel = ParallelConfig(
-        profile=String(get(env, "SPACEAGORA_PARALLEL_PROFILE", "")),
-        outer_parallel_active=_parse_bool(get(env, "SPACEAGORA_OUTER_PARALLEL_ACTIVE", nothing), false),
-        parallel_policy_adaptive=_parse_bool(get(env, "SPACEAGORA_PARALLEL_POLICY_ADAPTIVE", nothing), false),
-        effector_parallel_mode=String(get(env, "SPACEAGORA_EFFECTOR_PARALLEL", "auto")),
-        rhs_batch_parallel_mode=String(get(env, "SPACEAGORA_RHS_BATCH_PARALLEL", "auto")),
-        density_callback_parallel_mode=String(get(env, "SPACEAGORA_DENSITY_CALLBACK_PARALLEL", "auto")),
-        control_callback_parallel_mode=String(get(env, "SPACEAGORA_CONTROL_CALLBACK_PARALLEL", "auto")),
-        thermal_callback_parallel_mode=String(get(env, "SPACEAGORA_THERMAL_CALLBACK_PARALLEL", "auto"))
-    )
-
     env_get = (name, default) -> String(get(env, name, default))
     solver = _solver_config_from_env(env_get; strict=solver_strict)
 
@@ -228,7 +216,6 @@ function simulation_engine_config_from_env(env::AbstractDict{<:Any, <:Any}=ENV; 
     )
 
     return SimulationEngineConfig(
-        parallel=parallel,
         solver=solver,
         runtime_policy=runtime_policy,
         artifacts=artifacts
@@ -243,13 +230,6 @@ end
     return String(get(ENV, name, default))
 end
 
-@inline function _engine_env_haskey(name::String)::Bool
-    active_overrides = _engine_active_overrides_ref[]
-    if active_overrides !== nothing
-        return haskey(active_overrides, name)
-    end
-    return haskey(ENV, name)
-end
 
 # Adapter variants for knobs that are not part of the canonical override set
 # (e.g. the solver SAVE_* switches): consult the active override dict first,
@@ -272,49 +252,7 @@ end
     return haskey(ENV, name)
 end
 
-const _PARALLEL_CONFIG_DEFAULTS = ParallelConfig()
-
-# The SPACEAGORA_* pairs a ParallelConfig contributes.
-#
-# Without a profile this is exactly the fixed set it always wrote. With one,
-# the profile is expanded the way `with_parallel_profile` would with
-# `preserve_existing=false` -- the whole bundle, not just
-# SPACEAGORA_PARALLEL_PROFILE, which nothing downstream expands on its own --
-# and a field then overrides the profile only where it was set to something
-# other than its default, so the defaults no longer clobber the profile's
-# adaptive policy and callback modes.
-function _parallel_config_env_pairs(parallel::ParallelConfig)::Vector{Pair{String, String}}
-    fixed = Pair{String, String}[
-        "SPACEAGORA_OUTER_PARALLEL_ACTIVE" => _env_bool(parallel.outer_parallel_active),
-        "SPACEAGORA_PARALLEL_POLICY_ADAPTIVE" => _env_bool(parallel.parallel_policy_adaptive),
-        "SPACEAGORA_EFFECTOR_PARALLEL" => parallel.effector_parallel_mode,
-        "SPACEAGORA_RHS_BATCH_PARALLEL" => parallel.rhs_batch_parallel_mode,
-        "SPACEAGORA_DENSITY_CALLBACK_PARALLEL" => parallel.density_callback_parallel_mode,
-        "SPACEAGORA_CONTROL_CALLBACK_PARALLEL" => parallel.control_callback_parallel_mode,
-        "SPACEAGORA_THERMAL_CALLBACK_PARALLEL" => parallel.thermal_callback_parallel_mode,
-    ]
-    isempty(strip(parallel.profile)) && return fixed
-    pairs = _parallel_profiles_module().profile_env_pairs(
-        parallel.profile;
-        preserve_existing=false,
-        outer_parallel_active=parallel.outer_parallel_active
-    )
-    defaults = _PARALLEL_CONFIG_DEFAULTS
-    explicit = Pair{String, String}[]
-    parallel.parallel_policy_adaptive != defaults.parallel_policy_adaptive &&
-        push!(explicit, fixed[2])
-    for (i, field) in enumerate((:effector_parallel_mode, :rhs_batch_parallel_mode,
-                                 :density_callback_parallel_mode, :control_callback_parallel_mode,
-                                 :thermal_callback_parallel_mode))
-        getfield(parallel, field) != getfield(defaults, field) && push!(explicit, fixed[2 + i])
-    end
-    return vcat(pairs, explicit)
-end
-
-function _engine_env_overrides(
-    config::SimulationEngineConfig;
-    parallel_flag::Bool=config.solver.parallel
-)::Dict{String, String}
+function _engine_env_overrides(config::SimulationEngineConfig)::Dict{String, String}
     overrides = Dict{String, String}(
         "SPACEAGORA_WARN_NORMALIZE" => _env_bool(config.runtime_policy.warn_normalize),
         "SPACEAGORA_ALLOW_TYPED_NORMALIZE" => _env_bool(config.runtime_policy.allow_typed_normalize),
@@ -334,27 +272,6 @@ function _engine_env_overrides(
         "SPACEAGORA_AUTO_STIFF_SWITCH_MAX" => string(config.solver.auto_stiff_switch_max),
     )
 
-    for (k, v) in _parallel_config_env_pairs(config.parallel)
-        overrides[k] = v
-    end
-    # SolverConfig(parallel=true) on the engine config: the flag's profile
-    # replaces whatever routing the ParallelConfig described. A nested call
-    # (inside an enclosing outer split or an already-resolved parallel run)
-    # contributes nothing; see `_parallel_flag_applies`.
-    if _parallel_flag_applies(parallel_flag)
-        prof = strip(config.parallel.profile)
-        if !isempty(prof) &&
-           _parallel_profiles_module().parse_parallel_profile(prof) != _parallel_profiles_module().PARALLEL_FLAG_PROFILE
-            throw(ArgumentError(
-                "SolverConfig(parallel=true) selects the parallel settings itself; " *
-                "it cannot be combined with ParallelConfig(profile=\"$(prof)\"). " *
-                "Set one or the other."
-            ))
-        end
-        for (k, v) in _parallel_profiles_module().parallel_flag_env_pairs()
-            overrides[k] = v
-        end
-    end
     !(config.solver.maxiters === nothing) && (overrides["SPACEAGORA_SOLVER_MAXITERS"] = string(config.solver.maxiters))
     !(config.solver.symplectic_dt_s === nothing) && (overrides["SPACEAGORA_SYMPLECTIC_DT_S"] = string(config.solver.symplectic_dt_s))
     !(config.solver.gravity_backbone_dt_s === nothing) && (overrides["SPACEAGORA_GRAVITY_BACKBONE_DT_S"] = string(config.solver.gravity_backbone_dt_s))
@@ -364,201 +281,52 @@ function _engine_env_overrides(
     return overrides
 end
 
-function _with_engine_env_overrides(
-    config::SimulationEngineConfig,
-    f::Function;
-    parallel_flag::Bool=config.solver.parallel
-)
-    # Resolved once, so the override set and the overlay below agree.
-    flag_applies = _parallel_flag_applies(parallel_flag)
-    overrides = _engine_env_overrides(config; parallel_flag=flag_applies)
+function _with_engine_env_overrides(config::SimulationEngineConfig, f::Function)
+    overrides = _engine_env_overrides(config)
     previous_config = _engine_active_config_ref[]
     previous_overrides = _engine_active_overrides_ref[]
     _engine_active_config_ref[] = config
     _engine_active_overrides_ref[] = overrides
-    f_in_scope = () -> with(f, _IN_ENGINE_ENV_SCOPE => true)
-    isempty(overrides) && return try
-        f_in_scope()
+    previous = Dict{String, Union{Nothing, String}}()
+    try
+        for (k, v) in overrides
+            previous[k] = haskey(ENV, k) ? ENV[k] : nothing
+            ENV[k] = String(v)
+        end
+        return with(f, _IN_ENGINE_ENV_SCOPE => true)
     finally
-        _engine_active_config_ref[] = previous_config
-        _engine_active_overrides_ref[] = previous_overrides
-    end
-
-    # The flag's own variables go through the process-wide reference-counted
-    # overlay (`_with_parallel_flag_env`), so concurrent flagged runs cannot
-    # leave them behind; only the rest of the override set is written per call.
-    # A caller's `env_overrides` entry that differs from the flag's value still
-    # wins, as it did before, by being written per call on top of the overlay.
-    flag_pairs = flag_applies ? _parallel_profiles_module().parallel_flag_env_pairs() : Pair{String, String}[]
-    flag_values = Dict{String, String}(flag_pairs)
-    # The per-call writes are undone inside the overlay, before its own exit,
-    # so a key both write is restored in the reverse order it was set.
-    body = () -> begin
-        previous = Dict{String, Union{Nothing, String}}()
-        try
-            for (k, v) in overrides
-                get(flag_values, k, nothing) == v && continue
-                previous[k] = haskey(ENV, k) ? ENV[k] : nothing
-                ENV[k] = String(v)
-            end
-            return f_in_scope()
-        finally
-            for (k, old) in previous
-                if old === nothing
-                    delete!(ENV, k)
-                else
-                    ENV[k] = old
-                end
+        for (k, old) in previous
+            if old === nothing
+                delete!(ENV, k)
+            else
+                ENV[k] = old
             end
         end
-    end
-
-    try
-        return flag_applies ? _with_parallel_flag_env(body, flag_pairs) : body()
-    finally
         _engine_active_config_ref[] = previous_config
         _engine_active_overrides_ref[] = previous_overrides
     end
 end
 
-@inline _with_engine_env_overrides(f::Function, config::SimulationEngineConfig; kwargs...) =
-    _with_engine_env_overrides(config, f; kwargs...)
+@inline _with_engine_env_overrides(f::Function, config::SimulationEngineConfig) =
+    _with_engine_env_overrides(config, f)
 
-# ── SolverConfig(parallel=true) ──────────────────────────────────────────────
+# ── Parallel by default ──────────────────────────────────────────────────────
 #
-# The flag's whole effect is an environment scope: the profile it names
-# (ParallelProfiles.PARALLEL_FLAG_PROFILE) applied around one run or campaign
-# and restored afterwards, exception or not. It lives here because this file is
-# the engine's only sanctioned reader and writer of ENV.
+# Every run and campaign is under the parallel policy; there is nothing to
+# switch on. The policy decides, per run, whether anything runs in parallel.
 
-# True inside a run or campaign whose flag has already been resolved, so a
-# member run of a parallel campaign, or the typed run inside an engine-config
-# scope, does not apply it (or calibrate) a second time. Scoped, so it follows
-# the tasks a campaign spawns and nothing else.
-const _PARALLEL_FLAG_RESOLVED = ScopedValue(false)
-const _PARALLEL_FLAG_ONE_THREAD_NOTED = Base.Threads.Atomic{Bool}(false)
+const _SINGLE_THREAD_NOTED = Base.Threads.Atomic{Bool}(false)
 
 """
-    _parallel_flag_applies(flag) -> Bool
+    _note_single_thread_once()
 
-Whether `SolverConfig(parallel=flag)` should apply its profile here: the flag is
-set, no enclosing run or campaign has resolved it already, and this is not a
-nested call inside an enclosing outer split (a threaded split's
-`SPACEAGORA_OUTER_PARALLEL_ACTIVE`, or a process-pool worker), which keeps the
-split's own environment exactly as it did before the flag existed.
+Say once per process when Julia has a single thread, since the policy then has
+only the process pool to use.
 """
-@inline function _parallel_flag_applies(flag::Bool)::Bool
-    flag || return false
-    _PARALLEL_FLAG_RESOLVED[] && return false
-    return !_parallel_profiles_module().parallel_flag_nested()
-end
-
-"""
-    _parallel_flag_prepare!()
-
-One-time work before the first parallel run: create this machine's cost
-constants if they are missing (never when a current file exists), and say once
-when Julia has a single thread, since the flag then has only the process pool
-to use.
-"""
-function _parallel_flag_prepare!()::Nothing
-    SimulationModel.ParallelCost.ensure_machine_constants!()
-    if Base.Threads.nthreads() == 1 && !Base.Threads.atomic_xchg!(_PARALLEL_FLAG_ONE_THREAD_NOTED, true)
-        @info "SolverConfig(parallel=true) with a single Julia thread: only process-worker " *
-              "campaign routes are available. Start Julia with `--threads=auto` to use threads."
+function _note_single_thread_once()::Nothing
+    if Base.Threads.nthreads() == 1 && !Base.Threads.atomic_xchg!(_SINGLE_THREAD_NOTED, true)
+        @info "Julia has a single thread: only process-worker campaign routes are " *
+              "available. Start Julia with `--threads=auto` to use threads."
     end
     return nothing
-end
-
-"""
-    _with_parallel_flag(f, flag::Bool)
-
-Run `f()` under the parallel flag's environment when
-[`_parallel_flag_applies`](@ref)`(flag)`, restoring every variable (and any
-active engine-config override set) afterwards; otherwise just call `f()`.
-"""
-function _with_parallel_flag(f::Function, flag::Bool)
-    _parallel_flag_applies(flag) || return (flag ? with(f, _PARALLEL_FLAG_RESOLVED => true) : f())
-    _parallel_flag_prepare!()
-    pairs = _parallel_profiles_module().parallel_flag_env_pairs()
-    # Inside a SimulationEngineConfig scope of this call chain the engine's own
-    # reads go to the override set, so it must carry the flag's values too. An
-    # override set some other task installed is not this call's to change or
-    # restore: doing so let a flagged run that finished second put the other
-    # task's overrides back after that task had cleared them.
-    previous_overrides = _IN_ENGINE_ENV_SCOPE[] ? _engine_active_overrides_ref[] : nothing
-    if previous_overrides !== nothing
-        merged = copy(previous_overrides)
-        for (k, v) in pairs
-            merged[k] = v
-        end
-        _engine_active_overrides_ref[] = merged
-    end
-    try
-        return _with_parallel_flag_env(pairs) do
-            with(f, _PARALLEL_FLAG_RESOLVED => true)
-        end
-    finally
-        previous_overrides === nothing || (_engine_active_overrides_ref[] = previous_overrides)
-    end
-end
-
-# ── The flag's process-wide environment overlay ──────────────────────────────
-#
-# `ENV` is process-global, so a per-call save/restore (`withenv`) is only
-# correct when calls nest. Two flagged runs started from different tasks at
-# the same time do not nest: A saves "unset" and applies the profile, B saves
-# A's values as its "previous", A restores "unset", B restores the profile --
-# and the profile outlives both runs. The overlay is therefore reference
-# counted: the first entry saves the previous values and applies the pairs,
-# later entries only count, and the last exit restores what the first entry
-# saved, whatever order the calls finish in and whether or not they threw.
-# The pairs are the same on every entry (`parallel_flag_env_pairs` applies
-# the profile with `preserve_existing=false`), so a later entry needs nothing
-# the first did not already set. While any flagged run is active every task in
-# the process sees the flag's environment; that is the existing contract of an
-# ENV-scoped setting, not something this overlay adds.
-const _PARALLEL_FLAG_ENV_LOCK = ReentrantLock()
-const _PARALLEL_FLAG_ENV_DEPTH = Ref{Int}(0)
-const _PARALLEL_FLAG_ENV_SAVED = Dict{String, Union{Nothing, String}}()
-
-_parallel_flag_env_depth()::Int = lock(() -> _PARALLEL_FLAG_ENV_DEPTH[], _PARALLEL_FLAG_ENV_LOCK)
-
-function _restore_parallel_flag_env!()::Nothing
-    for (k, old) in _PARALLEL_FLAG_ENV_SAVED
-        if old === nothing
-            delete!(ENV, k)
-        else
-            ENV[k] = old
-        end
-    end
-    empty!(_PARALLEL_FLAG_ENV_SAVED)
-    return nothing
-end
-
-function _with_parallel_flag_env(f::Function, pairs)
-    lock(_PARALLEL_FLAG_ENV_LOCK) do
-        if _PARALLEL_FLAG_ENV_DEPTH[] == 0
-            empty!(_PARALLEL_FLAG_ENV_SAVED)
-            try
-                for (k, v) in pairs
-                    haskey(_PARALLEL_FLAG_ENV_SAVED, k) ||
-                        (_PARALLEL_FLAG_ENV_SAVED[k] = haskey(ENV, k) ? ENV[k] : nothing)
-                    ENV[k] = String(v)
-                end
-            catch
-                _restore_parallel_flag_env!()
-                rethrow()
-            end
-        end
-        _PARALLEL_FLAG_ENV_DEPTH[] += 1
-    end
-    try
-        return f()
-    finally
-        lock(_PARALLEL_FLAG_ENV_LOCK) do
-            _PARALLEL_FLAG_ENV_DEPTH[] -= 1
-            _PARALLEL_FLAG_ENV_DEPTH[] == 0 && _restore_parallel_flag_env!()
-        end
-    end
 end

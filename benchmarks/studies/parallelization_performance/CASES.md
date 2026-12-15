@@ -60,7 +60,7 @@ performance study. It runs `montecarlo_multi_sat` for two 10-second samples
 with one repeat, no warm-up, 16 trajectory parity samples, the default two
 process workers (`SPACEAGORA_PPC_PROCESS_WORKERS`) and at most two Julia
 threads, in the modes `serial`, `outer_threads`, `outer_process`, `inner_only`
-and `full_smart`.
+and `predictive`.
 
 It passes when routing, the solves, parity and the output files all succeed.
 Do not use speedups from this profile in reports.
@@ -181,7 +181,7 @@ get fewer thread counts rather than being oversubscribed.
 ## Modes
 
 Test runs `serial`, `outer_threads`, `outer_process`, `inner_only`, and
-`full_smart`. Smoke runs `serial` and `full_smart`.
+`predictive`. Smoke runs `serial` and `predictive`.
 
 Full runs:
 
@@ -192,8 +192,7 @@ Full runs:
 | `outer_process` | Outer process-based route with inner parallelism disabled. |
 | `inner_only` | Inner RHS/callback/effector parallelism without outer parallelism. |
 | `outer_inner_static` | Outer threaded plus inner parallelism with static policy. |
-| `outer_inner_adaptive` | Outer plus inner parallelism with the adaptive policy; the outer backend is chosen automatically. |
-| `full_smart` | The adaptive route with persistent policy hints; the outer backend and thermal parallelism are chosen automatically. |
+| `predictive` | The adaptive profile (`R7`, what the default policy applies): the predictive campaign planner chooses the outer route and the inner modes are automatic. |
 
 ## Budget provenance and resume
 

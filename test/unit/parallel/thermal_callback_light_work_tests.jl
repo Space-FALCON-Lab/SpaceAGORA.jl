@@ -1,5 +1,6 @@
 using Test
 using SpaceAGORA
+include(joinpath(@__DIR__, "..", "..", "helpers", "withenv_plan.jl"))
 using SpaceAGORA.SimulationModel
 using StaticArrays
 
@@ -112,7 +113,7 @@ end
     @test CB._thermal_callback_work_is_heavy(p_heavy, N_SATS) == true
 
     # nothing stands in for the no-run-state overload used only by direct
-    # unit tests of _thermal_callback_thread_decision(num_sats); it must not
+    # unit tests of _thermal_callback_thread_decision(nothing, num_sats); it must not
     # change that call path's behavior.
     @test CB._thermal_callback_work_is_heavy(nothing, N_SATS) == true
 end
@@ -121,7 +122,7 @@ end
     if Threads.nthreads() < 2
         @test_skip "needs julia --threads>=2 to exercise the threaded dispatch"
     else
-        light = CB._thermal_callback_thread_decision(N_SATS; heavy_work=false)
+        light = CB._thermal_callback_thread_decision(nothing, N_SATS; heavy_work=false)
         # The guard: a single-link vehicle (pre-fix, this always threaded).
         @test light.use_threads == false
         @test light.allotment == 1
@@ -131,8 +132,8 @@ end
         # gate and auto-budget floor would otherwise pin allotment at 1
         # regardless of heavy_work, and the assertion below would fail for a
         # reason unrelated to the guard.
-        withenv(WIDE_ENV...) do
-            heavy = CB._thermal_callback_thread_decision(N_SATS; heavy_work=true)
+        withenv_plan(WIDE_ENV...) do
+            heavy = CB._thermal_callback_thread_decision(nothing, N_SATS; heavy_work=true)
             @test heavy.use_threads == true
             @test heavy.allotment > 1
         end
@@ -149,7 +150,7 @@ end
             p = thermal_work_params(args)
             affect! = CB.get_thermal_callback(N_SATS, args).affect!
             integrator = (p=p, u=u, t=0.0)
-            return withenv(pairs...) do
+            return withenv_plan(pairs...) do
                 affect!(integrator)   # warm the route
                 GC.gc()
                 best = typemax(Int)
@@ -184,7 +185,7 @@ end
         p = thermal_work_params(args)
         affect! = CB.get_thermal_callback(N_SATS, args).affect!
         integrator = (p=p, u=u, t=0.0)
-        withenv(WIDE_ENV...) do
+        withenv_plan(WIDE_ENV...) do
             decision = CB._thermal_callback_thread_decision(
                 p, N_SATS;
                 heavy_work=CB._thermal_callback_work_is_heavy(p, N_SATS)
@@ -203,7 +204,7 @@ end
     function staged_under(pairs)
         p = thermal_work_params(args)
         affect! = CB.get_thermal_callback(N_SATS, args).affect!
-        withenv(pairs...) do
+        withenv_plan(pairs...) do
             affect!((p=p, u=u, t=0.0))
         end
         return [copy(hr) for hr in p.shared_buffers.heat_rates]

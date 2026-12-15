@@ -8,6 +8,7 @@ using LinearAlgebra
 using StaticArrays
 using DiffEqCallbacks: SavedValues
 using SpaceAGORA
+include(joinpath(@__DIR__, "..", "..", "helpers", "withenv_plan.jl"))
 using SpaceAGORA.SimulationModel
 
 const SM = SpaceAGORA.SimulationModel
@@ -86,7 +87,7 @@ Base.@noinline function configuration(; model=ExponentialAtmosphereModel(1e-11, 
         initial_time=InitialTime(year=2020, month=1, day=1, hour=0, minute=0, second=0.0),
         integration_tolerances=IntegrationTolerances(reltol_orbit=1e-9,
             abstol_orbit=1e-9, dt_max_orbit=0.1),
-        solver_config=SolverConfig(solver_mode=mode, parallel=false))
+        solver_config=SolverConfig(solver_mode=mode))
 end
 
 Base.@noinline function parameters(args)
@@ -204,9 +205,7 @@ end
 
 Base.@noinline function test_stateful_queries()
     for freeze in ("off", "auto"), per_link in (false, true)
-        withenv("SPACEAGORA_DENSITY_FREEZE_PER_STEP" => freeze,
-                "SPACEAGORA_RHS_EXECUTION_MODE" => "satellite",
-                "SPACEAGORA_INNER_THREAD_BUDGET" => "1") do
+        withenv_plan("SPACEAGORA_DENSITY_FREEZE_PER_STEP" => freeze, "SPACEAGORA_INNER_THREAD_BUDGET" => "1"; rhs_mode=:satellite_batch) do
             reference_model, observed_model = CountingAtmosphere(0), CountingAtmosphere(0)
             reference_control, observed_control = CountingControl(0, 0), CountingControl(0, 0)
             reference_args = configuration(model=reference_model, orientation=true,
@@ -245,9 +244,7 @@ Base.@noinline function test_stateful_queries()
 end
 
 Base.@noinline function test_solver_paths()
-    withenv("SPACEAGORA_RHS_CALIBRATE" => "off",
-            "SPACEAGORA_PARALLEL_POLICY_PERSISTENT_HINTS" => "0",
-            "SPACEAGORA_PARALLEL_POLICY_STATE_PERSIST" => "0") do
+    withenv_plan("SPACEAGORA_RHS_CALIBRATE" => "off") do
         for mode in (:tsit5, :rodas5p, :split_imex, :multirate_mri), recorder_first in (false, true)
             args = configuration(mode=mode)
             u, p = Base.invokelatest(parameters, args)
@@ -318,9 +315,7 @@ Base.@noinline function run_cached_initial_output(args, cache)
 end
 
 Base.@noinline function test_cached_integrator_reinit()
-    withenv("SPACEAGORA_RHS_CALIBRATE" => "off",
-            "SPACEAGORA_PARALLEL_POLICY_PERSISTENT_HINTS" => "0",
-            "SPACEAGORA_PARALLEL_POLICY_STATE_PERSIST" => "0") do
+    withenv_plan("SPACEAGORA_RHS_CALIBRATE" => "off") do
         cache = SE.SolverIntegratorCache()
         first_run = Base.invokelatest(run_cached_initial_output, configuration(), cache)
         integrator = cache.integrator

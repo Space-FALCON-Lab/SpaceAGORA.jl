@@ -20,6 +20,7 @@ using StaticArrays
 using LinearAlgebra
 using Random
 using SpaceAGORA
+include(joinpath(@__DIR__, "..", "..", "helpers", "withenv_plan.jl"))
 using SpaceAGORA.SimulationModel
 
 const SM_HKI = SpaceAGORA.SimulationModel
@@ -112,6 +113,25 @@ end
     end
 end
 
+# The scalar kernel's workspace is a rolling 3-row window: a slot keeps the
+# previous call's rows, so stale columns would show up only when one workspace
+# serves many positions in turn. Zonal-only (M = 0) moves the zeroed column.
+@testset "the scalar kernel is exact on a workspace reused across positions" begin
+    planet = SM_HKI.Earth()
+    for (L, M) in ((50, 50), (50, 6), (20, 0))
+        model = SM_HKI.GravitationalHarmonicsModel(L, M, HKI_GRAVITY_FILE, planet)
+        states = hki_states(40, 3000 + L + M)
+        slots = hki_batch_forces(model, states)
+        workspace = PERT_HKI._make_harmonics_scratch_workspace(model)
+        for i in eachindex(states)
+            s = states[i]
+            force, _ = PERT_HKI._harmonics_scalar_force_ii(
+                model, workspace, SVector{3, Float64}(s[1], s[2], s[3]), s[7], HKI_LPI)
+            @test all(k -> slots[k, 1, i] === force[k], 1:3)
+        end
+    end
+end
+
 # ── Simulation-level identity: flat (SIMD batch) route vs. per-satellite
 # (scalar) route, full trajectory ──────────────────────────────────────────
 
@@ -161,11 +181,7 @@ function hki_run(args, mode::String)
         SaveField(:vel, (u, t, int) -> [SVector{3, Float64}(sc.vel) for sc in u.sc]; per_satellite=true),
     ]
     recorder = TrajectoryRecorder(args; save_fields=fields)
-    result = withenv(
-        "SPACEAGORA_RHS_EXECUTION_MODE" => mode,
-        "SPACEAGORA_PARALLEL_POLICY_PERSISTENT_HINTS" => "0",
-        "SPACEAGORA_PARALLEL_POLICY_STATE_PERSIST" => "0",
-    ) do
+    result = SpaceAGORA.ParallelProfiles.with_forced_plan(; rhs_mode=plan_rhs_mode(mode)) do
         run_simulation(
             args; return_solver_metadata=true, return_solution=true, visualization=false,
             extra_callbacks=(get_trajectory_recorder_callback(recorder),),
@@ -190,6 +206,37 @@ end
         end
         # The comparison is meaningful only if the constellation actually moved.
         @test any(row -> norm(row[:pos][1]) > 0.0, flat.rows)
+    end
+end
+
+# Per-spacecraft heap allocation in the RHS shows up as GC time that grows with
+# the constellation: force/torque accumulators escaping to the heap, or a
+# closure making dynamic calls, cost bytes per spacecraft per call. A fixed
+# per-call cost is allowed here; bytes that grow with N are not.
+const _HKI_ALLOC_CHECKS = Base.JLOptions().code_coverage == 0
+
+function hki_rhs_bytes(n_sats::Int, mode::String)
+    args = hki_configuration(SM_HKI.Earth(), n_sats, 50, 50)
+    return SpaceAGORA.ParallelProfiles.with_forced_plan(; rhs_mode=plan_rhs_mode(mode)) do
+        sol = run_simulation(args; return_solution=true, visualization=false)
+        p, u, t = sol.prob.p, copy(sol.u[end]), sol.t[end]
+        du = zero(u)
+        SE_HKI.spacecraft_dynamics!(du, u, p, t)
+        SE_HKI.spacecraft_dynamics!(du, u, p, t)
+        minimum(@allocated(SE_HKI.spacecraft_dynamics!(du, u, p, t)) for _ in 1:5)
+    end
+end
+
+@testset "RHS allocation does not grow with the number of spacecraft" begin
+    for mode in ("flat", "satellite", "serial")
+        small = hki_rhs_bytes(33, mode)
+        large = hki_rhs_bytes(66, mode)
+        @info "RHS bytes per call" mode small large
+        # The satellite route sometimes makes one fixed 576-byte allocation
+        # per call and sometimes none, at 33 and at 66 spacecraft alike, so a
+        # strict `large <= small` flakes. The slack is below 33 extra
+        # spacecraft times the 64 bytes of an escaped force/torque pair.
+        @test large <= small + 1024 skip=!_HKI_ALLOC_CHECKS
     end
 end
 

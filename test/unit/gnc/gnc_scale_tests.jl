@@ -6,6 +6,7 @@
 # request, and the linked producers' preparation.
 module GNCScaleTests
 using Test, StaticArrays, SpaceAGORA
+include(joinpath(@__DIR__, "..", "..", "helpers", "withenv_plan.jl"))
 using DiffEqCallbacks: PresetTimeCallback
 const SM = SpaceAGORA.SimulationModel
 const CB = SM.SimulationCallbacks
@@ -368,7 +369,7 @@ end
             law = ThreadedCtl(6)
             some = ThreadedCtl(6; scope=BoundSpacecraft((2, 4, 6)))
             bound = CountCtl(300, 6)
-            withenv("SPACEAGORA_CONTROL_CALLBACK_PARALLEL" => mode, "SPACEAGORA_CONTROL_CALLBACK_THREAD_THRESHOLD" => "2") do
+            withenv_plan("SPACEAGORA_CONTROL_CALLBACK_THREAD_THRESHOLD" => "2"; control=Symbol(mode)) do
                 run_simulation(scale_args(6; per_spacecraft=((), (), (bound,)), control=(law, some)); isolate_state=false)
             end
             (law.ticks, some.ticks, [m.counter.ticks for m in sort(bound.copies.models; by=m -> m.spacecraft_index)])

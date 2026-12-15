@@ -11,7 +11,6 @@ const ProcessPool = SpaceAGORA.ParallelProcess.ProcessPool
 const MonteCarloSpec = Campaigns.MonteCarloSpec
 const MonteCarloResult = Campaigns.MonteCarloResult
 const MonteCarloSampleResult = Campaigns.MonteCarloSampleResult
-const DispatchAdmission = Campaigns.DispatchAdmission
 const PROCESS_WARMUP = SpaceAGORA.PROCESS_WARMUP
 const POOL = Ref(ProcessPool(Base.active_project()))
 const BOOTSTRAPPED = Int[]
@@ -26,7 +25,6 @@ function remotecall_fetch(f, worker::Int)
     push!(WARMED, worker)
     return task_local_storage(() -> f(), :warmup_routing_worker, worker)
 end
-_maybe_probe_pool_dispatch(args...) = nothing
 _dispatch_trace_enabled() = false
 _collect_on_workers(workers) = nothing
 function _run_monte_carlo_process(f, seeds, spec, workers; kwargs...)

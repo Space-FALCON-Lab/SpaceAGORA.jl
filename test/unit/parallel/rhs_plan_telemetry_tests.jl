@@ -31,3 +31,14 @@ const PP = SpaceAGORA.SimulationModel.ParallelPolicy
         @test PP.policy_telemetry_snapshot().rhs_plan_sweeps_total == 0
     end
 end
+
+@testset "policy telemetry snapshot carries every telemetry field" begin
+    PP.with_policy_context() do
+        snap = PP.policy_telemetry_snapshot()
+        missing_fields = setdiff(fieldnames(PP.PolicyTelemetry), keys(snap))
+        @test isempty(missing_fields)
+        # Symbol fields are exposed as strings.
+        @test snap.last_source isa String
+        @test snap.rhs_confirm_state isa String
+    end
+end

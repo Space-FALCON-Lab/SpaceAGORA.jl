@@ -412,7 +412,7 @@ function get_density_callback(num_sats::Int, effectors::Tuple, args::SimulationC
 
     function affect!(integrator)
         p = integrator.p
-        u = integrator.u
+        u = state_view(integrator)
         density_models = p.shared_buffers.density_models
         fallback_density_model = p.args.environment_model.density_model
         cb_env = _callback_env_config(p)

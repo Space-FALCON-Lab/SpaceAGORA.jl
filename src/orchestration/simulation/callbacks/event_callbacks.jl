@@ -28,6 +28,7 @@ end
 
 function get_impact_callback(num_sats::Int; excluded_spacecraft=nothing)
     function condition!(out, u, t, integrator)
+        u = state_view(u, integrator.p)
         p = integrator.p
         Rp_e = p.args.environment_model.planet.Rp_e
         @inbounds for i in 1:num_sats
@@ -107,6 +108,7 @@ end
 function get_touchdown_callback(specs)
     num_sats = length(specs)
     function condition!(out, u, t, integrator)
+        u = state_view(u, integrator.p)
         p = integrator.p
         @inbounds for i in 1:num_sats
             spec = specs[i]
@@ -126,7 +128,7 @@ function get_touchdown_callback(specs)
     function affect_downcrossing!(integrator, idx::Int64)
         p, spec = integrator.p, specs[idx]
         (spec === nothing || !p.is_active[idx]) && return nothing
-        r_p, v_p = _touchdown_fixed_state(integrator.u, integrator.t, p, idx)
+        r_p, v_p = _touchdown_fixed_state(state_view(integrator), integrator.t, p, idx)
         spec.on_touchdown(Float64(integrator.t), r_p, v_p, idx)
         p.is_active[idx] = false
         _apply_active_phase_solver_settings!(integrator)
@@ -157,6 +159,7 @@ end
 
 function get_orbit_end_callback(num_sats::Int)
     function condition!(out, u, t, integrator)
+        u = state_view(u, integrator.p)
         # Use radial-velocity root events for orbit bookkeeping.
         # At apoapsis, dot(r,v) crosses + -> -, so -dot(r,v) crosses - -> + (upcrossing),
         # which matches the single affect! handler below.
@@ -174,8 +177,8 @@ function get_orbit_end_callback(num_sats::Int)
     function affect!(integrator, idx::Int64)
         p = integrator.p
         t = Float64(integrator.t)
-        pos = CallbackServices._state_position_ii(integrator.u, idx)
-        vel = CallbackServices._state_velocity_ii(integrator.u, idx)
+        pos = CallbackServices._state_position_ii(state_view(integrator), idx)
+        vel = CallbackServices._state_velocity_ii(state_view(integrator), idx)
         mu = p.args.environment_model.planet.μ
         energy = 0.5 * dot(vel, vel) - mu / norm(pos)
         if energy < 0 && abs(t - last_apo_t[idx]) < π * mu / (-2 * energy)^1.5  # half the osculating period
@@ -221,6 +224,7 @@ function get_entry_end_callback(num_sats::Int, args::SimulationConfiguration)
     entry_interface_m = args.environment_model.EI * 1e3
 
     function condition!(out, u, t, integrator)
+        u = state_view(u, integrator.p)
         p = integrator.p
         planet = p.args.environment_model.planet
         @inbounds for i in 1:num_sats
@@ -265,7 +269,7 @@ function _refresh_crossing_atmosphere_flags!(integrator, events)
     boundary = p.args.environment_model.planet.Rp_e + p.args.environment_model.EI * 1e3
     previous_inside = copy(p.shared_buffers.in_atmosphere)
     for i in eachindex(p.is_active)
-        now_inside = CallbackServices._inside_atmosphere_at_state(integrator.u, i, boundary)
+        now_inside = CallbackServices._inside_atmosphere_at_state(state_view(integrator), i, boundary)
         events[i] != 0 && (now_inside = events[i] < 0)
         # An exit invalidates a vacuum prediction even if this member's own
         # callback was omitted from a simultaneous event by the solver library.
@@ -285,11 +289,11 @@ function _refresh_crossing_atmosphere_flags!(integrator, events)
         # Each guidance and control model whose scope names the spacecraft.
         guidance_models = p.args.guidance_model.guidance_effectors
         for j in _scope_members(p, :guidance, guidance_models, i)
-            SimulationLifecycle.atmosphere_transition!(guidance_models[j], integrator.u, p, integrator.t, i, inside)
+            SimulationLifecycle.atmosphere_transition!(guidance_models[j], hook_state(integrator.u, integrator.p), p, integrator.t, i, inside)
         end
         control_models = p.args.control_model.control_effectors
         for j in _scope_members(p, :control, control_models, i)
-            SimulationLifecycle.atmosphere_transition!(control_models[j], integrator.u, p, integrator.t, i, inside)
+            SimulationLifecycle.atmosphere_transition!(control_models[j], hook_state(integrator.u, integrator.p), p, integrator.t, i, inside)
         end
     end
     return nothing
@@ -309,6 +313,7 @@ end
 
 function get_drag_state_callback(num_sats::Int; entry_target::Int=0)
     condition!(out, u, t, integrator) = begin
+        u = state_view(u, integrator.p)
         @inbounds for i in 1:num_sats
             alt = norm(CallbackServices._state_position_ii(u, i)) - integrator.p.args.environment_model.planet.Rp_e
             out[i] = alt - integrator.p.args.environment_model.EI*1e3 # Positive when above the atmosphere, negative when in the atmosphere
@@ -368,6 +373,7 @@ function get_quaternion_projection_callback(num_sats::Int, args::SimulationConfi
     correction_tol = max(32 * eps(Float64), args.integration_tolerances.abstol_quaternion)
     condition(u, t, integrator) = begin
         p = integrator.p
+        u = state_view(u, p)
         @inbounds for i in 1:num_sats
             if p.is_active[i]
                 return true
@@ -378,7 +384,7 @@ function get_quaternion_projection_callback(num_sats::Int, args::SimulationConfi
 
     function affect!(integrator)
         p = integrator.p
-        u = integrator.u
+        u = state_view(integrator)
         corrected = false
         @inbounds for i in 1:num_sats
             if !p.is_active[i] || p.shared_buffers.external_owner[i] != 0
@@ -539,6 +545,7 @@ function get_data_saving_callback(
 )
     saved_values = isnothing(saved_values) ? SavedValues(Float64, SaveData) : saved_values
     function save_func(u, t, integrator)
+        u = state_view(u, integrator.p)
         return _save_snapshot(save_fields, u, t, integrator)
     end
     data_rate = args.mission_configuration.data_rate
@@ -790,6 +797,7 @@ end
 Append one sample from the solver state `u` into `rec`.
 """
 function record_trajectory_sample!(rec::TrajectoryRecorder, u, t, integrator)::Nothing
+    u = state_view(u, integrator.p)
     rec.count == length(rec.t) && _grow_trajectory_recorder!(rec)
     sample_idx = rec.count + 1
     rec.t[sample_idx] = Float64(t)

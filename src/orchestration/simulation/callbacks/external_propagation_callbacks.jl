@@ -20,7 +20,7 @@ end
 
 function _synchronize_external_owners!(integrator, num_sats::Int)
     buffers = integrator.p.shared_buffers
-    u = integrator.u
+    u = state_view(integrator)
     t = Float64(integrator.t)
     modified = false
     for (r, rt) in enumerate(buffers.external_runtimes)
@@ -67,7 +67,7 @@ function _external_after_control_tick!(integrator)
         for i in eachindex(buffers.external_owner)
             buffers.external_owner[i] == r || continue
             st = ExternalPropagation.external_state(rt, t, buffers.external_local[i])
-            sc = integrator.u.sc[i]
+            sc = state_view(integrator).sc[i]
             sc.pos == st.pos && sc.vel == st.vel || throw(ArgumentError(
                 "A control update changed the position or velocity of spacecraft $i, which an external owner propagates; " *
                 "control must act on it through forces."))

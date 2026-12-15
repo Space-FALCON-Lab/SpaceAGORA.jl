@@ -156,6 +156,7 @@ function _apply_contact_loads!(du_view, sc, p, t, forces, torques, arm_loads=not
 end
 
 function _contact_observe_at!(p,u,t)
+    u = state_view(u, p)
     # Evaluate a complete fresh trial; never read the last adaptive-stage query.
     spacecraft_dynamics!(zero(u),u,p,Float64(t))
     return p.shared_buffers.contact_runtime[].observations[]
@@ -163,7 +164,7 @@ end
 
 function _contact_accept_core!(integrator)
     p=integrator.p;run=p.shared_buffers.contact_runtime[]
-    states=_contact_observe_at!(p,integrator.u,integrator.t)
+    states=_contact_observe_at!(p,state_view(integrator),integrator.t)
     corrections=CLS.contact_accept!(run.runtime,states,Float64(integrator.t))
     corrections isa Tuple && length(corrections)==length(states) &&
         all(c->c isa CLS.ContactVelocityCorrection,corrections) ||
@@ -185,7 +186,7 @@ function _contact_accept_core!(integrator)
     work<=1e-12 || throw(ArgumentError("Hybrid contact projection adds kinetic energy."))
     changed=any(c->!iszero(c.linear_world_m_s)||!iszero(c.angular_body_rad_s),corrections)
     if changed
-        sc=only(integrator.u.sc);c=first(corrections)
+        sc=only(state_view(integrator).sc);c=first(corrections)
         sc.vel.+=c.linear_world_m_s;sc.ω.+=c.angular_body_rad_s
         arm=_robot_arm_coupling(p.args,1,Float64(integrator.t))
         for i in 2:length(corrections)

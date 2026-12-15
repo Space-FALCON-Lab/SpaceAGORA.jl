@@ -61,7 +61,7 @@ end
     if skip_inactive(model) && !p.is_active[sat_idx]
         release_command!(model, t, sat_idx)
     else
-        tick!(model, u, p, t, sat_idx)
+        tick!(model, hook_state(u, p), p, t, sat_idx)
     end
     return nothing
 end

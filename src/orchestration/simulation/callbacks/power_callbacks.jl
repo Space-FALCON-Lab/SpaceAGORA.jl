@@ -94,8 +94,8 @@ function _update_power_states!(integrator, sats::Vector{Int})
     spacecraft = integrator.p.args.dynamics_model.spacecraft
     changed = false
     for i in sats
-        sc_view = integrator.u.sc[i]
-        snap = _power_snapshot(sc_view, spacecraft[i], integrator.p, i, integrator.t; state=integrator.u)
+        sc_view = state_view(integrator).sc[i]
+        snap = _power_snapshot(sc_view, spacecraft[i], integrator.p, i, integrator.t; state=state_view(integrator))
         changed |= update_power_state!(spacecraft[i], sc_view.battery_wh, snap.generation_w, snap.by_tier)
     end
     _mark_discontinuity!(integrator, changed)
@@ -120,6 +120,7 @@ function get_power_callbacks(num_sats::Int, args::SimulationConfiguration)
     isempty(sats) && return ()
     spacecraft = args.dynamics_model.spacecraft
     function condition!(out, u, t, integrator)
+        u = state_view(u, integrator.p)
         @inbounds for (k, i) in enumerate(sats)
             energy = u.sc[i].battery_wh
             out[2k - 1] = energy
@@ -133,7 +134,7 @@ function get_power_callbacks(num_sats::Int, args::SimulationConfiguration)
         for e in eachindex(events)
             events[e] == 0 && continue
             i = sats[(e + 1) ÷ 2]
-            hit |= battery_boundary!(integrator.p.args.dynamics_model.spacecraft[i], integrator.u.sc[i].battery_wh)
+            hit |= battery_boundary!(integrator.p.args.dynamics_model.spacecraft[i], state_view(integrator).sc[i].battery_wh)
         end
         hit || (_mark_discontinuity!(integrator, false); return nothing)
         _update_power_states!(integrator, sats)
@@ -148,6 +149,7 @@ function get_power_callbacks(num_sats::Int, args::SimulationConfiguration)
     # checkpoint.
     initialized = Ref(false)
     function initialize!(cb, u, t, integrator)
+        u = state_view(u, integrator.p)
         if !initialized[] && !integrator.p.shared_buffers.callback_resume[]
             for i in sats
                 sc = integrator.p.args.dynamics_model.spacecraft[i]

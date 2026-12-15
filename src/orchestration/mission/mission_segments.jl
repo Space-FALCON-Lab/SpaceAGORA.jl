@@ -142,7 +142,7 @@ function _enter_segment!(runtime, index, integrator)
     segment = runtime.segments[index]
     t = Float64(integrator.t)
     horizon = runtime.configuration.mission_configuration.mission_time
-    context = _segment_context(integrator.u, t, runtime.configuration)
+    context = _segment_context(SimulationModel.state_view(integrator), t, runtime.configuration)
     exit = segment.until
     deadline = exit isa MissionDeadline ? exit.time_s : exit isa MissionDuration ? t + exit.duration_s : Inf
     # Relative durations can round one ulp beyond the horizon (0.1 + 0.2).
@@ -159,7 +159,7 @@ function _enter_segment!(runtime, index, integrator)
     push!(runtime.history.segments, (; name=String(segment.name), start_s=t, end_s=t))
     _call_segment_action(runtime.actions[index].on_enter, context, segment.name, :on_enter)
     if exit isa MissionCondition
-        value = _condition_value(exit, _segment_context(integrator.u, t, runtime.configuration))
+        value = _condition_value(exit, _segment_context(SimulationModel.state_view(integrator), t, runtime.configuration))
         starting_side = exit.direction == :rising ? value < 0 : value > 0
         starting_side || throw(ArgumentError(
             "MissionSegment $(segment.name) condition is already satisfied at entry; its $(exit.direction) crossing must lie ahead."))
@@ -183,7 +183,7 @@ function _advance_segment!(runtime, integrator, reason)
     segment = runtime.segments[index]
     t = Float64(integrator.t)
     _call_segment_action(runtime.actions[index].on_exit,
-        _segment_context(integrator.u, t, runtime.configuration), segment.name, :on_exit)
+        _segment_context(SimulationModel.state_view(integrator), t, runtime.configuration), segment.name, :on_exit)
     _close_segment!(runtime, t)
     next_index = index + 1
     next_name = next_index <= length(runtime.segments) ? String(runtime.segments[next_index].name) : nothing
@@ -228,7 +228,7 @@ function _segment_callbacks(segments, configuration, runtime_ref)
     timed_condition(u, t, integrator) = runtime.active != 0 && isfinite(runtime.deadline) && t >= runtime.deadline
     timed_affect!(integrator) = _advance_segment!(runtime, integrator,
         runtime.segments[runtime.active].until isa MissionDeadline ? "deadline" : "duration")
-    finalize(cb, u, t, integrator) = _finalize_segments!(runtime, u, t)
+    finalize(cb, u, t, integrator) = _finalize_segments!(runtime, SimulationModel.state_view(u, integrator.p), t)
     timed = SciMLBase.DiscreteCallback(timed_condition, timed_affect!;
         initialize=initialize, finalize=finalize, save_positions=(false, false))
     continuous = map(eachindex(segments)) do index
@@ -236,7 +236,7 @@ function _segment_callbacks(segments, configuration, runtime_ref)
         exit isa MissionCondition || return nothing
         inactive_value = exit.direction == :rising ? -1.0 : 1.0
         condition(u, t, integrator) = runtime.active == index ?
-            _condition_value(exit, _segment_context(u, t, configuration)) : inactive_value
+            _condition_value(exit, _segment_context(SimulationModel.state_view(u, integrator.p), t, configuration)) : inactive_value
         affect!(integrator) = runtime.active == index ? _advance_segment!(runtime, integrator, "condition") : nothing
         positive = exit.direction == :rising ? affect! : nothing
         negative = exit.direction == :falling ? affect! : nothing

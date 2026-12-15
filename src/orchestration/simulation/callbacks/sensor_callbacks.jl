@@ -30,9 +30,9 @@ end
 function _sensor_specific_force(integrator, i::Int, q::SVector{4, Float64})
     p = integrator.p
     t = Float64(integrator.t)
-    du = DiffEqBase.get_du(integrator)
+    du = state_view(DiffEqBase.get_du(integrator), integrator.p)
     a = SVector{3, Float64}(du.sc[i].vel[1], du.sc[i].vel[2], du.sc[i].vel[3])
-    sc_view = integrator.u.sc[i]
+    sc_view = state_view(integrator).sc[i]
     spacecraft = p.args.dynamics_model.spacecraft[i]
     x = CallbackServices.build_state_sample(sc_view, spacecraft, hasproperty(sc_view, :q), i)
     gravity = SVector{3, Float64}(0.0, 0.0, 0.0)
@@ -55,7 +55,7 @@ end
 # The body's angular acceleration at the accepted step (the solver's
 # derivative); zero without attitude propagation.
 function _sensor_angular_acceleration(integrator, i::Int)::SVector{3, Float64}
-    du = DiffEqBase.get_du(integrator)
+    du = state_view(DiffEqBase.get_du(integrator), integrator.p)
     hasproperty(du.sc[i], :ω) || return SVector{3, Float64}(0.0, 0.0, 0.0)
     return SVector{3, Float64}(du.sc[i].ω[1], du.sc[i].ω[2], du.sc[i].ω[3])
 end
@@ -65,7 +65,7 @@ function _sensor_truth(integrator, i::Int, s)
     req = sensor_requirements(s)
     wants_field = req.magnetic_field
     p = integrator.p
-    sc_view = integrator.u.sc[i]
+    sc_view = state_view(integrator).sc[i]
     pos = SVector{3, Float64}(sc_view.pos[1], sc_view.pos[2], sc_view.pos[3])
     vel = SVector{3, Float64}(sc_view.vel[1], sc_view.vel[2], sc_view.vel[3])
     q = hasproperty(sc_view, :q) ? SVector{4, Float64}(sc_view.q[1], sc_view.q[2], sc_view.q[3], sc_view.q[4]) :

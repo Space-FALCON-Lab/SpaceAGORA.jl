@@ -438,7 +438,7 @@ function get_gram_density_perturbation_callback(num_sats::Int, args::SimulationC
         st = state_ref[]
         st === nothing && return nothing
         p = integrator.p
-        u = integrator.u
+        u = state_view(integrator)
         t = Float64(integrator.t)
         for i in 1:num_sats
             p.is_active[i] && update_sat!(st, p, u, t, i)

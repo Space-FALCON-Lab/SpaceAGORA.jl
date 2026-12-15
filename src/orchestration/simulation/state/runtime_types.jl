@@ -20,6 +20,7 @@ using ..LegacyModelCodes:
     _compat_enum_parse
 using ..CommandTypes: PropulsiveManeuverCommand, PropulsiveBurnPlan
 using ..EffectorSampling: StateSample
+using ..StateViews: StateLayout
 using StaticArrays
 using Reexport
 
@@ -763,13 +764,16 @@ export RhsEffectorDecision, RhsExecutionPlan
     # evaluation at the control-effector barrier, about 40% of a coupled solve's
     # allocation. `const` keeps the fields as fixed as before, so the compiler
     # may still hoist their loads.
-    mutable struct ODEParams{A <: SimulationConfiguration}
+    mutable struct ODEParams{A <: SimulationConfiguration, L <: Union{Nothing, StateLayout}}
         const n_sats::Int
         const args::A # Arguments dictionary
         const shared_buffers::SharedBuffers # Shared buffers for callback and integrator
         const is_active::Vector{Bool} # Vector to track which satellites are still active in the simulation
         const orbit_counter::Vector{Int64} # Counter for the number of orbits completed
         const save_cache::SaveCache # Cache for saving results
+        # The state's named layout when the solver holds the plain vector
+        # (see StateViews); `nothing` when it holds the ComponentVector itself.
+        const state_layout::L
     end
 
     function ODEParams(;
@@ -779,16 +783,18 @@ export RhsEffectorDecision, RhsExecutionPlan
         is_active::Vector{Bool}=[true for _ in 1:n_sats],
         orbit_counter::Vector{Int64}=ones(Int64, n_sats),
         save_cache::SaveCache=SaveCache(),
+        state_layout::Union{Nothing, StateLayout}=nothing,
     )
         args isa SimulationConfiguration || throw(ArgumentError("ODEParams args must be a SimulationConfiguration."))
         shared_buffers isa SharedBuffers || throw(ArgumentError("ODEParams shared_buffers must be a SharedBuffers."))
-        return ODEParams{typeof(args)}(
+        return ODEParams{typeof(args), typeof(state_layout)}(
             n_sats,
             args,
             shared_buffers,
             is_active,
             orbit_counter,
             save_cache,
+            state_layout,
         )
     end
 end

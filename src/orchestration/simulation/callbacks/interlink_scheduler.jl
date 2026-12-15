@@ -16,7 +16,7 @@ function interlink_scheduler_callback(; candidate_force=nothing, initialization_
 		# Terminal hardware the power budget sheds closes its links; the battery's
 		# step-end update runs before this callback.
 		selected = schedule_interlinks!(model, args.scheduling_policy_model,
-			args.dynamics_model.spacecraft, integrator.u, planet.μ;
+			args.dynamics_model.spacecraft, state_view(integrator), planet.μ;
 			candidate_force, previous_active, is_active=integrator.p.is_active,
 			context=LinkContext(time_s=Float64(integrator.t), planet=planet),
 			terminal_available=terminal_availability(model, args.dynamics_model.spacecraft))

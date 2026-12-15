@@ -164,7 +164,8 @@ function _active_phase_solver_settings(p, reltol, abstol)
         macro_cap = isnothing(cfg.multirate_slow_dt_s) ? min(tol.dt_max_orbit, 2.0) : cfg.multirate_slow_dt_s
         cap = min(cap, macro_cap)
     end
-    reltol, abstol = _callback_tolerances_for_phase(reltol, abstol, p.args, inside)
+    reltol, abstol = _callback_tolerances_for_phase(state_view(reltol, p), state_view(abstol, p), p.args, inside)
+    reltol, abstol = solver_data(reltol), solver_data(abstol)
     return cap, reltol, abstol
 end
 

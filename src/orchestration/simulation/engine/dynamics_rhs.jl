@@ -2482,8 +2482,8 @@ end
 # Stride of the raw state layout the direct assembly writes, or 0 when this
 # RHS call must take the generic assembly.
 function _flat_translational_direct_layout_stride(
-    du::ComponentVector,
-    u::ComponentVector,
+    du::AbstractVector,
+    u::AbstractVector,
     p,
     env::SimulationModel.RhsPlanEnvConfig,
     rhs_kind::Symbol,
@@ -2522,8 +2522,8 @@ end
 end
 
 function _try_assign_flat_translational_rhs_direct_layout!(
-    du::ComponentVector,
-    u::ComponentVector,
+    du::AbstractVector,
+    u::AbstractVector,
     p,
     totals::Matrix{Float64},
     env::SimulationModel.RhsPlanEnvConfig,
@@ -2677,8 +2677,8 @@ function _prefill_environment_samples!(p, t::Float64, sc_state; atmosphere::Bool
 end
 
 function _spacecraft_dynamics_flat_constellation_effector_queue!(
-    du::ComponentVector,
-    u::ComponentVector,
+    du::AbstractVector,
+    u::AbstractVector,
     p,
     t::Float64,
     plan;
@@ -3697,7 +3697,8 @@ end
 # The wrapper exists because the timing has to enclose the whole evaluation and
 # the body below has two exits (the flat-queue route returns early). Wrapping
 # here is the only place both are covered.
-function spacecraft_dynamics!(du::ComponentVector, u::ComponentVector, p, t::Float64)
+function spacecraft_dynamics!(du::AbstractVector, u::AbstractVector, p, t::Float64)
+    du, u = state_view(du, p), state_view(u, p)
     run = p.shared_buffers.contact_runtime[]
     run === nothing && return _spacecraft_dynamics_unlocked!(du, u, p, t)
     Threads.atomic_cas!(run.busy, false, true) &&
@@ -3709,7 +3710,7 @@ function spacecraft_dynamics!(du::ComponentVector, u::ComponentVector, p, t::Flo
     end
 end
 
-function _spacecraft_dynamics_unlocked!(du::ComponentVector, u::ComponentVector, p, t::Float64)
+function _spacecraft_dynamics_unlocked!(du::AbstractVector, u::AbstractVector, p, t::Float64)
     trial = p.shared_buffers.rhs_width_trial[]
     if trial === nothing
         sbt = p.shared_buffers.spin_barrier_tuner
@@ -3871,7 +3872,7 @@ Base.@propagate_inbounds function _spacecraft_full_rhs!(sc_du, sc_state, p, i, t
     return nothing
 end
 
-function _spacecraft_dynamics_dispatch!(du::ComponentVector, u::ComponentVector, p, t::Float64)
+function _spacecraft_dynamics_dispatch!(du::AbstractVector, u::AbstractVector, p, t::Float64)
     sc_state = u.sc
     sc_du = du.sc
     dynamics_model = p.args.dynamics_model
@@ -3972,7 +3973,8 @@ Base.@propagate_inbounds function _spacecraft_slow_rhs!(sc_du, sc_state, p, i, t
     return nothing
 end
 
-function spacecraft_dynamics_slow!(du::ComponentVector, u::ComponentVector, p, t::Float64)
+function spacecraft_dynamics_slow!(du::AbstractVector, u::AbstractVector, p, t::Float64)
+    du, u = state_view(du, p), state_view(u, p)
     sc_state = u.sc
     sc_du = du.sc
     dynamics_model = p.args.dynamics_model
@@ -4069,7 +4071,8 @@ Base.@propagate_inbounds function _spacecraft_implicit_rhs!(sc_du, sc_state, p, 
     return nothing
 end
 
-function spacecraft_dynamics_implicit_atmosphere!(du::ComponentVector, u::ComponentVector, p, t::Float64)
+function spacecraft_dynamics_implicit_atmosphere!(du::AbstractVector, u::AbstractVector, p, t::Float64)
+    du, u = state_view(du, p), state_view(u, p)
     sc_state = u.sc
     sc_du = du.sc
     dynamics_model = p.args.dynamics_model
@@ -4165,7 +4168,8 @@ Base.@propagate_inbounds function _spacecraft_explicit_rhs!(sc_du, sc_state, p, 
     return nothing
 end
 
-function spacecraft_dynamics_explicit_remainder!(du::ComponentVector, u::ComponentVector, p, t::Float64)
+function spacecraft_dynamics_explicit_remainder!(du::AbstractVector, u::AbstractVector, p, t::Float64)
+    du, u = state_view(du, p), state_view(u, p)
     sc_state = u.sc
     sc_du = du.sc
     dynamics_model = p.args.dynamics_model
@@ -4240,7 +4244,8 @@ Base.@propagate_inbounds function _spacecraft_fast_control_rhs!(sc_du, sc_state,
     return nothing
 end
 
-function spacecraft_dynamics_fast_control!(du::ComponentVector, u::ComponentVector, p, t::Float64)
+function spacecraft_dynamics_fast_control!(du::AbstractVector, u::AbstractVector, p, t::Float64)
+    du, u = state_view(du, p), state_view(u, p)
     sc_state = u.sc
     sc_du = du.sc
     spacecraft = p.args.dynamics_model.spacecraft
@@ -4380,14 +4385,16 @@ end
 # Complete rigid-spacecraft partition for the event-preserving MRI driver.
 # Every component owns its whole derivative buffer; fields absent from that
 # partition stay zero, including station and interlink accounting states.
-function spacecraft_dynamics_mri_slow!(du::ComponentVector, u::ComponentVector, p, t::Float64)
+function spacecraft_dynamics_mri_slow!(du::AbstractVector, u::AbstractVector, p, t::Float64)
+    du, u = state_view(du, p), state_view(u, p)
     fill!(du, 0.0)
     spacecraft_dynamics_slow!(du, u, p, t)
     SimulationModel.SimulationCallbacks._publish_initial_force_outputs!(u, t, p)
     return nothing
 end
 
-function spacecraft_dynamics_mri_fast!(du::ComponentVector, u::ComponentVector, p, t::Float64)
+function spacecraft_dynamics_mri_fast!(du::AbstractVector, u::AbstractVector, p, t::Float64)
+    du, u = state_view(du, p), state_view(u, p)
     fill!(du, 0.0)
     spacecraft_dynamics_fast_control!(du, u, p, t)
     _apply_interlink_rhs!(du, u, p, t)
@@ -4408,7 +4415,8 @@ keep discrete controls fixed during a trial, and refresh the RHS at its accepted
 state before normal callbacks/output. This service does not authorize stochastic
 or history-mutating models and does not override frozen-atmosphere semantics.
 """
-function _trial_cartesian_rhs!(du::ComponentVector, u::ComponentVector, p, t::Float64)
+function _trial_cartesian_rhs!(du::AbstractVector, u::AbstractVector, p, t::Float64)
+    du, u = state_view(du, p), state_view(u, p)
     cb_env = SimulationModel.SimulationCallbacks._callback_env_config(p)
     if cb_env.density_freeze_per_step &&
             !(p.args.environment_model.density_model isa SimulationModel.NoAtmosphereModel)

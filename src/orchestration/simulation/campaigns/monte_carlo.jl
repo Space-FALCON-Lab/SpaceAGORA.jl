@@ -246,149 +246,14 @@ end
 
 The per-sample callable a consumer runs: `f` wrapped in the result and timing
 bookkeeping every route shares. This is the object a `CachingPool` keys its
-worker-side cache on, which is why it is built once per campaign function
-rather than once per dispatch -- see [`_acquire_dispatch_runner`](@ref).
+worker-side cache on, so it is built once per dispatch.
 """
 _make_dispatch_runner(f) = (index, seed) -> _run_monte_carlo_sample(f, index, seed)
-
-# What one dispatch borrowed: the `CachingPool` its worker feeders dispatch
-# through (`nothing` when there are no pool workers, or when a `worker_runner`
-# stands in for them), the per-sample callable both classes run, and whether
-# the two came from the process pool's cache (release them) or belong to this
-# dispatch alone (clear them).
-struct _DispatchRunner
-    pool::Union{Nothing, CachingPool}
-    run::Any
-    shared::Bool
-end
-
-"""
-    _pool_dispatch_cache_enabled() -> Bool
-
-Whether a process dispatch may reuse the pool's cached closure across
-campaigns. Off by default: measured at the P3 point it saves 0.3-0.6 ms per
-worker per dispatch, and it extends the assumption that a campaign function's
-captured state is not mutated -- from within one campaign to across every
-campaign that dispatches it -- which a caller cannot be expected to know.
-`SPACEAGORA_POOL_DISPATCH_CACHE=1` enables it for campaigns whose closure is
-large and immutable between dispatches; `0` (the default) keeps the
-per-dispatch `CachingPool` plus `clear!`.
-"""
-@inline function _pool_dispatch_cache_enabled()::Bool
-    return lowercase(strip(get(ENV, "SPACEAGORA_POOL_DISPATCH_CACHE", "0"))) in ("1", "true", "yes", "on")
-end
-
-"""
-    _acquire_dispatch_runner(cache_pool, f, worker_ids, needs_pool) -> _DispatchRunner
-
-The `CachingPool` and per-sample callable for one dispatch, reused from
-`cache_pool` when the last dispatch through it ran the same `f` over the same
-workers.
-
-`CachingPool` keys its worker-side cache on the identity of the function it is
-handed -- an `IdDict` on `(worker, f)`, and `objectid` on a closure is by
-field, exactly as the `!==` test below is -- so a dispatch that builds a fresh
-pool and a fresh wrapper closure is a guaranteed cache miss on every worker:
-the campaign's closure is serialized to each of them again, a `RemoteChannel`
-is created there to hold it, and the `clear!` in the dispatch's `finally`
-tears both down. That is a per-dispatch cost, not a per-sample one.
-
-It is a SMALL one on a small closure. Measured on this repo's workstation at
-the P3 point, on a 2357-byte campaign closure, it is 0.3-0.6 ms per worker,
-about 4 ms across eight against a 500 ms campaign -- not what a pool worker's
-first sample of a campaign waits for (see `_collect_on_workers` for what is).
-What it removes scales with the size of what a campaign captures, and 2357
-bytes is the small end of that.
-
-Reuse is dropped -- the worker-side copies cleared, not merely forgotten --
-whenever `f` changes or the worker set changes, and by
-`shutdown_process_pool!`. The retained closure is one campaign's, never an
-accumulation; see the `ProcessPool` docstring.
-
-It costs one assumption. A worker runs a DESERIALIZED COPY of the campaign
-function, so state the function captures and the coordinator then mutates is
-not seen by the copy. One dispatch already required that -- the closure is
-shipped once and reused for every sample of the campaign -- and reuse extends
-the requirement across consecutive campaigns that dispatch the same function.
-A campaign whose function reads mutable state that changes between campaigns
-must set `SPACEAGORA_POOL_DISPATCH_CACHE=0`.
-
-`needs_pool` is false when the worker class is standing in for
-`remotecall_fetch` (the `worker_runner` seam) or absent, in which case the
-callable is still cached but no `CachingPool` is built.
-"""
-function _acquire_dispatch_runner(cache_pool::Union{Nothing, ProcessPool}, f,
-                                  worker_ids::Vector{Int}, needs_pool::Bool)::_DispatchRunner
-    private = () -> _DispatchRunner(needs_pool ? CachingPool(copy(worker_ids)) : nothing,
-                                    _make_dispatch_runner(f), false)
-    (cache_pool === nothing || !_pool_dispatch_cache_enabled()) && return private()
-    return lock(cache_pool.lock) do
-        # One `CachingPool` cannot serve two dispatches at once: its feeders
-        # take workers from one channel, so a second campaign running beside
-        # this one would consume the workers this one is waiting for. It gets
-        # its own pool and pays the old cost, which is what it paid before.
-        cache_pool.dispatch_busy && return private()
-        if cache_pool.dispatch_runner === nothing || cache_pool.dispatch_f !== f ||
-                cache_pool.dispatch_workers != worker_ids
-            _drop_dispatch_cache!(cache_pool)
-            cache_pool.dispatch_f = f
-            cache_pool.dispatch_runner = _make_dispatch_runner(f)
-            cache_pool.dispatch_workers = copy(worker_ids)
-        end
-        if needs_pool && cache_pool.dispatch_pool === nothing
-            cache_pool.dispatch_pool = CachingPool(copy(worker_ids))
-        end
-        cache_pool.dispatch_busy = true
-        return _DispatchRunner(needs_pool ? cache_pool.dispatch_pool : nothing,
-                               cache_pool.dispatch_runner, true)
-    end
-end
-
-"""
-    _release_dispatch_runner(cache_pool, entry)
-
-End one dispatch's use of `entry`: a borrowed cache goes back to the pool for
-the next campaign, a private one is cleared on its workers here and now.
-"""
-function _release_dispatch_runner(cache_pool::Union{Nothing, ProcessPool},
-                                  entry::_DispatchRunner)::Nothing
-    if !entry.shared
-        # Drop the cached closure on the workers; it can capture large
-        # configuration state that should not outlive the campaign.
-        entry.pool === nothing || Distributed.clear!(entry.pool)
-        return nothing
-    end
-    cache_pool === nothing && return nothing
-    lock(cache_pool.lock) do
-        cache_pool.dispatch_busy = false
-    end
-    return nothing
-end
-
-"""
-    _drop_dispatch_cache!(cache_pool)
-
-Forget the cached closure and clear its copies on the workers. This is the
-bound on what the cache retains, and the only thing that removes a campaign's
-configuration state from the pool's workers.
-"""
-function _drop_dispatch_cache!(cache_pool::ProcessPool)::Nothing
-    lock(cache_pool.lock) do
-        cache_pool.dispatch_pool === nothing || Distributed.clear!(cache_pool.dispatch_pool)
-        cache_pool.dispatch_pool = nothing
-        cache_pool.dispatch_f = nothing
-        cache_pool.dispatch_runner = nothing
-        empty!(cache_pool.dispatch_workers)
-        return nothing
-    end
-    return nothing
-end
 
 """
     _run_monte_carlo_mixed(f, seeds, spec, worker_ids, local_slots;
                            class_sink=nothing, take_sink=nothing,
-                           ordinal_sink=nothing, worker_runner=nothing,
-                           cache_pool=nothing) -> Vector{MonteCarloSampleResult}
+                           ordinal_sink=nothing, worker_runner=nothing) -> Vector{MonteCarloSampleResult}
 
 One job queue, two kinds of consumer: one `@async` feeder per pool worker,
 each blocking on a `remotecall_fetch` of a single sample, and `local_slots`
@@ -421,11 +286,6 @@ consumer, which is what separates "a pool worker's first sample is slow" from
 the consumer bookkeeping above -- class tags and take stamps -- can be tested against both classes in one process, without
 a `Distributed` pool. It changes nothing when `nothing`.
 
-`cache_pool` is the [`ProcessPool`](@ref) whose cached `CachingPool` and
-per-sample closure this dispatch may reuse (see
-[`_acquire_dispatch_runner`](@ref)). Without it the dispatch builds both for
-itself and clears them afterwards, as every dispatch used to.
-
 Pool workers are `--threads=1`, so with W workers on a T-thread coordinator a
 process-only campaign uses W cores and leaves T idle; the local slots are how
 the process route fills them (see `ParallelProfiles.mixed_local_slots` for
@@ -438,8 +298,7 @@ function _run_monte_carlo_mixed(
     class_sink::Union{Nothing, Vector{Symbol}} = nothing,
     take_sink::Union{Nothing, Vector{Float64}} = nothing,
     ordinal_sink::Union{Nothing, Vector{Int}} = nothing,
-    worker_runner = nothing,
-    cache_pool::Union{Nothing, ProcessPool} = nothing
+    worker_runner = nothing
 )
     (isempty(worker_ids) && local_slots < 1) && throw(ArgumentError(
         "_run_monte_carlo_mixed needs at least one pool worker or one local slot."))
@@ -460,13 +319,9 @@ function _run_monte_carlo_mixed(
 
     samples = Vector{Union{Nothing, MonteCarloSampleResult}}(nothing, length(seeds))
     stop_requested = Base.Threads.Atomic{Bool}(false)
-    # Both classes run the same callable; only how it is reached differs. It
-    # comes from the pool's cache when there is one, so the workers' copies of
-    # it survive from campaign to campaign.
-    dispatch = _acquire_dispatch_runner(cache_pool, f, worker_ids,
-                                        worker_runner === nothing && !isempty(worker_ids))
-    run_sample = dispatch.run
-    pool = dispatch.pool
+    # Both classes run the same callable; only how it is reached differs.
+    run_sample = _make_dispatch_runner(f)
+    pool = worker_runner === nothing && !isempty(worker_ids) ? CachingPool(copy(worker_ids)) : nothing
     consume = (run, class, ordinal) -> begin
         while true
             spec.fail_fast && stop_requested[] && break
@@ -504,7 +359,9 @@ function _run_monte_carlo_mixed(
             end
         end
     finally
-        _release_dispatch_runner(cache_pool, dispatch)
+        # Drop the cached closure on the workers; it can capture large
+        # configuration state that should not outlive the campaign.
+        pool === nothing || Distributed.clear!(pool)
     end
 
     # samples[index] writes plus the in-order filter above already leave
@@ -520,11 +377,9 @@ end
 function _run_monte_carlo_process(f, seeds::Vector, spec::MonteCarloSpec, worker_ids::Vector{Int};
                                   class_sink::Union{Nothing, Vector{Symbol}} = nothing,
                                   take_sink::Union{Nothing, Vector{Float64}} = nothing,
-                                  ordinal_sink::Union{Nothing, Vector{Int}} = nothing,
-                                  cache_pool::Union{Nothing, ProcessPool} = nothing)
+                                  ordinal_sink::Union{Nothing, Vector{Int}} = nothing)
     return _run_monte_carlo_mixed(f, seeds, spec, worker_ids, 0; class_sink = class_sink,
-                                  take_sink = take_sink, ordinal_sink = ordinal_sink,
-                                  cache_pool = cache_pool)
+                                  take_sink = take_sink, ordinal_sink = ordinal_sink)
 end
 
 """

@@ -285,13 +285,11 @@ function _run_campaign_with_route_env(f, spec::MonteCarloSpec, plan;
             with_outer_split_share(split_share(local_slots)) do
                 _run_monte_carlo_mixed(f, spec.seeds, spec, active_workers, local_slots;
                                        class_sink=classes, take_sink=takes,
-                                       ordinal_sink=ordinals,
-                                       cache_pool=pool)
+                                       ordinal_sink=ordinals)
             end
         else
             _run_monte_carlo_process(f, spec.seeds, spec, active_workers; class_sink=classes,
-                                     take_sink=takes, ordinal_sink=ordinals,
-                                     cache_pool=pool)
+                                     take_sink=takes, ordinal_sink=ordinals)
         end
         elapsed_s = (time_ns() - start_ns) / 1.0e9
         if trace

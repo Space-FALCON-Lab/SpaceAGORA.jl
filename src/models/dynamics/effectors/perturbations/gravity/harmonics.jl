@@ -70,6 +70,7 @@ function _harmonics_scalar_force_ii(
 )::Tuple{SVector{3, Float64}, SVector{3, Float64}}
     rVec_cart, inv_r, s, t, u = _harmonics_frame_terms(L_PI, pos_ii)
     A = workspace.A
+    diag = workspace.diag
     R = workspace.R
     I = workspace.I
 
@@ -77,50 +78,50 @@ function _harmonics_scalar_force_ii(
     L = model.L
     M = model.M
 
-    # NOTE: A[1,1] is already initialised to 1.0 in _make_harmonics_scratch_workspace.
-    # We only need to refresh the sub-diagonal entries that depend on the current
-    # position (u = z/r changes every call).
-    A[2, 1] = u * sqrt_3
-    @inbounds for n = 1:L+1
-        row = n + 1
-        A[row + 1, row] = u * model.sqrt_2n_plus_3[n] * A[row, row]
+    # The batch kernel's rolling window with B = 1, statement for statement:
+    # same recurrences, same operand order, so the two kernels stay bit
+    # identical (harmonics_kernel_identity_tests). See the batch kernel for why
+    # `zcol` must be zeroed: a slot is reused three rows later and on the next
+    # call, and the full triangle this replaces read its allocation zero there.
+    slot_1 = _harmonics_row_slot(1)
+    slot_2 = _harmonics_row_slot(2)
+    @inbounds begin
+        A[1, slot_1] = 1.0
+        A[2, slot_1] = 0.0
+        A[1, slot_2] = u * sqrt_3
+        A[2, slot_2] = diag[2]
+        A[3, slot_2] = 0.0
     end
 
     # Longitude trig recurrence: R[j] = Re[(s+it)^(j-1)], I[j] = Im[(s+it)^(j-1)]
     R[1] = 1.0
     I[1] = 0.0
-    Rn = 1.0
-    In = 0.0
     @inbounds for j = 2:(M + 2)
-        Rn, In = s * Rn - t * In, s * In + t * Rn
-        R[j] = Rn
-        I[j] = In
+        Rn = R[j - 1]
+        In = I[j - 1]
+        R[j] = s * Rn - t * In
+        I[j] = s * In + t * Rn
     end
 
     ρ = RE * inv_r
     a1 = a2 = a3 = a4 = 0.0
-
-    max_recur_row = 2
     ρ_np1 = -model.gm_m3s2 * inv_r * ρ
+    m_cap = max(M, 1)
     @inbounds for l = 1:L
         row = l + 1
-
-        if row > max_recur_row
-            jmax = min(max(M, 1) + 1, l - 1)
-            @inbounds for j = 1:jmax
-                A[row, j] = u * model.N1[row, j] * A[row - 1, j] - model.N2[row, j] * A[row - 2, j]
-            end
-            max_recur_row = row
-        end
-
         next_row = row + 1
-        if next_row > max_recur_row
-            jmax_next = min(max(M, 1) + 1, l)
-            @inbounds for j = 1:jmax_next
-                A[next_row, j] = u * model.N1[next_row, j] * A[next_row - 1, j] - model.N2[next_row, j] * A[next_row - 2, j]
-            end
-            max_recur_row = next_row
+        slot_prev = _harmonics_row_slot(row - 1)
+        slot_row = _harmonics_row_slot(row)
+        slot_next = _harmonics_row_slot(next_row)
+
+        for j = 1:min(m_cap + 1, l)
+            A[j, slot_next] = u * model.N1[next_row, j] * A[j, slot_row] - model.N2[next_row, j] * A[j, slot_prev]
         end
+        zcol_next = (next_row - 1) <= m_cap ? (next_row + 1) : (m_cap + 2)
+        zcol_next <= L + 4 && (A[zcol_next, slot_next] = 0.0)
+        sub_j = next_row - 1
+        A[sub_j, slot_next] = u * model.sqrt_2n_plus_3[next_row - 2] * diag[sub_j]
+        A[next_row, slot_next] = diag[next_row]
 
         ρ_np1 *= ρ
         rr = ρ_np1 / RE
@@ -129,14 +130,13 @@ function _harmonics_scalar_force_ii(
         sum3 = 0.0
         sum4 = 0.0
 
-        C0 = model.C[row, 1]
         # I[1] == 0.0 always; R[1] == 1.0 always — exploit this to save two multiplies.
-        D0 = C0 * sqrt_2
-        sum3 += model.VR01[row, 1] * A[row, 2] * D0
-        sum4 += model.VR11[row, 1] * A[row + 1, 2] * D0
+        D0 = model.C[row, 1] * sqrt_2
+        sum3 += model.VR01[row, 1] * A[2, slot_row] * D0
+        sum4 += model.VR11[row, 1] * A[2, slot_next] * D0
 
         active_orders = model.active_orders_by_degree[row]
-        @inbounds for idx in eachindex(active_orders)
+        for idx in eachindex(active_orders)
             m = active_orders[idx]
             j = m + 1
             C = model.C[row, j]
@@ -149,11 +149,11 @@ function _harmonics_scalar_force_ii(
             E = (C * R_term + S * I_term) * sqrt_2
             F = (S * R_term - C * I_term) * sqrt_2
 
-            mA = m * A[row, j]
+            mA = Float64(m) * A[j, slot_row]
             sum1 += mA * E
             sum2 += mA * F
-            sum3 += model.VR01[row, j] * A[row, j + 1] * D
-            sum4 += model.VR11[row, j] * A[row + 1, j + 1] * D
+            sum3 += model.VR01[row, j] * A[j + 1, slot_row] * D
+            sum4 += model.VR11[row, j] * A[j + 1, slot_next] * D
         end
 
         a1 += rr * sum1

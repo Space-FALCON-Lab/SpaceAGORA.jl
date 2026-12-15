@@ -920,7 +920,7 @@ end
     end
 
     policy = SimulationModel.ParallelPolicy.thread_policy_decision(
-        n_effectors;
+        n_effectors, penv;
         mode=mode,
         threshold=env.effector_thread_threshold,
         heavy_work=heavy_work,
@@ -928,7 +928,6 @@ end
         outer_active=outer_active,
         allow_with_outer=allow_with_outer,
         source=:dynamic_effectors,
-        env=penv
     )
     allotment = min(policy.allotment, max_allotment)
     use_threads = policy.use_threads && allotment > 1
@@ -1024,6 +1023,28 @@ end
 
 @inline function _rhs_flat_min_sats()::Int
     return SimulationModel.ParallelPolicy.parse_thread_threshold_env("SPACEAGORA_EFFECTOR_FLAT_MIN_SATS", 24)
+end
+
+# The smallest constellation the auto route sends to the flat route at a given
+# thread budget. At one thread a stack with harmonics crosses over well below
+# the default floor: the batched coefficient sweep beats the per-satellite
+# scalar kernel from 8 spacecraft on, and loses at 4. Measured at one thread,
+# bit-identical final states, per sample or solve:
+#
+#   spacecraft                  4       8       16
+#   harmonics L50, vacuum     0.51 s  0.97 s  1.95 s  per-satellite route
+#                             0.57 s  0.52 s  0.82 s  flat route
+#   harmonics L50 + fM aero   0.23 s  0.43 s  0.83 s  per-satellite route
+#                             0.26 s  0.26 s  0.40 s  flat route
+#
+# (gravity_<n>sat_l50_vacuum_100000s and mcgrid_<n>sat_8mc_long, predictive.)
+# Above one thread the default floor stays: it gates the flat route's worker
+# team, which this measurement does not cover.
+const _RHS_HARMONICS_FLAT_MIN_SATS_ONE_THREAD = 8
+
+@inline function _rhs_flat_min_sats_at_budget(env, dynamic_effectors::Tuple, budget::Int)::Int
+    budget <= 1 && _has_any_harmonics_effector(dynamic_effectors) || return env.flat_min_sats
+    return min(env.flat_min_sats, _RHS_HARMONICS_FLAT_MIN_SATS_ONE_THREAD)
 end
 
 @inline function _rhs_flat_min_effectors()::Int
@@ -1527,7 +1548,8 @@ end
     # viable_workers inside _accumulate_harmonics_flat_batch!, so this routing is
     # safe at any thread budget.
     single_harmonics_flat = _rhs_single_harmonics_flat_supported(env, dynamic_effectors)
-    if single_harmonics_flat && active_sats >= env.flat_min_sats && active_sats > 1
+    flat_min_sats = _rhs_flat_min_sats_at_budget(env, dynamic_effectors, budget)
+    if single_harmonics_flat && active_sats >= flat_min_sats && active_sats > 1
         # A higher-level campaign (or benchmark harness) already owns an outer
         # split -- this route fires on every RHS/ODE step, not once per
         # sample, so nesting its own multi-worker batch here would repeatedly
@@ -1638,10 +1660,10 @@ end
     # route preserves that shared work when a second pre-passed effector is added.
     # See docs/architecture/third_body_cost.md for the current routing constraints.
     #
-    # `env.flat_min_sats` gates this for the same reason it gates the
+    # The flat-route floor gates this for the same reason it gates the
     # single-harmonics branch: below it the batched sweep has too few
     # spacecraft to pay for the flat route's slot and state buffers.
-    if budget <= 1 && active_sats > 1 && active_sats >= env.flat_min_sats &&
+    if budget <= 1 && active_sats > 1 && active_sats >= flat_min_sats &&
        _rhs_flat_supported(env, dynamic_effectors) &&
        _rhs_all_prepass_effectors(dynamic_effectors)
         return (
@@ -1974,6 +1996,9 @@ function _initialize_harmonics_workspace_buffers!(p)
         resize!(workspaces, n_sats)
     end
     fill!(workspaces, nothing)
+    scratch = p.shared_buffers.rhs_force_scratch
+    length(scratch) == 2 * n_sats ||
+        (resize!(scratch, 2 * n_sats); scratch .= [zero(MVector{3, Float64}) for _ in 1:(2 * n_sats)])
     return nothing
 end
 

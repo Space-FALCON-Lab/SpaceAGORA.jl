@@ -158,6 +158,20 @@ end
     @test plan.allotment == 1
 end
 
+@testset "at one thread, harmonics stacks take the flat route from 8 spacecraft" begin
+    # The batched coefficient sweep beats the per-satellite scalar kernel from
+    # 8 spacecraft at one thread, alone or with the fM aerodynamics pre-pass
+    # (see `_rhs_flat_min_sats_at_budget`).
+    for aero in (false, true)
+        at = rhd_plan(8, 1; aero=aero)
+        @test at.mode == :flat_constellation_effector_queue
+        @test at.allotment == 1
+        @test rhd_plan(7, 1; aero=aero).mode == :satellite_batch
+    end
+    # A lower floor set by the user still wins.
+    @test rhd_plan(4, 1, "SPACEAGORA_EFFECTOR_FLAT_MIN_SATS" => "4").mode == :flat_constellation_effector_queue
+end
+
 @testset "an enclosing outer split still collapses the width to one" begin
     plan = rhd_plan(64, max(2, min(8, Threads.nthreads())), "SPACEAGORA_OUTER_PARALLEL_ACTIVE" => "1")
     @test plan.mode == :flat_constellation_effector_queue

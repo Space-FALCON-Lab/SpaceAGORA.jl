@@ -442,10 +442,12 @@ native-GRAM configuration is eligible.
 """
 @inline function _rhs_density_service_candidate(p, num_sats::Int; auto_process::Bool=false)::Bool
     num_sats > 0 || return false
-    _gram_process_pool_enabled(auto_process) || return false
+    # Model checks first: they are field reads, and this runs every RHS call,
+    # while the pool switch parses ENV.
     model = p.args.environment_model.density_model
     model isa EnvironmentModels.GRAMAtmosphereModel || return false
     model.constructor_kwargs === nothing && return false
+    _gram_process_pool_enabled(auto_process) || return false
     # Same wind-history rule the batch evaluator applies, checked here so a
     # run whose winds exclude the service does not stage a batch every RHS.
     _gram_process_pool_declines(

@@ -15,7 +15,7 @@ function _power_snapshot(sc_view, spacecraft, p, sat_idx::Int, t::Float64; state
     generation = 0.0
     if any(link -> !isempty(link.solar_arrays), spacecraft.links)
         et = p.shared_buffers.et_start[] + t
-        sun_dir = ephemerides_sun_ii(args.environment_model.ephemerides_model, planet, et)
+        sun_dir = _sun_direction_at_et(planet, args.environment_model.ephemerides_model, p.shared_buffers, et)
         if sun_dir !== nothing
             pos = SVector{3, Float64}(sc_view.pos[1], sc_view.pos[2], sc_view.pos[3])
             sun_ii = SVector{3, Float64}(sun_dir) * mean_solar_distance_m(planet)

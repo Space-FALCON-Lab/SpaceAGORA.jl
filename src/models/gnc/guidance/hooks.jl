@@ -16,6 +16,7 @@ module GuidanceHooks
     using ..NavigationHooks: rpo_clearance_distance_to_station, rpo_clearance_to_station, rpo_path_clearance_stats
     using ..CommandTypes: PropulsiveManeuverCommand, AerobrakingControlCommand
     using ..EphemeridesModels: ephemerides_frame_lpi
+    using ..EphemerisTables: _planet_lpi_at_et, _planet_relative_state
     using ..GravityEffectors: aerobraking_gravity_force_ii
     using ..ReferenceSystems
     using ..LinearAlgebra

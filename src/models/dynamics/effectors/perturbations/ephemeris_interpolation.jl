@@ -114,3 +114,52 @@ end
     end
     return ephemerides_frame_lpi(ephemerides_model, planet, et)
 end
+
+# Planet-fixed position and velocity from inertial ones and the frame `l_pi`.
+# The one body of this arithmetic, kept `@noinline` so every route that reads the
+# planet frame (the right-hand side, callbacks, guidance queries) runs the same
+# compiled code and agrees to the last bit.
+@noinline function _planet_relative_state(
+    pos_ii::SVector{3, Float64},
+    vel_ii::SVector{3, Float64},
+    planet,
+    l_pi::SMatrix{3, 3, Float64}
+)::Tuple{SVector{3, Float64}, SVector{3, Float64}}
+    pos_pp = SVector{3, Float64}(l_pi * pos_ii)
+    # planet.ω is the spin vector in the planet-fixed frame (pole = +z there), so
+    # the transport term must be evaluated AFTER rotating into that frame; taking
+    # the cross product in J2000 axes points the co-rotation velocity along the
+    # J2000 pole instead of the body pole (~250 m/s misdirected at Mars periapsis).
+    vel_pp = SVector{3, Float64}(l_pi * vel_ii - cross(planet.ω, pos_pp))
+    return pos_pp, vel_pp
+end
+
+# Planet-fixed state at epoch `et`, from the same frame lookup and rigid-spin
+# transport as the right-hand side. Callbacks and guidance queries that need the
+# fixed state during a solve use this, so they see the planet the dynamics see
+# instead of an exact SPICE frame that differs from the table by its fit error.
+@inline function _planet_fixed_state_at_et(
+    pos_ii::SVector{3, Float64},
+    vel_ii::SVector{3, Float64},
+    planet,
+    ephemerides_model,
+    shared,
+    et::Float64
+)::Tuple{SVector{3, Float64}, SVector{3, Float64}}
+    return _planet_relative_state(pos_ii, vel_ii, planet, _planet_lpi_at_et(planet, ephemerides_model, shared, et))
+end
+
+# Unit vector from the planet to the Sun at epoch `et`: from the Sun table when
+# the run has one and it covers `et`, otherwise from the ephemerides backend (a
+# direct SPICE call), which is also the answer when the run has no Sun table.
+@inline function _sun_direction_at_et(planet, ephemerides_model, shared, et::Float64)::Union{Nothing, SVector{3, Float64}}
+    cache = shared.srp_sun_ephemeris_cache[]
+    if cache isa SRPSunEphemerisCache
+        position = _srp_sun_position_from_cache_j2000_m(cache, et)
+        if position !== nothing
+            distance = norm(position)
+            isfinite(distance) && distance > 0.0 && return position / distance
+        end
+    end
+    return ephemerides_sun_ii(ephemerides_model, planet, et)
+end

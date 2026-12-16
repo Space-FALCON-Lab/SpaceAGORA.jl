@@ -102,7 +102,7 @@ end
     r_i, v_i = CallbackServices._state_position_ii(u, i), CallbackServices._state_velocity_ii(u, i)
     env = p.args.environment_model
     et = p.shared_buffers.et_start[] + Float64(t)
-    return r_intor_p!(r_i, v_i, env.planet, et, env.ephemerides_model)
+    return _planet_fixed_state_at_et(r_i, v_i, env.planet, env.ephemerides_model, p.shared_buffers, et)
 end
 
 function get_touchdown_callback(specs)
@@ -742,7 +742,7 @@ function _record_default_save_fields_fused!(
         _record_vector3!(position_storage, sat_idx, sample_idx, pos)
         _record_vector3!(velocity_storage, sat_idx, sample_idx, vel)
 
-        rp, _ = r_intor_p!(pos, vel, planet, et, ephemerides_model)
+        rp, _ = _planet_fixed_state_at_et(pos, vel, planet, ephemerides_model, p.shared_buffers, et)
         latlong = rtolatlong(rp, planet, ephemerides_model)
         altitude_storage[sat_idx, sample_idx] = latlong[1]
         latitude_storage[sat_idx, sample_idx] = rad2deg(latlong[2])

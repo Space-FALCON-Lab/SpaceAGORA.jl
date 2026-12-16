@@ -132,4 +132,10 @@ function main(opts)
     return nothing
 end
 
-main(parse_arguments(ARGS))
+# The router can start process workers on its own, including near the end of a
+# campaign; remove them all, so none outlives the coordinator on a batch node.
+try
+    main(parse_arguments(ARGS))
+finally
+    SpaceAGORA.shutdown_process_pool!(SpaceAGORA.campaign_process_pool())
+end

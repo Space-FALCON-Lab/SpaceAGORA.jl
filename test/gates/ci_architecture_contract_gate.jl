@@ -212,7 +212,7 @@ occursin("using ...GuidanceModels: AerobrakingCampaignPropulsiveManeuverGuidance
     error("DynamicEffectors split contract violation: GuidanceModels shim is not forwarding from the top-level GuidanceModels owner.")
 !occursin(r"^\s+module\s+(GravityEffectors|AerodynamicEffectors|PerturbationEffectors|ThrusterModels|GuidanceModels)"m, force_torque_src) ||
     error("DynamicEffectors split contract violation: child modules still live inline in force_torque_models.jl.")
-occursin("export aerobraking_gravity_force_ii, srp, srp_cannonball_accel", force_torque_src) ||
+occursin("export srp, srp_cannonball_accel", force_torque_src) ||
     error("DynamicEffectors is not re-exporting the flat helper symbols expected by SimulationModel.")
 occursin("SimulationModel.ParallelPolicy.refresh_multibody_parallel_mode!()", setup_src) ||
     error("The engine does not refresh the multibody parallel mode through its canonical ParallelPolicy owner.")
@@ -227,16 +227,12 @@ occursin("using ..GuidanceModels: AerobrakingCampaignPropulsiveManeuverGuidanceM
     error("GuidanceHooks is not importing the guidance model from the top-level GuidanceModels owner.")
 occursin("using ..CommandTypes: PropulsiveManeuverCommand, AerobrakingControlCommand", guidance_hooks_src) ||
     error("GuidanceHooks is not importing command types from CommandTypes.")
-occursin("using ..GravityEffectors: aerobraking_gravity_force_ii", guidance_hooks_src) ||
-    error("GuidanceHooks is not importing aerobraking_gravity_force_ii from the top-level GravityEffectors boundary.")
 !occursin("DynamicEffectors", guidance_hooks_src) ||
     error("GuidanceHooks still depends on DynamicEffectors directly.")
 occursin("using ..ThrusterModels: BaseThrusterModel", control_hooks_src) ||
     error("ControlHooks is not importing BaseThrusterModel from the top-level ThrusterModels owner.")
 occursin("using ..CommandTypes: PropulsiveManeuverCommand", control_hooks_src) ||
     error("ControlHooks is not importing PropulsiveManeuverCommand from CommandTypes.")
-occursin("using ..GravityEffectors: aerobraking_gravity_force_ii", control_hooks_src) ||
-    error("ControlHooks is not importing aerobraking_gravity_force_ii from the top-level GravityEffectors boundary.")
 !occursin("DynamicEffectors", control_hooks_src) ||
     error("ControlHooks still depends on DynamicEffectors directly.")
 occursin("using ..ThrusterModels: BaseThrusterModel", callback_registry_src) ||

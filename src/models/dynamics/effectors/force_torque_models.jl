@@ -19,12 +19,8 @@ module DynamicEffectors
 
     include(joinpath(@__DIR__, "force_torque_models", "plume_surface_interaction.jl"))
 
-    # Gravity helpers still rely on perturbation calculations for legacy aerobraking paths.
-    @eval GravityEffectors using ..PerturbationEffectors
-
     using .GravityEffectors: ConstantGravityModel, InverseSquaredGravityModel, InverseSquaredJ2GravityModel
     using .GravityEffectors: GravityGradientTorqueModel
-    using .GravityEffectors: aerobraking_gravity_force_ii
     using .AerodynamicEffectors: AerodynamicCoefficientConstant, AerodynamicCoefficientfM, AerodynamicCoefficientNoBallisticFlight
     using .AerodynamicEffectors: AerodynamicCommandedAreaDragModel, FacetDragModel
     using .AerodynamicEffectors: collect_and_reset_link_wrenches!
@@ -54,7 +50,7 @@ module DynamicEffectors
 
     export ConstantGravityModel, InverseSquaredGravityModel, InverseSquaredJ2GravityModel, GravityGradientTorqueModel
     export NBodyGravityModel, GravitationalHarmonicsModel, SolarRadiationPressureModel, FacetSolarRadiationPressureModel
-    export aerobraking_gravity_force_ii, srp, srp_cannonball_accel, planetary_albedo_accel, planetary_ir_accel
+    export srp, srp_cannonball_accel, planetary_albedo_accel, planetary_ir_accel
     export MagneticTorqueRodModel, get_magnetic_field_dipole, calculate_magnetic_torque, rod_field_body
     export EddyCurrentDampingModel, eddy_damping_torque
     export LVLHCascadeAttitudeControlModel

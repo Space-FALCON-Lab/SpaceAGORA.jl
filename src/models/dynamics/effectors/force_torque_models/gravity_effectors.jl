@@ -8,7 +8,7 @@ module GravityEffectors
 
     export ConstantGravityModel, InverseSquaredGravityModel, InverseSquaredJ2GravityModel
     export GravityGradientTorqueModel
-    export aerobraking_gravity_force_ii, j2_secular_rates
+    export j2_secular_rates
 
     include(joinpath(@__DIR__, "..", "..", "..", "environment", "gravity", "gravity_models.jl"))
 end

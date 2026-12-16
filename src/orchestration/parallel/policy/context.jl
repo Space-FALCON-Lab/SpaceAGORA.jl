@@ -228,14 +228,68 @@ function _spin_run_request!(worker_id::Int, request)::Nothing
     return nothing
 end
 
+# Sleep until worker `w`'s generation moves past `my_gen` (or the pool stops).
+#
+# No lost wake-up: the parker sets `parked[w]` and re-checks the generation
+# while holding the condition's lock, and waits on that same lock. The
+# dispatcher first bumps the generation, then reads `parked[w]`:
+#   - it reads true: it takes the lock, which the parker holds until `wait`
+#     has released it, so the notify finds the parker already waiting;
+#   - it reads false: the parker's store comes later, so its re-check sees the
+#     bumped generation and does not wait.
+# This is a store-buffering pattern (each side stores, then loads the other's
+# variable), so it needs a full fence on both sides: Threads.Atomic loads are
+# acquire and stores release, which still let the parker's flag store sit in
+# the store buffer while its generation load runs. Without the fence the
+# dispatcher reads false, the parker reads the old generation, and the parker
+# sleeps through the dispatch while the coordinator spins on done_count.
+function _park_spinner!(pool::_SpinBarrierPool, w::Int, my_gen::Int)::Nothing
+    cond = pool.park_conds[w]
+    lock(cond)
+    try
+        pool.parked[w][] = true
+        Threads.atomic_fence()
+        while pool.worker_gen[w][] == my_gen && !pool.stop[]
+            wait(cond)
+        end
+        pool.parked[w][] = false
+    finally
+        unlock(cond)
+    end
+    return nothing
+end
+
+# Wake worker `w` if it is parked. Call after bumping its generation and a
+# Threads.atomic_fence() (see _park_spinner!).
+@inline function _wake_spinner!(pool::_SpinBarrierPool, w::Int)::Nothing
+    if pool.parked[w][]
+        cond = pool.park_conds[w]
+        lock(cond)
+        try
+            notify(cond)
+        finally
+            unlock(cond)
+        end
+    end
+    return nothing
+end
+
 function _spin_barrier_worker_loop_w(worker_id::Int, pool::_SpinBarrierPool)::Nothing
     my_gen = 0
     polls = 0
     while true
-        # Spin-poll until the coordinator bumps our generation counter.
+        # Spin-poll until the coordinator bumps our generation counter. Workers
+        # inside the dispatched width keep spinning (and yielding, see
+        # _spin_poll!) between regions: the gap between regions of one solve can
+        # exceed the cost of a condition-variable wake, which measured 3-16%
+        # slower on harmonics-only rows when they parked. Only workers beyond
+        # the width, which the plan does not use, park.
         while pool.worker_gen[worker_id][] == my_gen
             pool.stop[] && return nothing
             polls = _spin_poll!(polls)
+            if polls & 63 == 0 && worker_id > pool.width[]
+                _park_spinner!(pool, worker_id, my_gen)
+            end
         end
         my_gen += 1
         pool.stop[] && return nothing
@@ -300,9 +354,14 @@ function _spin_barrier_dispatch!(
             next_index     = next_index,
             f              = f,
         )
-        # Signal pool workers to start.
+        # Signal pool workers to start; wake those that parked.
+        pool.width[] = pool_workers
         @inbounds for w in 1:pool_workers
             Threads.atomic_add!(pool.worker_gen[w], 1)
+        end
+        Threads.atomic_fence()
+        @inbounds for w in 1:pool_workers
+            _wake_spinner!(pool, w)
         end
         # Coordinator executes the last worker slot (worker_id = workers).
         coordinator_error = nothing
@@ -348,8 +407,12 @@ end
 function _shutdown_spin_barrier_pool!(pool::_SpinBarrierPool)::Nothing
     pool.stop[] = true
     # Bump all worker generations so they wake from their spin-poll and see stop.
-    @inbounds for gen in pool.worker_gen
-        Threads.atomic_add!(gen, 1)
+    @inbounds for w in eachindex(pool.worker_gen)
+        Threads.atomic_add!(pool.worker_gen[w], 1)
+    end
+    Threads.atomic_fence()
+    @inbounds for w in eachindex(pool.worker_gen)
+        _wake_spinner!(pool, w)
     end
     return nothing
 end

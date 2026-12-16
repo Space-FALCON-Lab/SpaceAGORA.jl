@@ -7,8 +7,8 @@ using ComponentArrays
 const RHSDA_SE = SpaceAGORA.SimulationEngine
 
 function _rhs_direct_assembly_config(; n_sats::Int=3, effectors::Tuple=(InverseSquaredGravityModel(),),
-                                     orientation_sim::Bool=false)
-    planet = Earth()
+                                     orientation_sim::Bool=false, planet=Earth(),
+                                     density_model=NoAtmosphereModel())
     spacecraft = SpacecraftModel[]
     for i in 1:n_sats
         root = Link(root=true, m=500.0, ref_area=12.0)
@@ -56,7 +56,7 @@ function _rhs_direct_assembly_config(; n_sats::Int=3, effectors::Tuple=(InverseS
         environment_model=EnvironmentModel(
             planet=planet,
             EI=300.0,
-            density_model=NoAtmosphereModel(),
+            density_model=density_model,
             thermal_model=MaxwellianHeat(thermal_accomodation_factor=1.0, planet=planet),
             topography=false,
             wind=false,
@@ -345,6 +345,123 @@ end
     PP._destroy_persistent_foreach_scope!(PP._active_policy_scope_id())
 end
 
+# A harmonics-only stack opens exactly one region per call, the harmonics batch,
+# and the fused finish must not make the RHS share a boxed variable between
+# workers: a closure that assigned a name the unfused branch also assigns
+# (`totals`) turned the totals matrix into an untyped `Core.Box` read by every
+# worker, which measured 1.5x to 2x slower on 4096-spacecraft vacuum rows.
+@testset "Fused harmonics RHS opens one region and boxes nothing" begin
+    planet = Earth()
+    gravity_file = joinpath(normpath(joinpath(@__DIR__, "..", "..", "..")),
+        "data", "planets", "gravity", "EarthGGM05C.csv")
+    model = GravitationalHarmonicsModel(6, 6, gravity_file, planet)
+    n = 16
+    args = _rhs_direct_assembly_config(n_sats=n, effectors=(model,))
+    u = RHSDA_SE.build_initial_conditions(args)
+    plan = (
+        mode=:flat_constellation_effector_queue, allotment=max(2, Threads.nthreads()),
+        scheduler=:static, dominant_axis=:flat_effector, policy_applied=false,
+        effector_decision=(use_threads=false, allotment=1, mode=:off, policy_applied=false),
+    )
+    p = ODEParams(n_sats=n, args=args)
+    p.is_active .= true
+    p.shared_buffers.rhs_region_tuning[] = true
+    RHSDA_SE._spacecraft_dynamics_flat_constellation_effector_queue!(
+        fill!(zero(u), 99.0), u, p, 30.0, plan; rhs_kind=:full)
+    opened = collect(keys(p.shared_buffers.rhs_region_tuners))
+    @test length(opened) == 1 && only(opened) in (:rhs_harmonics_batch, :rhs_harmonics_batch_spin)
+
+    # The keyword method's body lives in a separate function.
+    body = Base.bodyfunction(only(methods(RHSDA_SE._spacecraft_dynamics_flat_constellation_effector_queue!)))
+    @test !any(ci -> any(st -> occursin("Core.Box", string(st)), ci.code), code_lowered(body))
+    SpaceAGORA.SimulationModel.ParallelPolicy._destroy_persistent_foreach_scope!(
+        SpaceAGORA.SimulationModel.ParallelPolicy._active_policy_scope_id())
+end
+
+# The same holds when the last pre-pass is not alone: drag, SRP and third-body
+# forces feed the fused harmonics region, and with no harmonics model the aero
+# pre-pass carries the finish. The reference composes the unfused pieces (both
+# prefills, the pre-passes with their own reduction region, then every
+# spacecraft assembled) and the fused call must also open neither the
+# reduction nor the assembly region.
+@testset "Fused RHS with drag, SRP and third body matches the unfused route bit for bit" begin
+    repo = normpath(joinpath(@__DIR__, "..", "..", ".."))
+    spice = joinpath(repo, "data/GRAMSuite.jl/GRAM Suite 2.0", "SPICE")
+    planet = Earth("", spice)
+    gravity_file = joinpath(repo, "data", "planets", "gravity", "EarthGGM05C.csv")
+    harmonics = GravitationalHarmonicsModel(6, 6, gravity_file, planet)
+    drag_srp_nbody = (
+        AerodynamicCoefficientfM(),
+        SolarRadiationPressureModel(1.2, 12.0; direct=true, albedo=true, ir=true),
+        NBodyGravityModel(["Sun", "Moon"], "Earth", spice),
+    )
+    n = 37
+    t = 30.0
+    PP = SpaceAGORA.SimulationModel.ParallelPolicy
+    for (label, effectors, region) in (
+        ("drag + SRP + third body + harmonics", (drag_srp_nbody..., harmonics), :rhs_harmonics_batch_spin),
+        ("drag + SRP + third body", drag_srp_nbody, :rhs_aero_batch),
+    )
+        args = _rhs_direct_assembly_config(n_sats=n, effectors=effectors, planet=planet,
+            density_model=ExponentialAtmosphereModel(planet))
+        u = RHSDA_SE.build_initial_conditions(args)
+        plan = (
+            mode=:flat_constellation_effector_queue, allotment=max(2, Threads.nthreads()),
+            scheduler=:static, dominant_axis=:flat_effector, policy_applied=false,
+            effector_decision=(use_threads=false, allotment=1, mode=:off, policy_applied=false),
+        )
+        for direct in (false, true), inactive in (Int[], [1, 2, 9, 10, 11, 36, 37])
+            fresh_p() = begin
+                p = ODEParams(n_sats=n, args=args)
+                # The drag pre-pass writes per-spacecraft caches from its workers;
+                # unsized, it resizes them concurrently (run_simulation sizes them).
+                RHSDA_SE._initialize_save_cache_buffers!(p)
+                p.is_active .= true
+                p.is_active[inactive] .= false
+                p.shared_buffers.rhs_env_config[] = withenv_plan(
+                    "SPACEAGORA_RHS_FINAL_ASSEMBLY_DIRECT_LAYOUT" => (direct ? "1" : "0"),
+                    "SPACEAGORA_HARMONICS_BATCH_SPIN_BARRIER" => "1",
+                ) do
+                    RHSDA_SE._snapshot_rhs_plan_env_config()
+                end
+                p
+            end
+            p_fused = fresh_p()
+            p_fused.shared_buffers.rhs_region_tuning[] = true
+            fused = fill!(zero(u), 99.0)
+            RHSDA_SE._spacecraft_dynamics_flat_constellation_effector_queue!(
+                fused, u, p_fused, t, plan; rhs_kind=:full)
+            opened = keys(p_fused.shared_buffers.rhs_region_tuners)
+            @test region in opened
+            @test !(:rhs_flat_reduce in opened) && !(:rhs_assembly in opened) && !(:rhs_assembly_direct in opened)
+
+            p_ref = fresh_p()
+            ref = fill!(zero(u), 99.0)
+            RHSDA_SE._prefill_shared_body_samples!(p_ref, t, u.sc, effectors)
+            RHSDA_SE._prefill_environment_samples!(p_ref, t, u.sc; atmosphere=true)
+            p_ref.shared_buffers.rhs_planet_frame_prefilled[] = true
+            p_ref.shared_buffers.rhs_atmosphere_prefilled[] = true
+            RHSDA_SE._accumulate_dynamic_effectors_flat_batch!(u.sc, p_ref, t, effectors, plan)
+            totals = p_ref.shared_buffers.rhs_flat_effector_totals[]
+            stride = RHSDA_SE._flat_translational_direct_layout_stride(
+                ref, u, p_ref, p_ref.shared_buffers.rhs_env_config[], :full)
+            # Drag stacks compute heat rates, so the direct layout declines
+            # them even when it is requested; both sides take the generic assembly.
+            @test stride == 0
+            for i in 1:n
+                RHSDA_SE._assemble_flat_satellite!(
+                    ref.sc, u.sc, ComponentArrays.getdata(ref), ComponentArrays.getdata(u),
+                    p_ref, t, totals, args.dynamics_model.spacecraft,
+                    p_ref.shared_buffers.debug_control[], stride, :full, i)
+            end
+            @test !any(==(99.0), ComponentArrays.getdata(fused))
+            @test isequal(ComponentArrays.getdata(fused), ComponentArrays.getdata(ref))
+            @test isequal(p_fused.shared_buffers.rhs_flat_effector_totals[][:, 1:n], totals[:, 1:n])
+        end
+    end
+    PP._destroy_persistent_foreach_scope!(PP._active_policy_scope_id())
+end
+
 # The per-region width search halves the width while the region keeps within
 # the stop ratio of its best time, then keeps the fastest width only if it beats
 # the full allotment by the margin.
@@ -467,6 +584,52 @@ end
         @test !isempty(p.shared_buffers.rhs_region_tuners)
         Threads.nthreads() > 1 && @test length(widths) > 1
     end
+end
+
+# The threaded reduction never paid in a measured case, so it stays off unless
+# the env var asks for it.
+@testset "RHS reduction is serial by default" begin
+    withenv_plan("SPACEAGORA_RHS_REDUCTION_MIN_SATS_PER_WORKER" => nothing) do
+        @test 4096 < RHSDA_SE._rhs_reduction_min_sats_per_worker() * 2
+    end
+    withenv_plan("SPACEAGORA_RHS_REDUCTION_MIN_SATS_PER_WORKER" => "64") do
+        @test RHSDA_SE._rhs_reduction_min_sats_per_worker() == 64
+    end
+
+    # The floor only governs the reduction that is its own region. A harmonics-only
+    # stack reduces inside its fused slice, so it never opens that region and the
+    # floor cannot move it (4096 spacecraft, degree 50 vacuum, 16 threads measured
+    # 1.08 with the serial default, which no code path explains).
+    n = 37
+    planet = Earth()
+    gravity_file = joinpath(normpath(joinpath(@__DIR__, "..", "..", "..")),
+        "data", "planets", "gravity", "EarthGGM05C.csv")
+    plan = (
+        mode=:flat_constellation_effector_queue, allotment=max(2, Threads.nthreads()),
+        scheduler=:static, dominant_axis=:flat_effector, policy_applied=false,
+        effector_decision=(use_threads=false, allotment=1, mode=:off, policy_applied=false),
+    )
+    function opened_regions(effectors, floor)
+        args = _rhs_direct_assembly_config(n_sats=n, effectors=effectors)
+        u = RHSDA_SE.build_initial_conditions(args)
+        p = ODEParams(n_sats=n, args=args)
+        p.is_active .= true
+        p.shared_buffers.rhs_region_tuning[] = true
+        withenv_plan("SPACEAGORA_RHS_REDUCTION_MIN_SATS_PER_WORKER" => floor) do
+            RHSDA_SE._spacecraft_dynamics_flat_constellation_effector_queue!(
+                fill!(zero(u), 99.0), u, p, 30.0, plan; rhs_kind=:full)
+        end
+        return keys(p.shared_buffers.rhs_region_tuners)
+    end
+    harmonics = (GravitationalHarmonicsModel(6, 6, gravity_file, planet),)
+    for floor in (nothing, "1")
+        @test :rhs_flat_reduce ∉ opened_regions(harmonics, floor)
+    end
+    unfused = (InverseSquaredGravityModel(),)
+    @test :rhs_flat_reduce ∉ opened_regions(unfused, nothing)
+    @test :rhs_flat_reduce ∈ opened_regions(unfused, "1")
+    SpaceAGORA.SimulationModel.ParallelPolicy._destroy_persistent_foreach_scope!(
+        SpaceAGORA.SimulationModel.ParallelPolicy._active_policy_scope_id())
 end
 
 # SPACEAGORA_HARMONICS_BATCH_SPIN_BARRIER: 1/0 force the barrier, `auto` (the
@@ -636,6 +799,64 @@ end
     end
     @test isequal(finals["1"], finals["0"])
     @test isequal(finals["auto"], finals["0"])
+end
+
+# The solve's callback regions (thermal, density, control) follow the same arm.
+@testset "Spin barrier covers the callback regions" begin
+    CB = SpaceAGORA.SimulationModel.SimulationCallbacks
+    PP = SpaceAGORA.SimulationModel.ParallelPolicy
+    args = _rhs_direct_assembly_config(n_sats=3)
+    for spin in (true, false)
+        p = ODEParams(n_sats=3, args=args)
+        p.shared_buffers.rhs_env_config[] = withenv_plan(() -> RHSDA_SE._snapshot_rhs_plan_env_config(),
+            "SPACEAGORA_HARMONICS_BATCH_SPIN_BARRIER" => (spin ? "1" : "0"))
+        PP._destroy_persistent_foreach_scope!(PP._active_policy_scope_id())
+        seen = zeros(Int, 3)
+        CB._callback_foreach(p, :thermal_callback, 3, 3) do i
+            seen[i] += 1
+        end
+        @test seen == [1, 1, 1]
+        opened = any(key -> key[2] === :thermal_callback, keys(PP._persistent_foreach_pools))
+        Threads.nthreads() > 1 && @test opened == !spin
+    end
+    # No RHS env snapshot yet (before the first RHS call): channel pool.
+    @test !CB._callback_spin_active(ODEParams(n_sats=3, args=args))
+    PP._destroy_persistent_foreach_scope!(PP._active_policy_scope_id())
+end
+
+# A solve is about a thousand RHS calls, so one that restarts the probe on the
+# off arm spends most of them there. The next solve starts on the arm the last
+# auto solve ended on; the probe still runs and can correct it.
+@testset "A solve starts on the spin-barrier arm the last one ended on" begin
+    T = SpaceAGORA.SimulationModel.SpinBarrierTuner
+    stub() = (; shared_buffers=(; spin_barrier_tuner=T(), rhs_plan_step_cache=Ref{Any}(nothing)))
+    saved = RHSDA_SE._SPIN_BARRIER_LAST_ARM[]
+    try
+        RHSDA_SE._SPIN_BARRIER_LAST_ARM[] = false
+        first_p = stub()
+        t1 = first_p.shared_buffers.spin_barrier_tuner
+        RHSDA_SE._spin_barrier_start_solve!(first_p, t1, true)
+        @test !t1.on && !t1.incumbent && t1.probing
+        t1.incumbent = true                                  # the probe settled on the barrier
+        RHSDA_SE._spin_barrier_finish_solve!(t1)
+
+        second_p = stub()
+        t2 = second_p.shared_buffers.spin_barrier_tuner
+        RHSDA_SE._spin_barrier_start_solve!(second_p, t2, true)
+        @test t2.on && t2.incumbent
+        @test t2.probing && t2.phase == 1 && t2.skip == RHSDA_SE._SPIN_SETTLE
+
+        # A solve that is not under `auto` neither starts on the inherited arm nor records its own.
+        third_p = stub()
+        t3 = third_p.shared_buffers.spin_barrier_tuner
+        RHSDA_SE._spin_barrier_start_solve!(third_p, t3, false)
+        @test !t3.on && !t3.incumbent
+        t3.incumbent = false
+        RHSDA_SE._spin_barrier_finish_solve!(t3)
+        @test RHSDA_SE._SPIN_BARRIER_LAST_ARM[]
+    finally
+        RHSDA_SE._SPIN_BARRIER_LAST_ARM[] = saved
+    end
 end
 
 # Every sample the engine builds carries the run index of the spacecraft it
@@ -813,4 +1034,88 @@ end
             @test (built.q_ib === nothing) == !orientation_sim
         end
     end
+end
+
+# With the spin barrier on, every RHS region runs on the spin pool: the channel
+# pool opens none (its pools are created on first use, keyed by region source),
+# and the derivative matches the channel route bit for bit. With it off, the
+# regions keep their own channel pools.
+const RHSDA_PP = SpaceAGORA.SimulationModel.ParallelPolicy
+
+_rhsda_channel_sources() = Set(
+    key[2] for key in keys(RHSDA_PP._persistent_foreach_worker_pools) if startswith(String(key[2]), "rhs_"))
+
+function _rhsda_spin_env(spin::Bool)
+    return withenv_plan("SPACEAGORA_HARMONICS_BATCH_SPIN_BARRIER" => (spin ? "1" : "0")) do
+        RHSDA_SE._snapshot_rhs_plan_env_config()
+    end
+end
+
+# Returns the derivative and the RHS regions the channel pool opened.
+function _rhsda_run_rhs(effectors::Tuple, planet, spin::Bool, fused::Bool)
+    n, t = 37, 30.0
+    plan = (
+        mode=:flat_constellation_effector_queue, allotment=max(2, Threads.nthreads()),
+        scheduler=:static, dominant_axis=:flat_effector, policy_applied=false,
+        effector_decision=(use_threads=false, allotment=1, mode=:off, policy_applied=false),
+    )
+    args = _rhs_direct_assembly_config(n_sats=n, effectors=effectors, planet=planet,
+        density_model=ExponentialAtmosphereModel(planet))
+    u = RHSDA_SE.build_initial_conditions(args)
+    p = ODEParams(n_sats=n, args=args)
+    RHSDA_SE._initialize_save_cache_buffers!(p)
+    p.is_active .= true
+    p.shared_buffers.rhs_env_config[] = _rhsda_spin_env(spin)
+    RHSDA_PP._destroy_persistent_foreach_scope!(RHSDA_PP._active_policy_scope_id())
+    du = fill!(zero(u), 99.0)
+    if fused
+        RHSDA_SE._spacecraft_dynamics_flat_constellation_effector_queue!(du, u, p, t, plan; rhs_kind=:full)
+    else
+        # The unfused composition opens the atmosphere, pre-pass and reduction regions.
+        RHSDA_SE._prefill_shared_body_samples!(p, t, u.sc, effectors)
+        RHSDA_SE._prefill_environment_samples!(p, t, u.sc; atmosphere=true)
+        RHSDA_SE._accumulate_dynamic_effectors_flat_batch!(u.sc, p, t, effectors, plan)
+        totals = p.shared_buffers.rhs_flat_effector_totals[]
+        for i in 1:n
+            RHSDA_SE._assemble_flat_satellite!(
+                du.sc, u.sc, ComponentArrays.getdata(du), ComponentArrays.getdata(u),
+                p, t, totals, args.dynamics_model.spacecraft,
+                p.shared_buffers.debug_control[], 0, :full, i)
+        end
+    end
+    return copy(ComponentArrays.getdata(du)), _rhsda_channel_sources()
+end
+
+@testset "Spin barrier covers every RHS region" begin
+    repo = normpath(joinpath(@__DIR__, "..", "..", ".."))
+    spice = joinpath(repo, "data/GRAMSuite.jl/GRAM Suite 2.0", "SPICE")
+    planet = Earth("", spice)
+    gravity_file = joinpath(repo, "data", "planets", "gravity", "EarthGGM05C.csv")
+    stacks = (
+        (AerodynamicCoefficientfM(),),
+        (GravitationalHarmonicsModel(6, 6, gravity_file, planet),
+            SolarRadiationPressureModel(1.2, 12.0; direct=true, albedo=true, ir=true)),
+    )
+    for effectors in stacks, fused in (true, false)
+        off, off_opened = _rhsda_run_rhs(effectors, planet, false, fused)
+        on, on_opened = _rhsda_run_rhs(effectors, planet, true, fused)
+        @test isequal(on, off)
+        @test isempty(on_opened)
+        Threads.nthreads() > 1 && @test !isempty(off_opened)
+    end
+
+    # A region such as the final assembly takes the same route.
+    args = _rhs_direct_assembly_config(n_sats=3)
+    for spin in (true, false)
+        p = ODEParams(n_sats=3, args=args)
+        p.shared_buffers.rhs_env_config[] = _rhsda_spin_env(spin)
+        RHSDA_PP._destroy_persistent_foreach_scope!(RHSDA_PP._active_policy_scope_id())
+        seen = zeros(Int, 3)
+        RHSDA_SE._rhs_foreach_worker(p, :rhs_assembly, 3, 3) do _, i
+            seen[i] += 1
+        end
+        @test seen == [1, 1, 1]
+        Threads.nthreads() > 1 && @test (:rhs_assembly in _rhsda_channel_sources()) == !spin
+    end
+    RHSDA_PP._destroy_persistent_foreach_scope!(RHSDA_PP._active_policy_scope_id())
 end

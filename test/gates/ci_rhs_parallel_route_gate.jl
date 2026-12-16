@@ -159,7 +159,7 @@ occursin("_count_flat_queue_only_effectors(dynamic_effectors) == 0 && return not
 # into totals itself.
 occursin("eff_idx::Int=1,", dynamics_src) ||
     error("_accumulate_harmonics_flat_batch! is missing the eff_idx::Int keyword in dynamics_rhs.jl")
-occursin("_accumulate_harmonics_flat_batch!(sc_state, p, t, effector, plan; eff_idx=eff_idx)", dynamics_src) ||
+occursin("_accumulate_harmonics_flat_batch!(sc_state, p, t, effector, plan; eff_idx=eff_idx, after_slice=after_slice)", dynamics_src) ||
     error("Harmonics pre-pass does not call _accumulate_harmonics_flat_batch! with eff_idx in dynamics_rhs.jl")
 occursin("_reduce_flat_effector_slots!(", dynamics_src) ||
     error("Flat driver does not reduce the per-effector slots in effector order in dynamics_rhs.jl")

@@ -208,8 +208,9 @@ from `pos` and `vel` through the orbital energy, as
 
 ## Variations
 
-- Read the state inside a callback. `u.sc[1].pos` works there exactly as on
-  `sol.u[end]`; see [Stopping a Simulation on a Condition](stop_conditions.md).
+- Read the state inside a callback. The solver holds a plain vector there;
+  `state_view(integrator).sc[1].pos` reads it as `sol.u[end].sc[1].pos` does;
+  see [Stopping a Simulation on a Condition](stop_conditions.md).
 - Add a second spacecraft. Pass two spacecraft to `DynamicsModel`; the state
   gains `u.sc[2]` and the results gain `sc2_*` columns.
 - Start from a Cartesian state. Position and velocity are positional

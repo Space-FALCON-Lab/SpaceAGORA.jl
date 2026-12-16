@@ -433,7 +433,7 @@ const CB = SM.SimulationCallbacks
 function recording_run(cfg)
     times=Float64[];states=Vector{Vector{Float64}}();runtime=Ref{Any}(nothing)
     function record(int)
-        push!(times,Float64(int.t));push!(states,vcat(collect(int.u.sc[1].pos),collect(int.u.sc[1].vel)))
+        push!(times,Float64(int.t));sc=state_view(int).sc[1];push!(states,vcat(collect(sc.pos),collect(sc.vel)))
         isempty(EP.external_runtimes(int)) || (runtime[]=first(EP.external_runtimes(int)))
         return nothing
     end

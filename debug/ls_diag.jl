@@ -69,7 +69,7 @@ function report(label, restored, wide)
     for name in names(wide)
         a, b = restored[!, name], wide[!, name]
         length(a) == length(b) || (println(label, " ", name, " LENGTH ", length(a), " vs ", length(b)); nbad += 1; continue)
-        bad = findall(i -> !isequal(a[i], b[i]), eachindex(a))
+        bad = [i for i in 1:length(a) if !isequal(a[i], b[i])]
         isempty(bad) && continue
         nbad += 1
         i = first(bad)

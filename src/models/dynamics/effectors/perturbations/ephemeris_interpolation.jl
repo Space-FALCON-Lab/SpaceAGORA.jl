@@ -9,7 +9,7 @@
 # O(h^3) for the Catmull-Rom spline this replaced and O(h^2) for the linear fit
 # it used on the first and last segment; the measured errors are pinned in
 # test/unit/dynamics/ephemeris_interpolation_tests.jl. The spacing need not be
-# uniform: the last sample sits at the mission end.
+# uniform.
 
 @inline function _interp_vec3_linear(
     p0::SVector{3, Float64},

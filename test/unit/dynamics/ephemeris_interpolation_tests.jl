@@ -66,6 +66,25 @@ ei_rotation_angle(a, b) = 2 * asin(min(1.0, norm(a * b' - I) / (2 * sqrt(2.0))))
         @test PE_EI._planet_lpi_from_cache(cache, -1.0) === nothing
     end
 
+    @testset "a table's samples do not depend on the run's length, so a resumed run reads the same values" begin
+        # A leg that ends at a checkpoint (300 s) and a longer run (500 s) over
+        # the same start epoch: every time up to the leg's end reads the same
+        # four samples, including in the last segment before the end, where a
+        # table clamped to the end would shift its window.
+        dt = 30.0
+        orbit(et) = SVector{3, Float64}(3.84e8 * cos(2.66e-6 * et), 3.84e8 * sin(2.66e-6 * et), 1.0e6 * et^2 * 1e-9)
+        table(span) = (n = SE_EI._nbody_ephemeris_cache_sample_count(span, dt);
+                       ets = [100.0 + (i - 1) * dt for i in 1:n];
+                       SM_EI.SRPSunEphemerisCache(ets, orbit.(ets)))
+        leg, full = table(300.0), table(500.0)
+        @test leg.ets == full.ets[1:length(leg.ets)]
+        @test last(leg.ets) >= 100.0 + 300.0 + dt
+        for t in 0.0:7.0:300.0
+            @test PE_EI._srp_sun_position_from_cache_j2000_m(leg, 100.0 + t) ===
+                  PE_EI._srp_sun_position_from_cache_j2000_m(full, 100.0 + t)
+        end
+    end
+
     spice_available = isdir(EI_SPICE_PATH)
     spice_available || @info "SPICE kernels absent; skipping the interpolation-versus-SPICE testset" EI_SPICE_PATH
 
@@ -110,7 +129,7 @@ ei_rotation_angle(a, b) = 2 * asin(min(1.0, norm(a * b' - I) / (2 * sqrt(2.0))))
 
             spice = SM_EI.SpiceEphemeridesModel()
             n = SE_EI._nbody_ephemeris_cache_sample_count(EI_SPAN_S, EI_DT_S)
-            ets = [et_start + min((i - 1) * EI_DT_S, EI_SPAN_S) for i in 1:n]
+            ets = [et_start + (i - 1) * EI_DT_S for i in 1:n]
             qs = [SM_EI.dcm_to_quaternion(EM_EI.ephemerides_frame_lpi(spice, planet, et)) for et in ets]
             frame_cache = SM_EI.PlanetFrameEphemerisCache(ets, qs)
             worst_angle = maximum(

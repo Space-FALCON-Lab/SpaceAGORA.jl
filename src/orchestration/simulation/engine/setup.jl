@@ -2910,14 +2910,16 @@ function _validate_run_models!(args, solver_mode)
 end
 
 function _prepare_run_runtime!(args, @nospecialize(initial_conditions), solver_mode; user_callbacks::Bool=false)
-    # The solver holds the plain state vector, read through this layout, so its
-    # compiled code does not depend on the spacecraft count (StateViews). Two
-    # runs keep the named state in the solver: the gravity backbone, which
-    # integrates its own split state, and a run with callbacks of the user's,
-    # which are documented to find `integrator.u.sc[i]`.
-    named = solver_mode === :gravity_backbone_split || user_callbacks
-    layout = named ? nothing : SimulationModel.state_layout(initial_conditions)
-    p = SimulationModel.ODEParams(n_sats=length(args.dynamics_model.spacecraft), args=args, state_layout=layout)
+    # The RHS and the engine's callbacks read the state through this layout, so
+    # their compiled code does not depend on the spacecraft count (StateViews).
+    # The gravity backbone integrates its own split state and has none. A run
+    # with callbacks of the user's, which are documented to find
+    # `integrator.u.sc[i]`, keeps the named state in the solver; its RHS still
+    # runs the same view code, so adding a callback does not change the
+    # trajectory's floating-point results.
+    layout = solver_mode === :gravity_backbone_split ? nothing : SimulationModel.state_layout(initial_conditions)
+    p = SimulationModel.ODEParams(n_sats=length(args.dynamics_model.spacecraft), args=args, state_layout=layout,
+        solver_holds_named=user_callbacks)
     # Before any setup that evaluates a model: the hooks are checked against the
     # exact argument types of this run's state and parameters.
     _validate_model_hooks!(args, initial_conditions, p, solver_mode)

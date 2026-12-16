@@ -248,6 +248,17 @@ function _rebuild(@nospecialize(T), @nospecialize(x), @nospecialize(replaced::Na
     return T(values...)
 end
 
+# What the solver holds for a state or a componentwise tolerance: the plain
+# vector, or the named ComponentVector when `p.solver_holds_named`.
+_solver_state(x, p) = p.solver_holds_named && x isa AbstractVector ? hook_state(x, p) : solver_data(state_view(x, p))
+
+# The solver's error norm over the plain vector. DiffEqBase sums a Vector's
+# squares in one fused loop and a ComponentVector's by `mapreduce`, in another
+# order, so a solver holding the named state would pick other step sizes.
+_plain_vector_norm(u::ComponentVector, t) = DiffEqBase.ODE_DEFAULT_NORM(getdata(u), t)
+_plain_vector_norm(u, t) = DiffEqBase.ODE_DEFAULT_NORM(u, t)
+_solver_norm_kwargs(p) = p.solver_holds_named ? (; internalnorm=_plain_vector_norm) : (;)
+
 @inline _fd_state(x, ::Nothing) = x
 @inline _fd_state(x, axes) = ComponentArray(x, axes)
 
@@ -379,9 +390,9 @@ end
         throw(ArgumentError("Mounted sensors need a solver mode that takes each step once with the run's callbacks; " *
             "solver_mode=$(repr(mode)) does not. Use :tsit5, :dp8, :rodas5p, :auto_stiff or :split_imex."))
     end
-    # The solver holds the plain vector; the RHS and callbacks see it through
-    # p.state_layout (StateViews). The gravity backbone keeps its own split state.
-    u_solver = solver_data(state_view(u0, p))
+    # The RHS and callbacks see the solver's state through p.state_layout
+    # (StateViews). The gravity backbone keeps its own split state.
+    u_solver = _solver_state(u0, p)
     if mode == :gravity_backbone_split
         q0, dq0 = _gravity_backbone_initial_states(u0, p.args)
         return SecondOrderODEProblem(
@@ -398,8 +409,9 @@ end
             spacecraft_dynamics_explicit_remainder!,
             u_solver,
             tspan,
-            p,
-            callback=callbacks
+            p;
+            callback=callbacks,
+            _solver_norm_kwargs(p)...
         )
     elseif mode == :multirate_mri
         _any_robot_arm_effector(p.args) && throw(ArgumentError(
@@ -407,15 +419,16 @@ end
         # SciML's MRI methods take the fast component first. The original
         # Strang path below retains its historical slow-first order.
         return SplitODEProblem(spacecraft_dynamics_mri_fast!, spacecraft_dynamics_mri_slow!,
-            u_solver, tspan, p; callback=callbacks)
+            u_solver, tspan, p; callback=callbacks, _solver_norm_kwargs(p)...)
     elseif mode == :multirate
         return SplitODEProblem(
             _split_component_function(spacecraft_dynamics_slow!, jac_prototype),
             _split_component_function(spacecraft_dynamics_fast_control!, jac_prototype),
             u_solver,
             tspan,
-            p,
-            callback=callbacks
+            p;
+            callback=callbacks,
+            _solver_norm_kwargs(p)...
         )
     end
     # Implicit full-state solvers get the colored per-component FD Jacobian (see
@@ -431,9 +444,9 @@ end
     if jac_prototype !== nothing || jac !== nothing
         f = ODEFunction{true, SciMLBase.FullSpecialize}(spacecraft_dynamics!;
             jac_prototype=jac_prototype, jac=jac)
-        return ODEProblem(f, u_solver, tspan, p; callback=callbacks)
+        return ODEProblem(f, u_solver, tspan, p; callback=callbacks, _solver_norm_kwargs(p)...)
     end
-    return ODEProblem(spacecraft_dynamics!, u_solver, tspan, p, callback=callbacks)
+    return ODEProblem(spacecraft_dynamics!, u_solver, tspan, p; callback=callbacks, _solver_norm_kwargs(p)...)
 end
 
 @inline function _build_typed_solver_problem(u0, tspan, p, callbacks,
@@ -1205,7 +1218,7 @@ function run_simulation(
         args.integration_tolerances.reltol_orbit, args.integration_tolerances.abstol_orbit
     else
         reltol_state, abstol_state = _build_solver_tolerances(u_engine, args)
-        solver_data(state_view(reltol_state, p)), solver_data(state_view(abstol_state, p))
+        _solver_state(reltol_state, p), _solver_state(abstol_state, p)
     end
     # Block-diagonal Jacobian sparsity for the implicit solver paths.
     #

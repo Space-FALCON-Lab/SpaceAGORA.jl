@@ -250,6 +250,26 @@ model(; kwargs...) = CH.QuaternionPIDAttitudeControlModel(; inertia=J, kw=[-2.0,
         @test_throws ArgumentError model(coast_gains=(kw=[NaN, 0, 0], kq=[0, 0, 0], ki=[0, 0, 0]), coast_period_s=10.0)
     end
 
+    @testset "coast gains: an optional coast unloading gain" begin
+        coast = (kw=[-0.2, -0.3, -0.4], kq=[-0.1, -0.2, -0.3], ki=[-0.01, -0.02, -0.03])
+        u, _ = state(theta=0.2)
+        thr(; kwargs...) = model(; h_wheels_0=SVector(10.0, -5.0, 1.0), k_mm=0.3, unloading_actuator=:thrusters,
+            coast_period_s=10.0, kwargs...)
+        unload(m) = (CH.update_control!(m, u, nothing, 0.0, 1); m.held_unload_torque_body)
+        main = thr(coast_gains=coast)
+        @test unload(main) ≈ 0.3 * SVector(-10.0, 5.0, -1.0)                 # in the pass: k_mm
+        slow = thr(coast_gains=merge(coast, (k_mm=0.03,)))
+        @test unload(slow) ≈ 0.3 * SVector(-10.0, 5.0, -1.0)                 # still in the pass
+        L.atmosphere_transition!(slow, nothing, nothing, 5.0, 1, false)
+        slow.initialized = false
+        @test unload(slow) ≈ 0.03 * SVector(-10.0, 5.0, -1.0)                # on the coast: the coast k_mm
+        L.atmosphere_transition!(main, nothing, nothing, 5.0, 1, false)
+        main.initialized = false
+        @test unload(main) ≈ 0.3 * SVector(-10.0, 5.0, -1.0)                 # no coast k_mm: k_mm on the coast too
+        @test_throws ArgumentError thr(coast_gains=merge(coast, (k_mm=-1.0,)))
+        @test_throws ArgumentError thr(coast_gains=merge(coast, (k_mm=0.0,)))
+    end
+
     @testset "closed-loop smoke: a 107 degree offset is removed" begin
         ctl = CH.QuaternionPIDAttitudeControlModel(inertia=SMatrix{3, 3, Float64, 9}(SM.Link(root=true, m=100.0, ref_area=2.0).inertia),
             kw=fill(-4.0, 3), kq=fill(-1.0, 3), ki=zeros(3), record_history=true)

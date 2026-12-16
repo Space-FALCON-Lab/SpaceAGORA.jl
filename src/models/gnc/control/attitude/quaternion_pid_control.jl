@@ -38,7 +38,9 @@ structure of the small-satellite attitude flight software described by Fritz et 
 1.5 control periods adds no wheel momentum or integral increment for the interval, and the
 engine zeroes the held torques at the exit (`release_command!`); the integral state is kept.
 
-With `coast_gains=(kw=..., kq=..., ki=...)` (the form and units of `kw`, `kq`, `ki`) and the
+With `coast_gains=(kw=..., kq=..., ki=...)` (the form and units of `kw`, `kq`, `ki`; an optional
+`k_mm` there replaces the unloading gain on the coast, since `k_mm dt` above 1 makes the unloading
+loop overshoot at a slow tick) and the
 control model's `control_coast_periods` set to `coast_period_s`, the controller ticks at that slower
 period outside the atmosphere (a "slow coast hold") and uses the coast gains there, the main
 gains inside. The gain set changes at each atmosphere crossing (`atmosphere_transition!`) and is
@@ -118,6 +120,7 @@ mutable struct QuaternionPIDAttitudeControlModel <: AbstractControlEffectorModel
     coast_gains::Union{Nothing, NTuple{3, SVector{3, Float64}}}   # (kw, kq, ki) outside the atmosphere, or nothing
     coast_period_s::Float64                   # the control model's coast period for this effector (Inf without coast gains)
     coasting::Bool                            # the coast gains are the active ones
+    coast_k_mm::Float64                       # k_mm while coasting (k_mm unless coast_gains gives one)
     log_t::Vector{Float64}
     log_h_wheels::Vector{SVector{3, Float64}}
     log_tau::Vector{SVector{3, Float64}}
@@ -149,13 +152,16 @@ function QuaternionPIDAttitudeControlModel(; spacecraft_index=1, inertia, kw, kq
     coast = coast_gains === nothing ? nothing : map(g -> SVector{3, Float64}(g), (coast_gains.kw, coast_gains.kq, coast_gains.ki))
     coast === nothing || (all(g -> all(isfinite, g), coast) && isfinite(coast_period_s) && coast_period_s > 0.0) ||
         throw(ArgumentError("coast_gains must be finite and need a finite coast_period_s > 0 [s]."))
+    coast_k_mm = coast_gains !== nothing && hasproperty(coast_gains, :k_mm) ? Float64(coast_gains.k_mm) : Float64(k_mm)
+    (isfinite(coast_k_mm) && coast_k_mm >= 0.0 && (coast_k_mm == 0.0) == (k_mm == 0.0)) ||
+        throw(ArgumentError("coast_gains.k_mm must be finite, >= 0, and zero only when k_mm is, got $coast_k_mm."))
     h0 = SVector{3, Float64}(h_wheels_0)
     i0 = SVector{3, Float64}(ierr_0)
     z3 = SVector{3, Float64}(0.0, 0.0, 0.0)
     return QuaternionPIDAttitudeControlModel(spacecraft_index, J, gains..., ts, [q / norm(q) for q in qs], h0, i0,
         Float64(k_mm), SVector{3, Float64}(h_bias), Float64(m_max_am2), unloading_actuator,
         Float64(thruster_torque_max_nm), b_field_body, record_history,
-        h0, i0, z3, z3, z3, NaN, false, 0, 0.0, z3, NaN, coast, Float64(coast_period_s), false, Float64[], SVector{3, Float64}[], SVector{3, Float64}[], SVector{3, Float64}[])
+        h0, i0, z3, z3, z3, NaN, false, 0, 0.0, z3, NaN, coast, Float64(coast_period_s), false, coast_k_mm, Float64[], SVector{3, Float64}[], SVector{3, Float64}[], SVector{3, Float64}[])
 end
 
 _quat_pid_run_state(m::QuaternionPIDAttitudeControlModel) = _QuatPIDRunState((m.h_wheels, m.ierr, m.held_torque_body,
@@ -237,12 +243,13 @@ function update_control!(m::QuaternionPIDAttitudeControlModel, u, p, t::Float64,
     tau = pid + cross(w, m.inertia * w + m.h_wheels)
     rod = zero(SVector{3, Float64})
     dipole = zero(SVector{3, Float64})
-    if m.k_mm > 0.0
+    k_mm = m.coasting ? m.coast_k_mm : m.k_mm
+    if k_mm > 0.0
         if m.unloading_actuator === :rods
             b_body = SVector{3, Float64}(m.b_field_body(t, pos, q_ib))
-            rod, dipole = _unloading_rod_torque(m.k_mm, m.h_wheels, m.h_bias, b_body, m.m_max_am2)
+            rod, dipole = _unloading_rod_torque(k_mm, m.h_wheels, m.h_bias, b_body, m.m_max_am2)
         else
-            rod = clamp.(m.k_mm * (m.h_bias - m.h_wheels), -m.thruster_torque_max_nm, m.thruster_torque_max_nm)
+            rod = clamp.(k_mm * (m.h_bias - m.h_wheels), -m.thruster_torque_max_nm, m.thruster_torque_max_nm)
         end
     end
     m.held_torque_body = pid + cross(w, m.inertia * w)

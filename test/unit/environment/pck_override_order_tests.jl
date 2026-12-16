@@ -21,10 +21,9 @@ module PCKOrderFixture
     Mars(; kwargs...) = :mars
     Venus(; kwargs...) = :venus
     Titan(; kwargs...) = :titan
-    _furnsh_planetary_kernel(_) = nothing
+    _furnsh_planetary_kernel(dir) = _furnsh_required(dir, "spk/planets/de430.bsp")
     _gravity_constants_kernel_if_available(dir) = _furnsh_required(dir, "pck/gm_de440.tpc")
     _furnsh_mars_pck(dir) = _furnsh_required(dir, "pck/pck00011.tpc")
-    _furnsh_mars_system_kernel(dir) = _furnsh_required(dir, "spk/satellites/mar099.bsp")
     _spice_backed_planet_kwargs(_) = (;)
     function furnsh(path)
         push!(calls, path)
@@ -38,7 +37,8 @@ module PCKOrderFixture
     unload(path) = SPICE.unload(path)
     source = Meta.parse(read(joinpath(@__DIR__, "..", "..", "..", "src", "models", "environment", "ephemerides", "planets.jl"), String))
     wanted = Set([:_reset_furnished_kernels!, :_furnsh_once, :_furnsh_required, :_furnsh_first_existing_if_available,
-                  :_furnsh_first_existing, :_check_pck_override_policy!, :_furnsh_pck_overrides, :Earth, :Moon, :Mars, :Venus, :Titan])
+                  :_furnsh_first_existing, :_check_pck_override_policy!, :_furnsh_pck_overrides,
+                  :_furnsh_satellite_system_kernel, :_furnsh_mars_system_kernel, :Earth, :Moon, :Mars, :Venus, :Titan])
     found = Set{Symbol}()
     for expr in source.args[3].args
         unwrapped = expr
@@ -117,7 +117,7 @@ end
         defaults = ["pck/pck00011.tpc", "lsk/naif0012.tls",
                     "pck/earth_latest_high_prec.bpc", "tf/earth_assoc_itrf93.tf",
                     "spk/satellites/SPICELunaCurrentKernel.bpc", "tf/SPICELunaFrameKernel.tf",
-                    "pck/gm_de440.tpc", "spk/satellites/mar099.bsp", "spk/satellites/sat441.bsp"]
+                    "pck/gm_de440.tpc", "spk/planets/de430.bsp", "spk/satellites/mar097.bsp", "spk/satellites/sat441.bsp"]
         overrides = ["replacement-a.bpc", "replacement-b.bpc"]
         for relative in [defaults; overrides]
             path = joinpath(dir, relative)
@@ -151,5 +151,33 @@ end
             @test_throws ArgumentError PCKOrderFixture._furnsh_pck_overrides(dir)
         end
         @test PCKOrderFixture.loaded == before
+    end
+end
+
+@testset "planetary SPK keeps precedence over satellite-system SPKs in any order" begin
+    mktempdir() do dir
+        for relative in ("pck/pck00011.tpc", "lsk/naif0012.tls", "pck/gm_de440.tpc",
+                         "pck/earth_latest_high_prec.bpc", "tf/earth_assoc_itrf93.tf",
+                         "spk/planets/de430.bsp", "spk/satellites/mar097.bsp", "spk/satellites/sat441.bsp")
+            path = joinpath(dir, relative)
+            mkpath(dirname(path))
+            touch(path)
+        end
+        planetary = joinpath(dir, "spk/planets/de430.bsp")
+        for order in ((:Venus, :Mars), (:Earth, :Mars, :Venus), (:Mars, :Titan), (:Titan, :Earth))
+            PCKOrderFixture.reset!()
+            withenv("SPACEAGORA_SPICE_PCK_OVERRIDES" => nothing) do
+                for body in order
+                    getfield(PCKOrderFixture, body)("", dir)
+                    loaded = PCKOrderFixture.loaded
+                    # The last-loaded SPK wins where segments overlap.
+                    for satellite in ("spk/satellites/mar097.bsp", "spk/satellites/sat441.bsp")
+                        i = findfirst(==(joinpath(dir, satellite)), loaded)
+                        i === nothing || @test findfirst(==(planetary), loaded) > i
+                    end
+                    @test count(==(planetary), loaded) == 1
+                end
+            end
+        end
     end
 end

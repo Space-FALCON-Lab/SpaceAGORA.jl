@@ -1,58 +1,17 @@
-@inline function _planet_lpi_from_backend(planet, ephemerides_model, et::Float64, counter::Base.Threads.Atomic{Int64})::SMatrix{3, 3, Float64}
-    if ephemerides_requires_spice(ephemerides_model)
-        Base.Threads.atomic_add!(counter, 1)
-    end
-    return ephemerides_frame_lpi(ephemerides_model, planet, et)
-end
-
-# The environment helpers below are compiled once and never inlined: the
-# serial route and the flat route's pre-fill call them from different sites,
-# and LLVM decides per compilation context whether the muladd products inside
-# StaticArrays operations are fused. One body keeps the two routes bit-identical.
-@noinline function _planet_lpi_from_cache(cache::PlanetFrameEphemerisCache, et::Float64)::Union{Nothing, SMatrix{3, 3, Float64}}
-    ets = cache.ets
-    n_samples = length(ets)
-    n_samples >= 2 || return nothing
-    if et < ets[1] || et > ets[n_samples]
-        return nothing
-    end
-
-    idx = searchsortedlast(ets, et)
-    if idx <= 0
-        return nothing
-    elseif idx >= n_samples
-        return rot(cache.quaternions[n_samples])
-    end
-
-    et0 = ets[idx]
-    et1 = ets[idx + 1]
-    if et1 <= et0
-        return rot(cache.quaternions[idx])
-    end
-
-    α = (et - et0) / (et1 - et0)
-    q0 = cache.quaternions[idx]
-    q1 = cache.quaternions[idx + 1]
-    # Keep interpolation on one quaternion hemisphere to avoid discontinuities.
-    if dot(q0, q1) < 0.0
-        q1 = -q1
-    end
-    q_interp = normalize((1.0 - α) * q0 + α * q1)
-    return rot(q_interp)
-end
+# The planet-frame lookup itself lives with the other ephemeris-table lookups in
+# PerturbationEffectors, so the harmonics force reads the same table. It is
+# compiled once there and never inlined, for the reason given at its definition;
+# `_planet_lpi_at` is kept `@noinline` as well, since the serial route and the
+# flat route's pre-fill reach it from different sites.
+using ..DynamicEffectors.PerturbationEffectors: _planet_lpi_from_cache, _planet_lpi_at_et
 
 @noinline function _planet_lpi_at(p, t::Float64)::SMatrix{3, 3, Float64}
-    planet = p.args.environment_model.planet
-    ephemerides_model = p.args.environment_model.ephemerides_model
-    et = p.shared_buffers.et_start[] + t
-    pxform_counter = p.shared_buffers.spice_runtime_counters.planet_pxform_runtime_calls
-    cache_entry = p.shared_buffers.planet_frame_ephemeris_cache[]
-    return if cache_entry isa PlanetFrameEphemerisCache
-        cached = _planet_lpi_from_cache(cache_entry, et)
-        cached === nothing ? _planet_lpi_from_backend(planet, ephemerides_model, et, pxform_counter) : cached
-    else
-        _planet_lpi_from_backend(planet, ephemerides_model, et, pxform_counter)
-    end
+    return _planet_lpi_at_et(
+        p.args.environment_model.planet,
+        p.args.environment_model.ephemerides_model,
+        p.shared_buffers,
+        p.shared_buffers.et_start[] + t,
+    )
 end
 
 # The planet-fixed rotation that ground-station link ends read at `t` in a

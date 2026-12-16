@@ -137,7 +137,7 @@ end
     with_frame_cache() do
         cache = frame_cache_for(one_element)
         @test cache isa SM.PlanetFrameEphemerisCache
-        @test length(cache.ets) == 4
+        @test length(cache.ets) == 6  # ceil(90 / 30) + 3: the grid runs two samples past the mission end
         @test frames_match(cache, one_element)
         # A later run with the same key reuses it.
         @test frame_cache_for(one_element) === cache

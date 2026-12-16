@@ -8,7 +8,7 @@ module PerturbationEffectors
     using ...EphemeridesModels: spice_position_j2000_m, ephemerides_frame_lpi
     using ...ParallelPolicy
     using ....RuntimeServices: SPICE_LOCK
-    using ...SimulationModel: SRPSunEphemerisCache, NBodyEphemerisCache, SpiceRhsMemo
+    using ...SimulationModel: SRPSunEphemerisCache, NBodyEphemerisCache, PlanetFrameEphemerisCache, SpiceRhsMemo
     using ...SimulationModel: ephemerides_cache_key, ephemerides_requires_spice
     using ..GravityEffectors: encke_point_mass_difference
     using ...ParallelPolicy: _multibody_thread_decision

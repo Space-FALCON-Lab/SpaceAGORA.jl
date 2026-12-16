@@ -1173,7 +1173,7 @@
         _initialize_srp_sun_ephemeris_cache!(p_srp_reuse_a, 0.0, 10.0)
         cache_a = p_srp_reuse_a.shared_buffers.srp_sun_ephemeris_cache[]
         @test cache_a isa SRPSunEphemerisCache
-        @test p_srp_reuse_a.shared_buffers.spice_runtime_counters.srp_spkpos_cache_build_calls[] == 2
+        @test p_srp_reuse_a.shared_buffers.spice_runtime_counters.srp_spkpos_cache_build_calls[] == 4  # one per sample: ceil(10 / 10) + 3
         primary_body_name = SimulationModel.DynamicEffectors._spice_query_name(args_srp.environment_model.planet.name)
         raw_sun_j2000_km = lock(SpaceAGORA.RuntimeServices.SPICE_LOCK) do
             SVector{3, Float64}(spkpos("sun", cache_a.ets[1], "J2000", "none", primary_body_name)[1])
@@ -1218,7 +1218,7 @@
         _initialize_nbody_ephemeris_cache!(p_nbody, 0.0, 10.0)
         cache = p_nbody.shared_buffers.nbody_ephemeris_cache[]
         @test cache isa NBodyEphemerisCache
-        @test p_nbody.shared_buffers.spice_runtime_counters.nbody_spkpos_cache_build_calls[] == 2
+        @test p_nbody.shared_buffers.spice_runtime_counters.nbody_spkpos_cache_build_calls[] == 4  # one per sample: ceil(10 / 10) + 3
         raw_moon_j2000_km = lock(SpaceAGORA.RuntimeServices.SPICE_LOCK) do
             SVector{3, Float64}(spkpos(cache.body_query_names[1], cache.ets[1], "J2000", "none", cache.primary_body_name)[1])
         end
@@ -1235,8 +1235,8 @@
         cache_prewarmed = SpaceAGORA.prewarm_nbody_ephemeris_cache(args_nbody; dt_s=10.0, mission_end_s=10.0)
         @test cache_prewarmed.primary_body_name == "earth"
         @test cache_prewarmed.body_query_names == ["moon"]
-        @test length(cache_prewarmed.ets) == 2
-        @test size(cache_prewarmed.positions_j2000_m) == (2, 1)
+        @test length(cache_prewarmed.ets) == 4  # ceil(10 / 10) + 3: the grid runs two samples past the mission end
+        @test size(cache_prewarmed.positions_j2000_m) == (4, 1)
         @test cache_prewarmed.ets[1] == et_start_nbody
     end
     _clear_ephemeris_reuse_cache!()

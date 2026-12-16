@@ -105,8 +105,23 @@ end
     ]
 end
 
+# `"IAU_" * uppercase(name)` allocates two strings, and every direct frame lookup
+# paid it (22-38% of the allocations of the 1-spacecraft rows in the profiling
+# record of 2026-12-14 at commit 57bd13a44). The planets the library defines
+# are resolved once here; the dictionary is never mutated, so concurrent reads
+# are safe. Any other name still builds its frame name on demand.
+const _IAU_BODY_FIXED_FRAMES = Dict{String, String}(
+    name => "IAU_" * uppercase(name) for name in
+    ("Mercury", "Venus", "Mars", "Jupiter", "Saturn", "Uranus", "Neptune", "Pluto", "Titan")
+)
+
 @inline function _spice_body_fixed_frame(planet)::String
-    return planet.name == "Moon" ? "MOON_PA_DE421" : (planet.name == "Earth" ? _EARTH_HIGH_PREC_BODY_FIXED_FRAME : "IAU_" * uppercase(planet.name))
+    name = planet.name
+    name == "Moon" && return "MOON_PA_DE421"
+    name == "Earth" && return _EARTH_HIGH_PREC_BODY_FIXED_FRAME
+    return get(_IAU_BODY_FIXED_FRAMES, name) do
+        "IAU_" * uppercase(name)
+    end
 end
 
 function _spice_planet_frame_lpi(planet, et::Float64)::SMatrix{3, 3, Float64}

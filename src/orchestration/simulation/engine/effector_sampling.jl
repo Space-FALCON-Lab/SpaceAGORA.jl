@@ -331,65 +331,10 @@ end
     t::Float64,
 )
     et = p.shared_buffers.et_start[] + t
-    primary_body_name = SimulationModel.DynamicEffectors._spice_query_name(primary_name)
-    spice_rhs_memo_enabled = p.shared_buffers.spice_rhs_memo_enabled[]
-    spice_rhs_memo = p.shared_buffers.spice_rhs_memo
-    cache_entry = p.shared_buffers.nbody_ephemeris_cache[]
-    perturbation_effectors = SimulationModel.DynamicEffectors.PerturbationEffectors
-    # Read the counter before creating the closure so the do-block captures
-    # that reference rather than the whole `p::ODEParams{...}` and its
-    # SimulationConfiguration.
-    nbody_spkpos_runtime_calls = p.shared_buffers.spice_runtime_counters.nbody_spkpos_runtime_calls
-    # `map` over the declared body-name tuple, not `ntuple` over its length:
-    # the length is part of the tuple's type, so mapping the tuple gives the
-    # compiler a concrete result type, while `ntuple(f, n::Int)` with a runtime
-    # `n` does not. Body order is preserved: `positions_ii[k]` belongs to
-    # `body_names[k]`.
+    # Body order is preserved: `positions_ii[k]` belongs to `body_names[k]`.
     # See docs/architecture/third_body_cost.md for the current routing constraints.
-    #
-    # The `cache_entry isa ...` branch is taken outside the `map`, not inside
-    # a single shared closure, so each closure below captures `cache_entry`
-    # (or nothing of it) at a concrete, not `Union`, type. A `do`-block that
-    # captured the `Union{Nothing, NBodyEphemerisCache}` local directly forced
-    # `map`'s result to infer as `Tuple{Any, Any}`, boxing both positions on
-    # every call; splitting the branch first lets both arms infer as
-    # `NTuple{N, SVector{3, Float64}}`, so the `if` itself stays allocation-free.
-    positions_ii = if cache_entry isa SimulationModel.NBodyEphemerisCache
-        concrete_cache = cache_entry
-        map(body_names) do body_name
-            body_name_spice = SimulationModel.DynamicEffectors._spice_query_name(body_name)
-            cached = SimulationModel.DynamicEffectors._nbody_body_position_from_cache_j2000_m(
-                concrete_cache,
-                et,
-                body_name_spice,
-                primary_body_name,
-            )
-            pos_primary_body_j2000_m = cached === nothing ?
-                perturbation_effectors._nbody_body_position_from_spice_j2000_m(
-                    body_name_spice,
-                    et,
-                    primary_body_name,
-                    spice_rhs_memo_enabled,
-                    spice_rhs_memo,
-                    nbody_spkpos_runtime_calls,
-                ) :
-                cached
-            return SVector{3, Float64}(pos_primary_body_j2000_m)
-        end
-    else
-        map(body_names) do body_name
-            body_name_spice = SimulationModel.DynamicEffectors._spice_query_name(body_name)
-            pos_primary_body_j2000_m = perturbation_effectors._nbody_body_position_from_spice_j2000_m(
-                body_name_spice,
-                et,
-                primary_body_name,
-                spice_rhs_memo_enabled,
-                spice_rhs_memo,
-                nbody_spkpos_runtime_calls,
-            )
-            return SVector{3, Float64}(pos_primary_body_j2000_m)
-        end
-    end
+    positions_ii = SimulationModel.DynamicEffectors.PerturbationEffectors._nbody_positions_at_et(
+        body_names, primary_name, p.shared_buffers, et)
     return ThirdBodyEphemerisSample(body_names, positions_ii)
 end
 

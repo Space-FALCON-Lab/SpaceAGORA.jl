@@ -825,73 +825,76 @@ end
 end
 
 # A solve is about a thousand RHS calls, so one that restarts the probe on the
-# off arm spends most of them there. The next solve starts on the arm the last
-# auto solve ended on; the probe still runs and can correct it.
+# off arm spends most of them there. The next solve of the same workload starts
+# on the arm the last auto solve ended on; the probe still runs and can correct it.
 @testset "A solve starts on the spin-barrier arm the last one ended on" begin
     T = SpaceAGORA.SimulationModel.SpinBarrierTuner
     stub() = (; shared_buffers=(; spin_barrier_tuner=T(), rhs_plan_step_cache=Ref{Any}(nothing)))
-    saved = RHSDA_SE._SPIN_BARRIER_LAST_ARM[]
-    saved_schedule = RHSDA_SE._SPIN_BARRIER_LAST_SCHEDULE[]
+    key = (8, 4)
+    saved = RHSDA_SE._SPIN_BARRIER_CARRY[]
     try
-        RHSDA_SE._SPIN_BARRIER_LAST_ARM[] = false
-        RHSDA_SE._SPIN_BARRIER_LAST_SCHEDULE[] = nothing
+        RHSDA_SE._SPIN_BARRIER_CARRY[] = nothing
         first_p = stub()
         t1 = first_p.shared_buffers.spin_barrier_tuner
-        RHSDA_SE._spin_barrier_start_solve!(first_p, t1, true)
+        RHSDA_SE._spin_barrier_start_solve!(first_p, t1, true, key)
         @test !t1.on && !t1.incumbent && t1.probing
         t1.incumbent = true                                  # the probe settled on the barrier
-        RHSDA_SE._spin_barrier_finish_solve!(t1)
+        RHSDA_SE._spin_barrier_finish_solve!(t1, key)
 
         second_p = stub()
         t2 = second_p.shared_buffers.spin_barrier_tuner
-        RHSDA_SE._spin_barrier_start_solve!(second_p, t2, true)
+        RHSDA_SE._spin_barrier_start_solve!(second_p, t2, true, key)
         @test t2.on && t2.incumbent
         @test t2.probing && t2.phase == 1 && t2.skip == RHSDA_SE._SPIN_SETTLE
 
         # A solve that is not under `auto` neither starts on the inherited arm nor records its own.
         third_p = stub()
         t3 = third_p.shared_buffers.spin_barrier_tuner
-        RHSDA_SE._spin_barrier_start_solve!(third_p, t3, false)
+        RHSDA_SE._spin_barrier_start_solve!(third_p, t3, false, key)
         @test !t3.on && !t3.incumbent
         t3.incumbent = false
-        RHSDA_SE._spin_barrier_finish_solve!(t3)
-        @test RHSDA_SE._SPIN_BARRIER_LAST_ARM[]
+        RHSDA_SE._spin_barrier_finish_solve!(t3, key)
+        @test RHSDA_SE._SPIN_BARRIER_CARRY[].arm
     finally
-        RHSDA_SE._SPIN_BARRIER_LAST_ARM[] = saved
-        RHSDA_SE._SPIN_BARRIER_LAST_SCHEDULE[] = saved_schedule
+        RHSDA_SE._SPIN_BARRIER_CARRY[] = saved
     end
 end
 
 # The reprobe schedule counts RHS calls of the process. After the first solve
 # settles on the barrier, later solves must not run the 10x slower off arm
-# for a probe of their own each.
-@testset "The spin-barrier reprobe schedule carries across solves" begin
+# for a probe of their own each. A different workload key carries nothing.
+@testset "The spin-barrier reprobe schedule carries across solves of one workload" begin
     SE = RHSDA_SE
     T = SpaceAGORA.SimulationModel.SpinBarrierTuner
-    saved = (SE._SPIN_BARRIER_LAST_ARM[], SE._SPIN_BARRIER_LAST_SCHEDULE[])
-    try
-        SE._SPIN_BARRIER_LAST_ARM[] = false
-        SE._SPIN_BARRIER_LAST_SCHEDULE[] = nothing
-        p = (; shared_buffers=(; rhs_plan_step_cache=Ref{Any}(nothing)))
-        t = T()
-        off_calls = Int[]
-        for _ in 1:4
-            SE._spin_barrier_start_solve!(p, t, true)
-            n_off = 0
-            for _ in 1:1000
-                n_off += !t.on
-                SE._spin_barrier_observe!(p, t, t.on ? Int64(1_000) : Int64(10_000))
-            end
-            SE._spin_barrier_finish_solve!(t)
-            push!(off_calls, n_off)
+    saved = SE._SPIN_BARRIER_CARRY[]
+    p = (; shared_buffers=(; rhs_plan_step_cache=Ref{Any}(nothing)))
+    t = T()
+    # One solve of 1000 calls, the off arm 10x slower; returns the off-arm calls.
+    function solve!(key)
+        SE._spin_barrier_start_solve!(p, t, true, key)
+        n_off = 0
+        for _ in 1:1000
+            n_off += !t.on
+            SE._spin_barrier_observe!(p, t, t.on ? Int64(1_000) : Int64(10_000))
         end
+        SE._spin_barrier_finish_solve!(t, key)
+        return n_off
+    end
+    try
+        SE._SPIN_BARRIER_CARRY[] = nothing
+        off_calls = [solve!((4096, 64)) for _ in 1:4]
         @test t.incumbent
         @test off_calls[1] > 0           # the first solve starts off and probes
         # Three more solves span ~3000 calls: at most the one reprobe the
         # schedule owes (a cut challenger), not one probe per solve.
         @test sum(off_calls[2:end]) <= SE._SPIN_SETTLE + SE._SPIN_SAMPLES
+
+        # Another spacecraft count, or another inner budget, starts over.
+        @test solve!((64, 64)) == off_calls[1]
+        @test solve!((64, 64)) <= SE._SPIN_SETTLE + SE._SPIN_SAMPLES
+        @test solve!((64, 12)) == off_calls[1]
     finally
-        SE._SPIN_BARRIER_LAST_ARM[], SE._SPIN_BARRIER_LAST_SCHEDULE[] = saved
+        SE._SPIN_BARRIER_CARRY[] = saved
     end
 end
 

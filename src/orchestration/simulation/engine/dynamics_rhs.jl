@@ -1413,17 +1413,32 @@ end
 # workload changed. The first solve still starts off.
 const _SPIN_BARRIER_LAST_ARM = Ref(false)
 
+# (period, calls) of the last solve that ended between probes, else nothing. The
+# reprobe schedule counts RHS calls of the process, not of a solve: probing the
+# losing arm once per solve costs ~1 s per solve where that arm is 15x slower
+# (4096 spacecraft). A solve that ended mid-probe carries nothing and probes
+# again from the start.
+const _SPIN_BARRIER_LAST_SCHEDULE = Ref{Union{Nothing, Tuple{Int, Int}}}(nothing)
+
 function _spin_barrier_start_solve!(p, t::SimulationModel.SpinBarrierTuner, enabled::Bool)::Nothing
     _spin_barrier_tuner_reset!(t, enabled)
     if enabled && _SPIN_BARRIER_LAST_ARM[]
         t.incumbent = true
         _spin_barrier_set_arm!(p, t, true)
     end
+    schedule = _SPIN_BARRIER_LAST_SCHEDULE[]
+    if enabled && schedule !== nothing
+        t.probing = false
+        t.period, t.calls = schedule
+    end
     return nothing
 end
 
 function _spin_barrier_finish_solve!(t::SimulationModel.SpinBarrierTuner)::Nothing
-    t.enabled && (_SPIN_BARRIER_LAST_ARM[] = t.incumbent)
+    if t.enabled
+        _SPIN_BARRIER_LAST_ARM[] = t.incumbent
+        _SPIN_BARRIER_LAST_SCHEDULE[] = t.probing ? nothing : (t.period, t.calls)
+    end
     return nothing
 end
 

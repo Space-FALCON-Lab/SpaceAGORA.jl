@@ -831,8 +831,10 @@ end
     T = SpaceAGORA.SimulationModel.SpinBarrierTuner
     stub() = (; shared_buffers=(; spin_barrier_tuner=T(), rhs_plan_step_cache=Ref{Any}(nothing)))
     saved = RHSDA_SE._SPIN_BARRIER_LAST_ARM[]
+    saved_schedule = RHSDA_SE._SPIN_BARRIER_LAST_SCHEDULE[]
     try
         RHSDA_SE._SPIN_BARRIER_LAST_ARM[] = false
+        RHSDA_SE._SPIN_BARRIER_LAST_SCHEDULE[] = nothing
         first_p = stub()
         t1 = first_p.shared_buffers.spin_barrier_tuner
         RHSDA_SE._spin_barrier_start_solve!(first_p, t1, true)
@@ -856,6 +858,40 @@ end
         @test RHSDA_SE._SPIN_BARRIER_LAST_ARM[]
     finally
         RHSDA_SE._SPIN_BARRIER_LAST_ARM[] = saved
+        RHSDA_SE._SPIN_BARRIER_LAST_SCHEDULE[] = saved_schedule
+    end
+end
+
+# The reprobe schedule counts RHS calls of the process. After the first solve
+# settles on the barrier, later solves must not run the 10x slower off arm
+# for a probe of their own each.
+@testset "The spin-barrier reprobe schedule carries across solves" begin
+    SE = RHSDA_SE
+    T = SpaceAGORA.SimulationModel.SpinBarrierTuner
+    saved = (SE._SPIN_BARRIER_LAST_ARM[], SE._SPIN_BARRIER_LAST_SCHEDULE[])
+    try
+        SE._SPIN_BARRIER_LAST_ARM[] = false
+        SE._SPIN_BARRIER_LAST_SCHEDULE[] = nothing
+        p = (; shared_buffers=(; rhs_plan_step_cache=Ref{Any}(nothing)))
+        t = T()
+        off_calls = Int[]
+        for _ in 1:4
+            SE._spin_barrier_start_solve!(p, t, true)
+            n_off = 0
+            for _ in 1:1000
+                n_off += !t.on
+                SE._spin_barrier_observe!(p, t, t.on ? Int64(1_000) : Int64(10_000))
+            end
+            SE._spin_barrier_finish_solve!(t)
+            push!(off_calls, n_off)
+        end
+        @test t.incumbent
+        @test off_calls[1] > 0           # the first solve starts off and probes
+        # Three more solves span ~3000 calls: at most the one reprobe the
+        # schedule owes (a cut challenger), not one probe per solve.
+        @test sum(off_calls[2:end]) <= SE._SPIN_SETTLE + SE._SPIN_SAMPLES
+    finally
+        SE._SPIN_BARRIER_LAST_ARM[], SE._SPIN_BARRIER_LAST_SCHEDULE[] = saved
     end
 end
 

@@ -229,7 +229,10 @@ split to its samples with an inner thread budget of `nthreads() ÷ workers`
 (or the budget you exported in `SPACEAGORA_INNER_THREAD_BUDGET`, if narrower), so
 per-sample inner threading and the outer campaign split the thread pool instead of
 oversubscribing it. The split is a scoped value, not an environment variable: only
-the samples of that campaign see it. A nested adaptive campaign (a campaign
+the samples of that campaign see it. The inner budget is also never wider than the
+machine's physical cores, whatever `-t` or the exported budget says: on an SMT
+machine a region wider than the cores runs sibling threads on one core, and its
+barrier waits for the slower sibling. A nested adaptive campaign (a campaign
 running inside another campaign's worker, or under a forced `outer_active=true`) yields to the enclosing split: it runs serially.
 
 The spherical-harmonics gravity SIMD batch runs on every right-hand-side

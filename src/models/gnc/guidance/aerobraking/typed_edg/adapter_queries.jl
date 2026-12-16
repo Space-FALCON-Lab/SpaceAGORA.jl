@@ -95,6 +95,16 @@ function _state_values(state)
     base = (;pos, vel, mass)
     return hasproperty(state, :heat_loads) ? merge(base, (heat_loads=Tuple(Float64.(state.heat_loads)),)) : base
 end
+# Kernels read one spacecraft per call (`u.sc[i]`), so an argument handed to a
+# kernel projects each spacecraft on access instead of copying all of them up
+# front; that keeps a tick O(1) per call rather than O(N). The view is used only
+# for the duration of one synchronous call and returns copied values.
+struct _ProjectedStates{S} <: AbstractVector{Any}
+    states::S
+end
+Base.size(v::_ProjectedStates) = (length(v.states),)
+Base.getindex(v::_ProjectedStates, i::Int) = _state_values(v.states[i])
+_kernel_observation(u) = hasproperty(u, :sc) ? (sc=_ProjectedStates(u.sc),) : _state_values(u)
 _observation_values(u) = hasproperty(u, :sc) ? (sc=Tuple(_state_values(sc) for sc in u.sc),) : _state_values(u)
 
 _prediction_query(p, ::Val{:planet}) = _planet_values(p.args.environment_model.planet)
@@ -150,7 +160,7 @@ function _project_argument(x, contexts, clock=nothing)
     elseif x isa AbstractPlanet
         return _planet_values(x)
     elseif hasproperty(x, :sc) || (hasproperty(x, :pos) && hasproperty(x, :vel))
-        return _observation_values(x)
+        return _kernel_observation(x)
     elseif x isa AbstractArray && !(x isa StaticArray)
         # Legacy helper arguments are copied before crossing the package boundary.
         return copy(x)

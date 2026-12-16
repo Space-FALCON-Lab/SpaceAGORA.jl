@@ -442,7 +442,7 @@ end
 # index is passed explicitly, apart from the effector's index.
 function _apply_control_ticks!(integrator, control_model, positions, period::Float64, decision)
     if decision.use_threads
-        ParallelPolicy.threaded_foreach_persistent(:control_callback, length(positions), decision.allotment) do k
+        _callback_foreach(integrator.p, :control_callback, length(positions), decision.allotment) do k
             @inbounds _apply_control_and_mounted!(integrator, control_model, positions[k], period)
         end
     else

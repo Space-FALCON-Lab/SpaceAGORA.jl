@@ -203,11 +203,12 @@ end
 
 # Spin-barrier variant: workers spin-poll an atomic generation counter instead of
 # sleeping on a Channel. Dispatch overhead is ~10-50 ns vs ~1-5 µs for channels,
-# allowing the harmonics pre-pass to scale to 32-128+ threads.
+# allowing the RHS regions to scale to 32-128+ threads.
 #
-# SPACEAGORA_HARMONICS_BATCH_SPIN_BARRIER: `1`/`on` forces it on, `0`/`off`
-# forces it off, `auto` (the default) lets each solve measure both and keep the
-# faster (SpinBarrierTuner, dynamics_rhs.jl). The spinners occupy every thread
+# SPACEAGORA_HARMONICS_BATCH_SPIN_BARRIER (the name predates the arm covering
+# every RHS region): `1`/`on` forces all RHS regions onto this pool, `0`/`off`
+# forces them onto the channel pool, `auto` (the default) lets each solve measure
+# both and keep the faster (SpinBarrierTuner, dynamics_rhs.jl). The spinners occupy every thread
 # between calls, so the barrier pays only when each call has enough work per
 # worker; measured on TRX50 at 32 threads it made 64 spacecraft 9x slower and
 # 1024 spacecraft 10-21% faster.
@@ -225,7 +226,7 @@ end
 # `scheduler`/`chunk` are accepted and ignored: the spin barrier partitions its
 # range statically by construction, so there is no dynamic variant to select.
 # They exist only so this and threaded_foreach_worker_persistent stay
-# interchangeable through the `dispatch_fn` binding in the harmonics batch.
+# interchangeable through _rhs_foreach_worker.
 function threaded_foreach_worker_spin(
     source::Symbol,
     num_items::Int,

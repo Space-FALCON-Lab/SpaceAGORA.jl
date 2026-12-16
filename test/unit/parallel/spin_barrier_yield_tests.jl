@@ -68,3 +68,100 @@ end
     @test all(==(2), seen)
     PP_SBY._destroy_persistent_foreach_scope!(PP_SBY._active_policy_scope_id())
 end
+
+# Workers beyond the width of the latest dispatch park instead of spinning; workers
+# within it keep spinning through idle gaps (parking them cost 3-16% on
+# harmonics-only rows, whose serial gaps between regions exceed 50 us). A
+# dispatch that widens again wakes the parked workers: every item is processed
+# once, at every width, over many rounds with gaps.
+@testset "Spin-barrier workers beyond the width park, workers within it do not" begin
+    n = Threads.nthreads()
+    if n < 3
+        @test_skip n >= 3
+    else
+        source = :spin_park
+        run_round(items, width) = begin
+            seen = zeros(Int, items)
+            PP_SBY.threaded_foreach_worker_spin((_w, i) -> (seen[i] += 1), source, items, width)
+            seen
+        end
+        run_round(n, n)    # creates the pool
+        pool = PP_SBY._spin_barrier_pool_for(source)
+        @test pool !== nothing
+        # Full width: nobody parks, even through a gap far beyond the old 50 us budget.
+        sleep(0.001)
+        @test !any(a -> a[], pool.parked)
+        run_round(n, n)
+        # Narrowed width: the workers beyond it park, those within it do not.
+        run_round(n, 3)
+        w = pool.width[]
+        @test w < pool.workers
+        @test timedwait(() -> all(a -> a[], pool.parked[(w + 1):end]), 20.0; pollint=0.01) === :ok
+        sleep(0.001)
+        @test !any(a -> a[], pool.parked[1:w])
+        for round in 1:60
+            width = 2 + round % (n - 1)
+            items = 3 * n + round
+            round % 3 == 0 && sleep(0.001)
+            @test all(==(1), run_round(items, width))
+        end
+        # Widening wakes the parked workers.
+        run_round(n, 3)
+        @test all(==(1), run_round(3 * n, n))
+        PP_SBY._destroy_persistent_foreach_scope!(PP_SBY._active_policy_scope_id())
+    end
+end
+
+# Regression: a worker parking at the instant of a dispatch must not sleep
+# through it. The park (store flag, load generation) and the dispatch (bump
+# generation, load flag) race as a store-buffering pair, so without a full
+# fence on both sides the dispatcher occasionally skips the wake while the
+# parker misses the bump, and the coordinator spins on done_count forever (a
+# 32-thread benchmark hung for 45 minutes). Alternating the width between
+# narrow and full with short jittered gaps puts a widening dispatch at the
+# instant the beyond-width workers park. The window is a few nanoseconds, so
+# this is a stress test: it did not fail on the unfenced code in one 12-thread
+# run, and guards against gross regressions of the park protocol.
+# A watchdog task releases the coordinator after 60 s, so a regression fails
+# the test instead of hanging it.
+@testset "Spin-barrier dispatch racing a park is not lost" begin
+    n = Threads.nthreads()
+    if n < 3
+        @test_skip n >= 3
+    else
+        source = :spin_park_race
+        # Defined before the pool exists: workers run in the world age of their
+        # creation and cannot call a closure defined after it.
+        seen = zeros(Int, n)
+        count_item = (_w, i) -> (seen[i] += 1)
+        PP_SBY.threaded_foreach_worker_spin(count_item, source, n, n)
+        pool = PP_SBY._spin_barrier_pool_for(source)
+        seen .= 0
+        finished = Threads.Atomic{Bool}(false)
+        timed_out = Threads.Atomic{Bool}(false)
+        watchdog = Threads.@spawn begin
+            deadline = time_ns() + 60_000_000_000
+            while !finished[] && time_ns() < deadline
+                yield()
+            end
+            if !finished[]
+                timed_out[] = true
+                Threads.atomic_add!(pool.done_count, 10^6)   # releases the coordinator
+            end
+        end
+        rounds = 0
+        while rounds < 20_000 && !timed_out[]
+            rounds += 1
+            gap_end = time_ns() + (rounds * 7919) % 40_000
+            while time_ns() < gap_end
+            end
+            width = rounds % 2 == 0 ? n : 2
+            PP_SBY.threaded_foreach_worker_spin(count_item, source, n, width)
+        end
+        finished[] = true
+        wait(watchdog)
+        @test !timed_out[]
+        @test all(==(rounds), seen)
+        PP_SBY._destroy_persistent_foreach_scope!(PP_SBY._active_policy_scope_id())
+    end
+end

@@ -1,6 +1,7 @@
 # Canonical aggregator: no behavior ownership.
 module SimulationCallbacks
 include(joinpath(@__DIR__, "registry.jl"))
+include(joinpath(@__DIR__, "spin_dispatch.jl"))
 include(joinpath(@__DIR__, "save_fields.jl"))
 include(joinpath(@__DIR__, "power_callbacks.jl"))
 include(joinpath(@__DIR__, "data_callbacks.jl"))

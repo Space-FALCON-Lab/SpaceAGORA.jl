@@ -109,8 +109,9 @@ const _persistent_foreach_worker_pools = Dict{Tuple{UInt, Symbol}, _PersistentFo
 # Spin-barrier pool: workers poll an atomic generation counter instead of sleeping
 # on a Channel. Dispatch latency drops from ~1-5 µs (condvar wake) to ~10-50 ns
 # (spin-poll check), allowing fine-grained parallelism at 32-128+ threads.
-# Trade-off: worker threads burn CPU while idle. Use only for very-high-frequency
-# kernels where the compute time per invocation is sub-microsecond.
+# Trade-off: workers burn CPU while spinning. Workers beyond the width of the
+# latest dispatch park (see _park_spinner!); workers within it keep spinning, so
+# use it for high-frequency kernels where regions follow each other closely.
 mutable struct _SpinBarrierPool
     workers::Int
     # Per-worker generation: coordinator increments to signal "new work ready".
@@ -125,6 +126,12 @@ mutable struct _SpinBarrierPool
     # incrementing done_count; the coordinator reads after the barrier.
     errors::Vector{Union{Nothing, Base.CapturedException}}
     run_lock::ReentrantLock
+    # Pool workers (excluding the coordinator) the latest dispatch signalled.
+    # Workers with a higher index have no work and park instead of spinning.
+    width::Threads.Atomic{Int}
+    # Per worker: true while it sleeps on its condition. See _park_spinner!.
+    parked::Vector{Threads.Atomic{Bool}}
+    park_conds::Vector{Threads.Condition}
 end
 
 function _SpinBarrierPool(workers::Int)
@@ -136,6 +143,9 @@ function _SpinBarrierPool(workers::Int)
         Ref{Any}(nothing),
         Union{Nothing, Base.CapturedException}[nothing for _ in 1:workers],
         ReentrantLock(),
+        Threads.Atomic{Int}(workers),
+        [Threads.Atomic{Bool}(false) for _ in 1:workers],
+        [Threads.Condition() for _ in 1:workers],
     )
 end
 

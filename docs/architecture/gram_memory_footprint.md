@@ -5,7 +5,9 @@ Before the outer router offers the process route,
 memory each process worker will hold, and `effective_process_workers` and
 `mixed_local_slots` (in `outer_route_selection.jl`) cap the route by what fits.
 The estimate has a worker floor and, for native-GRAM point-density workloads, a
-per-spacecraft term. It is a routing estimate, not a guarantee that a given
+per-spacecraft term. The pure threads route has no memory cap, so the term is charged to process
+workers and to the local slots beside them (also when GRAM is not lock-bound,
+where the same `_is_native_gram_point_density` test applies). It is a routing estimate, not a guarantee that a given
 mission fits in memory. The measurements behind the current constants, and
 earlier fits, are kept in the lab's research records
 (see [Record a result](../src/user/studies_benchmarks.md#record-a-result)).

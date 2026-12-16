@@ -162,3 +162,67 @@ end
         end
     end
 end
+
+@testset "a native GRAM workload that is not lock-bound routes like any other Monte Carlo workload" begin
+    bound = gram_features(16)
+    free = PPm.OuterRouteFeatures(
+        category = "montecarlo", n_sats = 16, density_family = "gram_point",
+        mission_time_s = 3600.0, montecarlo_samples = 64, gram_lock_bound = false)
+    plain = PPm.OuterRouteFeatures(
+        category = "montecarlo", n_sats = 16, density_family = "exponential",
+        mission_time_s = 3600.0, montecarlo_samples = 64)
+    @test bound.gram_lock_bound                      # conservative default
+
+    # Lock-bound: the process route is forced and threads are not offered.
+    @test PPm.default_outer_route(bound; machine_class = :small) === :process
+    @test PPm.outer_route_candidates(bound; machine_class = :large) == [:none, :process]
+
+    # Not lock-bound: the same candidates and default as a non-GRAM workload.
+    for mc in (:small, :large)
+        @test PPm.default_outer_route(free; machine_class = mc) ===
+              PPm.default_outer_route(plain; machine_class = mc)
+        @test PPm.outer_route_candidates(free; machine_class = mc) ==
+              PPm.outer_route_candidates(plain; machine_class = mc)
+    end
+    @test :threads in PPm.outer_route_candidates(free; machine_class = :large)
+
+    withenv_plan(profile_env(headroom_gb = 52.5, cores = 12)...) do
+        PPm.refresh_machine_topology!()
+        try
+            # The lock cap on local slots applies only when lock-bound; memory
+            # charges are about native GRAM, not the lock, so they stay.
+            on = PPm.OuterRouteTuning(mixed_dispatch = true, memory_aware = false)
+            if Base.Threads.nthreads() > 2
+                @test PPm.mixed_local_slots(bound, on, 2) == 1
+                @test PPm.mixed_local_slots(free, on, 2) > 1
+            end
+            mem = PPm.OuterRouteTuning(mixed_dispatch = true, memory_aware = true)
+            @test PPm.effective_process_workers(free, mem) ==
+                  PPm.effective_process_workers(bound, mem)
+            @test PPm.effective_process_workers(free, mem) <=
+                  PPm.effective_process_workers(plain, mem)
+        finally
+            PPm.refresh_machine_topology!()
+        end
+    end
+end
+
+@testset "campaign_route_features marks native GRAM lock-bound unless told otherwise" begin
+    SCamp = SpaceAGORA.SimulationCampaigns
+    kw(; kwargs...) = SCamp.campaign_route_features(samples = 8, density_family = "gram_point"; kwargs...)
+    withenv_plan("SPACEAGORA_GRAM_LOCK_SCOPE" => "model") do
+        @test kw().gram_lock_bound
+        @test !kw(gram_lock_bound = false).gram_lock_bound
+    end
+    withenv_plan("SPACEAGORA_GRAM_LOCK_SCOPE" => "global") do
+        @test kw(gram_lock_bound = false).gram_lock_bound
+    end
+    # A model that is not native GRAM is never lock-bound under per-model locks.
+    exp_model = SpaceAGORA.SimulationModel.EnvironmentModels.NoAtmosphereModel()
+    withenv_plan("SPACEAGORA_GRAM_LOCK_SCOPE" => "model") do
+        @test !SCamp._campaign_gram_lock_bound(exp_model)
+    end
+    withenv_plan("SPACEAGORA_GRAM_LOCK_SCOPE" => "global") do
+        @test SCamp._campaign_gram_lock_bound(exp_model)
+    end
+end

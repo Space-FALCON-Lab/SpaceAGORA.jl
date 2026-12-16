@@ -23,6 +23,10 @@ Base.@kwdef struct OuterRouteFeatures
     navigation_rate_s::Float64 = 0.0
     gram_surrogate_enabled::Bool = false
     gram_static_grid_enabled::Bool = false
+    # Whether native GRAM calls of this workload serialize on the process-wide
+    # lock. Conservative default: only a caller that knows the library and lock
+    # scope allow concurrent instances may clear it.
+    gram_lock_bound::Bool = true
     control_effector_count::Int = 0
     thermal_enabled::Bool = false
     dynamic_effector_count::Int = 0

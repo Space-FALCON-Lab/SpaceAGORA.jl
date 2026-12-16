@@ -180,6 +180,12 @@ end
         !f.gram_static_grid_enabled
 end
 
+# Native GRAM whose calls serialize on one lock: threads cannot scale, so the
+# process route is forced. Memory charges use _is_native_gram_point_density
+# instead, since native GRAM costs memory whether or not it is lock-bound.
+@inline _native_gram_lock_bound(f::OuterRouteFeatures)::Bool =
+    _is_native_gram_point_density(f) && f.gram_lock_bound
+
 """
     effective_process_workers(features, tuning) -> Int
 
@@ -221,8 +227,7 @@ them because run_simulation rarely yields. The sum never exceeds the usable
 core budget, so a (12, 1) split stays pure process and a (1, 12) split is
 already threads (one worker withdraws the route).
 
-Native GRAM point density is lock-bound within one process, so at most one
-local slot; under memory-aware routing the local working sets are charged
+Lock-bound native GRAM point density gets at most one local slot; under memory-aware routing the local working sets are charged
 against the budget (`memory_local_slot_cap`).
 """
 function mixed_local_slots(f::OuterRouteFeatures, t::OuterRouteTuning, workers::Int)::Int
@@ -232,10 +237,9 @@ function mixed_local_slots(f::OuterRouteFeatures, t::OuterRouteTuning, workers::
     nthreads > 1 || return 0
     slots = min(nthreads - 1, usable_core_budget() - workers)
     slots <= 0 && return 0
-    gram = _is_native_gram_point_density(f)
-    gram && (slots = min(slots, 1))
+    _native_gram_lock_bound(f) && (slots = min(slots, 1))
     if t.memory_aware
-        extra = gram ? native_gram_worker_extra_bytes(f.n_sats) : 0
+        extra = _is_native_gram_point_density(f) ? native_gram_worker_extra_bytes(f.n_sats) : 0
         slots = min(slots, memory_local_slot_cap(workers; extra_per_worker=extra,
                                                  resident=t.process_workers_resident))
     end
@@ -272,7 +276,7 @@ function mc_route_rounds(f::OuterRouteFeatures, t::OuterRouteTuning)
 end
 
 @inline function _feature_heavy_for_process(f::OuterRouteFeatures, t::OuterRouteTuning)::Bool
-    if _is_native_gram_point_density(f)
+    if _native_gram_lock_bound(f)
         # Native GRAM point calls are lock-limited; prefer outer process isolation.
         return true
     end
@@ -338,10 +342,10 @@ end
     # (full_smart_nocalib / _noinner / _nopolicy / _innermodes_off / _nohints)
     # recovered none of it, which is what localised the cost here.
     #
-    # Native GRAM is unaffected: _is_native_gram_point_density short-circuits to
-    # the process route in both default_outer_route and outer_route_candidates
-    # BEFORE this function is consulted, because there the process route is a
-    # thread-safety requirement rather than a performance choice.
+    # Lock-bound native GRAM is unaffected: _native_gram_lock_bound short-circuits
+    # to the process route in both default_outer_route and outer_route_candidates
+    # BEFORE this function is consulted, because there the process route is the
+    # only one that scales rather than a performance choice.
     #
     # Process stays in the CANDIDATE set (outer_route_candidates), so the bandit
     # can still discover it on a machine or workload where it wins -- it simply
@@ -446,7 +450,7 @@ function default_outer_route(
         return :none
     end
 
-    if _is_native_gram_point_density(f)
+    if _native_gram_lock_bound(f)
         return :process
     end
 
@@ -504,7 +508,7 @@ function outer_route_candidates(
     if !parallel_enabled
         return Symbol[:none]
     end
-    if _is_native_gram_point_density(f)
+    if _native_gram_lock_bound(f)
         return Symbol[:none, :process]
     end
 

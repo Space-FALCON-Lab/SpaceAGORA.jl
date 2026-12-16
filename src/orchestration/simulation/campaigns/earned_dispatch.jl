@@ -338,9 +338,9 @@ function _run_campaign_earned(f, seeds::Vector, features::OuterRouteFeatures,
         threads_available=nthreads > 1, parallel_enabled=true)
     pool_cap = :process in candidates ? min(ParallelProfiles.effective_process_workers(features, tuning), n) : 0
     locals = min(n, nthreads)
-    # Native GRAM under the process-wide lock serializes its density calls across
-    # threads, so its first sample already tells the earn check all it needs.
-    serialized = ParallelProfiles._is_native_gram_point_density(features) && _gram_lock_scope() === :global
+    # Lock-bound native GRAM serializes its density calls across threads, so its
+    # first sample already tells the earn check all it needs.
+    serialized = ParallelProfiles._native_gram_lock_bound(features)
     if n == 1 || (locals == 1 && pool_cap < 2)
         return run_monte_carlo(f, MonteCarloSpec(seeds=seeds, threads=1, fail_fast=fail_fast))
     end

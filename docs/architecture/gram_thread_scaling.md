@@ -121,6 +121,19 @@ Two other instance-isolation controls serve different callers:
   can reach CSPICE, which is not thread-safe. Warm-ups clear the flag; so does
   the first completed scalar density call.
 
+The campaign router reads this scope. `OuterRouteFeatures.gram_lock_bound` is
+true when native GRAM calls of the workload serialize on one lock; only then
+does it force native GRAM Monte Carlo onto the process route, drop `:threads`
+from the candidates and cap local slots at one. `campaign_route_features(args)`
+sets it from `SPACEAGORA_GRAM_LOCK_SCOPE` and `_gram_concurrent_instances_safe`
+(so Mars needs a library that reports thread-safe instances). The keyword
+method has no model and defaults to lock-bound; pass `gram_lock_bound=false` to
+declare otherwise. Without the flag, native GRAM routes like any other Monte
+Carlo workload and the earned dispatch measures threads against the pool. On
+sf3 (Mars, 2026-12-16) threaded samples used about 0.15 GB per extra concurrent
+sample against about 2 GB per process worker, and ran 10-24% slower than
+process workers.
+
 Model-scoped scalar locks are not counted in the shared native-lock counters,
 so a small shared-lock total does not by itself show a speedup.
 

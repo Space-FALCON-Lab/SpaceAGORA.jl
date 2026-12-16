@@ -29,8 +29,8 @@ module Planets
     # a repeat furnsh call.
     const _FURNISHED_KERNELS = Set{String}()
     # Ephemeris consumers must discard cached values after any managed kernel
-    # change, even when their body and epoch are unchanged. For example, the
-    # Mars system SPK also changes Earth's position relative to the Sun.
+    # change, even when their body and epoch are unchanged. For example, a
+    # planetary-kernel override replaces every planet's position.
     # Reads and writes are protected by the shared SPICE lock.
     const _SPICE_KERNEL_POOL_GENERATION = Ref{UInt}(0)
     const _PCK_OVERRIDE_PATHS = Ref{Union{Nothing, Vector{String}}}(nothing)

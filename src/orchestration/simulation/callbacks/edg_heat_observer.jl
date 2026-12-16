@@ -137,7 +137,12 @@ function _edg_observe_heat_callbacks(callbacks::CallbackSet, num_sats::Int)
         # interpolant is a pure function of the time, so this is value-identical
         # to evaluating it inside the spacecraft loop.
         nodes = [t == now ? state_view(integrator) : integrator(t) for t in times]
+        env = integrator.p.args.environment_model
+        node_views = [state_view(u, integrator.p) for u in nodes]
         for idx in 1:num_sats
+            # A spacecraft clear of the boundary at every node has no sign
+            # change or zero to find, so the body below would do nothing.
+            all(u -> _edg_clears_heat_boundary(_edg_pos_vel(u, idx)[1], env), node_views) && continue
             left = first(times)
             left_u = first(nodes)
             # Already processed effects are reconciled by their wrappers.

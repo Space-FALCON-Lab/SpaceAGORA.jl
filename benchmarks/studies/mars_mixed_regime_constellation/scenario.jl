@@ -61,6 +61,14 @@ const CONTROL_PERIOD_S = 1 / 3          # the EDG example's 3 Hz tick; the attit
 # Guidance and control tick only while a spacecraft is below the entry interface
 # (Evan, 2026-12-15). MARS_MMC_GNC_GATE=always restores 3 Hz ticks for the whole run.
 const GNC_GATE = Symbol(get(ENV, "MARS_MMC_GNC_GATE", "in_atmosphere"))
+# Outside the atmosphere the attitude hold ticks at this period with its coast
+# gains, so the bus stays near LVLH between passes (Evan, 2026-12-15). EDG ticks
+# only in the pass. 30 fast periods; ASSUMED.
+const COAST_PERIOD_S = 30 * CONTROL_PERIOD_S
+const COAST_WN_RAD_S = 0.02   # wn*dt = 0.2 at the coast tick, near the 3 Hz loop's 0.17; ASSUMED
+# Coast thruster unloading gain: k*dt = 0.3 at the coast tick. The pass gain 0.3 1/s gives
+# k*dt = 3, an overshooting loop that held ~20 N m s at the thruster clamp. ASSUMED.
+const COAST_UNLOAD_GAIN_NMS_PER_NMS = 0.03
 
 # ABTS Odyssey control-test limits (examples/AGORA_Odyssey_Energy_Depletion_Control_Test.jl).
 const HEAT_RATE_LIMIT_W_CM2 = 0.15
@@ -352,12 +360,15 @@ function attitude_controller(sc, index::Integer)
     ωn, ζ = 0.5, 0.9
     jdiag = SVector{3, Float64}(J[1, 1], J[2, 2], J[3, 3])
     kq = -2 * ωn^2 * jdiag
+    kq_coast = -2 * COAST_WN_RAD_S^2 * jdiag
+    coast = GNC_GATE === :in_atmosphere ?
+        (coast_gains=(kw=-2 * ζ * COAST_WN_RAD_S * jdiag, kq=kq_coast, ki=0.01 * kq_coast, k_mm=COAST_UNLOAD_GAIN_NMS_PER_NMS), coast_period_s=COAST_PERIOD_S) : (;)
     return SM.ControlHooks.QuaternionPIDAttitudeControlModel(
         spacecraft_index=index, inertia=J,
         kw=-2 * ζ * ωn * jdiag, kq=kq, ki=0.01 * kq,
         target_times_s=[0.0], target_q_lb=[TARGET_Q_LB],
         k_mm=UNLOAD_GAIN_NMS_PER_NMS, unloading_actuator=:thrusters,
-        thruster_torque_max_nm=THRUSTER_TORQUE_MAX_NM)
+        thruster_torque_max_nm=THRUSTER_TORQUE_MAX_NM; coast...)
 end
 
 # ---- save fields ---------------------------------------------------------
@@ -472,7 +483,9 @@ function _configuration(; planet, spacecraft, effectors, density_model, orientat
         navigation_model=NavigationModel(navigation_effectors=(), navigation_rates=Float64[]),
         control_model=ControlModel(control_effectors=control_effectors.control,
             control_rates=fill(CONTROL_PERIOD_S, length(control_effectors.control)),
-            control_gates=fill(GNC_GATE, length(control_effectors.control))),
+            control_gates=fill(GNC_GATE, length(control_effectors.control)),
+            control_coast_periods=[GNC_GATE === :in_atmosphere && c isa SM.ControlHooks.QuaternionPIDAttitudeControlModel ?
+                COAST_PERIOD_S : Inf for c in control_effectors.control]),
         initial_time=INITIAL_TIME,
         integration_tolerances=IntegrationTolerances(reltol_orbit=1e-8, abstol_orbit=1e-8, dt_max_orbit=20.0,
             reltol_atmosphere=1e-8, abstol_atmosphere=1e-8, dt_max_atmosphere=0.2),

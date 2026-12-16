@@ -75,3 +75,11 @@ other coefficient normalizations (`coefficient_normalization=:schmidt` or
 `:unnormalized`) and leave out the central term for a perturbation-only model
 (`include_central=false`); the
 [Simulation Setup API](../generated/simulation_setup_api.md) entry lists them.
+
+High degrees fade with distance as `(R/r)^l`, so a spacecraft far from the
+planet pays for terms it cannot feel. `degree_cap_tolerance` (default `0.0`,
+off) lets each evaluation stop at the lowest degree whose dropped terms are
+estimated below that tolerance, as a fraction of the central acceleration
+`GM/r^2`. For example, Earth degree 20 with `degree_cap_tolerance=1e-12` keeps
+all 20 degrees in low orbit but only 8 at geostationary distance. Spacecraft
+close to the planet are unaffected.

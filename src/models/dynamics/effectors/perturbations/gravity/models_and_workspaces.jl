@@ -347,9 +347,11 @@ end
     radii = model.degree_cap_radii_m
     isempty(radii) && return model.L
     r = 1.0 / inv_r
-    c = 0
-    @inbounds while c < model.L && r < radii[c + 1]
-        c += 1
+    # Scan down from L: the radii do not increase with c, and a spacecraft near
+    # the planet, the common case, keeps every degree after one comparison.
+    c = model.L
+    @inbounds while c > 0 && r >= radii[c]
+        c -= 1
     end
     return c
 end

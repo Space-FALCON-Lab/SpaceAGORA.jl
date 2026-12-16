@@ -376,6 +376,7 @@ struct HarmonicsBatchWorkspace
     u_vec::Vector{Float64}   # z/r per satellite
     inv_r::Vector{Float64}
     degree_cap::Vector{Int}  # effective degree per satellite
+    degree_count::Vector{Int} # [L+2] counting-sort offsets by effective degree
     perm::Vector{Int}        # position b -> batch member, ordered by degree_cap descending when capped
     sat_idx::Vector{Int}     # position b -> satellite index for the Phase 5 scatter
     mass::Vector{Float64}
@@ -412,7 +413,7 @@ function _make_harmonics_batch_workspace(model::GravitationalHarmonicsModel, bat
         diag,
         zeros(Float64, B, M + 3),
         zeros(Float64, B, M + 3),
-        z(B), z(B), z(B), z(B), zeros(Int, B), collect(1:B), zeros(Int, B), z(B),
+        z(B), z(B), z(B), z(B), zeros(Int, B), zeros(Int, L + 2), zeros(Int, B), zeros(Int, B), z(B),
         zeros(Float64, 3, B),
         z(B), z(B), z(B), z(B), z(B), z(B), z(B), z(B), z(B), z(B), z(B),
     )
@@ -609,7 +610,24 @@ function _harmonics_flat_batch_kernel!(
             _, inv_r_b, _, _, _ = _harmonics_frame_terms(lpi, SVector{3, Float64}(sc[1], sc[2], sc[3]))
             ws.degree_cap[b] = _harmonics_effective_degree(model, inv_r_b)
         end
-        sortperm!(view(ws.perm, 1:B), view(ws.degree_cap, 1:B); rev=true, alg=MergeSort)
+        # Stable counting sort by degree, descending. The kernel runs every RHS
+        # call, so this must not allocate.
+        counts = ws.degree_count
+        fill!(counts, 0)
+        @inbounds for b = 1:B
+            counts[ws.degree_cap[b] + 1] += 1
+        end
+        first_slot = 0
+        @inbounds for d = L:-1:0
+            n_d = counts[d + 1]
+            counts[d + 1] = first_slot
+            first_slot += n_d
+        end
+        @inbounds for b = 1:B
+            d = ws.degree_cap[b] + 1
+            counts[d] += 1
+            ws.perm[counts[d]] = b
+        end
     end
     @inbounds for b = 1:B
         src = capped ? ws.perm[b] : b

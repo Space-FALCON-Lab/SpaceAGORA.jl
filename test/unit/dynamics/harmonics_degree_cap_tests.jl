@@ -73,6 +73,17 @@ end
         @test all(f -> any(!iszero, f), forces)
     end
 
+    @testset "the capped batch kernel does not allocate" begin
+        states = [[p[1], p[2], p[3], 0.0, 0.0, 0.0, 1.0, 0.0] for p in pos[1:4:end]]
+        n = length(states)
+        slots = zeros(Float64, 6, 1, n)
+        ws = PE._make_harmonics_batch_workspace(capped, n)
+        items = collect(1:n)
+        run() = PE._harmonics_flat_batch_kernel!(slots, 1, capped, states, items, 1, n, LPI, ws)
+        run()
+        @test (@allocated run()) == 0
+    end
+
     @test_throws ArgumentError earth_model(-1.0)
 end
 

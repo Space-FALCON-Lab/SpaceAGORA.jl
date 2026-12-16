@@ -463,7 +463,7 @@ function get_density_callback(num_sats::Int, effectors::Tuple, args::SimulationC
             lats = p.shared_buffers.density_batch_latitudes
             lons = p.shared_buffers.density_batch_longitudes
             if use_threads
-                ParallelPolicy.threaded_foreach_persistent(:density_callback, num_sats, decision.allotment) do i
+                _callback_foreach(p, :density_callback, num_sats, decision.allotment) do i
                     @inbounds begin
                         kin = _stage_environment_kinematics(u.sc[i], p, Float64(integrator.t))
                         alts[i] = kin.alt
@@ -522,7 +522,8 @@ function get_density_callback(num_sats::Int, effectors::Tuple, args::SimulationC
                 wind_requested,
                 p;
                 allotment_hint=pool_allotment,
-                auto_pool=(route === :pool)
+                auto_pool=(route === :pool),
+                spin=true
             )
             served_by_process = !pooled && _gram_process_pool_batch_eval!(
                 p.shared_buffers.densities,
@@ -589,7 +590,7 @@ function get_density_callback(num_sats::Int, effectors::Tuple, args::SimulationC
             EnvironmentModels._zero_environment_winds!(p, p.shared_buffers.winds)
             _write_density_time_buffers!(p, num_sats, Float64(integrator.t))
         elseif use_threads
-            ParallelPolicy.threaded_foreach_persistent(:density_callback, num_sats, decision.allotment) do i
+            _callback_foreach(p, :density_callback, num_sats, decision.allotment) do i
                 @inbounds update_density_sat!(i, p, u, Float64(integrator.t))
             end
         else

@@ -1122,18 +1122,10 @@ end
     return active_sats >= max(1, env.harmonics_flat_min_sats_per_worker) * max(1, budget)
 end
 
-# Whether this call runs with the spin barrier: forced by the env switch, or
-# under `auto` the arm the solve's SpinBarrierTuner has this call on. Outside a
-# solve (no tuner) `auto` is off, the arm every auto solve starts in.
-@inline function _spin_barrier_active(p, env::SimulationModel.RhsPlanEnvConfig)::Bool
-    mode = env.harmonics_batch_spin_barrier
-    mode === :on && return true
-    mode === :auto || return false
-    SimulationModel.ParallelPolicy.spin_barrier_allowed() || return false
-    sb = _effector_shared_buffers(p)
-    (sb !== nothing && hasproperty(sb, :spin_barrier_tuner)) || return false
-    return sb.spin_barrier_tuner.on
-end
+# Whether this call runs with the spin barrier: see
+# SimulationCallbacks._spin_barrier_active, shared with the callbacks' regions.
+@inline _spin_barrier_active(p, env::SimulationModel.RhsPlanEnvConfig)::Bool =
+    SimulationModel.SimulationCallbacks._spin_barrier_active(p, env)
 
 # The harmonics batch can dispatch on every RHS evaluation, so enabling it
 # inside an outer threaded campaign creates repeated nested worker teams.
@@ -2981,7 +2973,7 @@ function _prepare_run_execution_policy!(p, u_start, args)
     p.shared_buffers.rhs_region_tuning[] = _rhs_region_width_enabled()
     # Spin-barrier probe (auto): fresh per solve, after the sweep for the same
     # reason, and only where there is more than one thread to dispatch to.
-    _spin_barrier_tuner_reset!(p.shared_buffers.spin_barrier_tuner,
+    _spin_barrier_start_solve!(p, p.shared_buffers.spin_barrier_tuner,
         _rhs_env_config(p).harmonics_batch_spin_barrier === :auto &&
         SimulationModel.ParallelPolicy.effective_inner_thread_budget() > 1)
 

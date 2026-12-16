@@ -1376,7 +1376,8 @@ end
 # leaves the channel pool's per-region wake-ups on the critical path, which cost
 # a 4-wide region inside a 12-thread process 0.2-0.3 s over a 4-thread process.
 # No region body opens another region, so the pool's run lock is never taken
-# from inside a dispatch.
+# from inside a dispatch. The solve's callback regions follow the same arm
+# (SimulationCallbacks._callback_foreach).
 @inline function _rhs_foreach_worker(
     f::F, p, source::Symbol, num_items::Int, allotment::Int; scheduler::Symbol=:auto,
 ) where {F <: Function}
@@ -1403,6 +1404,26 @@ function _spin_barrier_tuner_reset!(t::SimulationModel.SpinBarrierTuner, enabled
     empty!(t.samples); t.incumbent_ns = Inf
     t.calls = 0; t.period = _SPIN_REPROBE
     t.probes = 0; t.switches = 0; t.last_start = 0
+    return nothing
+end
+
+# The arm the last auto solve in this process settled on. A solve is only about
+# a thousand RHS calls, so one that began on the off arm spent most of them
+# there; the next starts where the last ended, and the probe corrects it if the
+# workload changed. The first solve still starts off.
+const _SPIN_BARRIER_LAST_ARM = Ref(false)
+
+function _spin_barrier_start_solve!(p, t::SimulationModel.SpinBarrierTuner, enabled::Bool)::Nothing
+    _spin_barrier_tuner_reset!(t, enabled)
+    if enabled && _SPIN_BARRIER_LAST_ARM[]
+        t.incumbent = true
+        _spin_barrier_set_arm!(p, t, true)
+    end
+    return nothing
+end
+
+function _spin_barrier_finish_solve!(t::SimulationModel.SpinBarrierTuner)::Nothing
+    t.enabled && (_SPIN_BARRIER_LAST_ARM[] = t.incumbent)
     return nothing
 end
 

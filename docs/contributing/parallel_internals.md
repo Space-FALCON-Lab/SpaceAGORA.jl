@@ -69,9 +69,15 @@ The spin barrier covers every RHS region. `SPACEAGORA_HARMONICS_BATCH_SPIN_BARRI
 sends the aero and harmonics pre-passes, the reduction, the effector queue, the
 atmosphere sampling and the assembly to the one spin pool (keyed
 `:rhs_harmonics_batch`) instead of the channel pool, so no region pays the
-channel wake-up. A region body must never open another region: the spin
-dispatch holds the pool's run lock while its workers run. Regions outside the
-RHS (callbacks) and the GRAM batch stay on the channel pool.
+channel wake-up. The solve's callback regions (thermal, density, control) and
+the GRAM batch follow the same arm through `_callback_foreach`, so one solve
+never mixes the pools. A region body must never open another region: the spin
+dispatch holds the pool's run lock while its workers run. For that reason the
+GRAM track-cache refresh, which runs inside the per-satellite density region,
+stays on the channel pool.
+
+Under `auto` a solve starts on the arm the previous auto solve in the process
+ended on (the first starts off), and the probe still corrects a wrong start.
 
 Pre-solve RHS plan calibration runs, unless
 `SPACEAGORA_RHS_CALIBRATE=off`, on every run with more than one inner thread,

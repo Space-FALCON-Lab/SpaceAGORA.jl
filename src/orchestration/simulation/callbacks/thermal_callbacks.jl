@@ -166,7 +166,7 @@ function get_thermal_callback(num_sats::Int, args::SimulationConfiguration)
         use_threads = decision.use_threads
         started_ns = time_ns()
         if use_threads
-            ParallelPolicy.threaded_foreach_persistent(:thermal_callback, num_sats, decision.allotment) do i
+            _callback_foreach(p, :thermal_callback, num_sats, decision.allotment) do i
                 @inbounds update_thermal_sat!(i, p, u, Float64(integrator.t))
             end
         else

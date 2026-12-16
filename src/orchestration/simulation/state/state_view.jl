@@ -124,6 +124,10 @@ Base.iterate(b::StateBlocks, i::Int=1) = i > b.n ? nothing : (@inbounds(b[i]), i
 
 The run's state `u` with its named layout: a `StateView` when the solver holds
 the plain vector (`p.state_layout` set), otherwise `u` itself.
+
+A callback passed in `extra_callbacks` or `priority_callbacks` gets the
+solver's plain vector; `state_view(integrator).sc[i].pos` reads spacecraft
+`i`'s position, and writes through to the solver's state.
 """
 @inline state_view(u, p) = _state_view(u, _state_layout(p))
 # Stand-in parameters (tests, direct model calls) may have no layout field.

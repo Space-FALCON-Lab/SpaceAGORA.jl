@@ -778,7 +778,7 @@ end
     end
 
     @testset "operational segment context" begin
-        context = SpaceAGORA.MissionWorkflow._segment_context(u, 0.0, args)
+        context = SpaceAGORA.MissionWorkflow._segment_context(u, 0.0, args, nothing)
         @test [x.spacecraft_index for x in context.spacecraft] == collect(1:n)
     end
 end

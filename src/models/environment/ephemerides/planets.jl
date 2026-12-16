@@ -29,8 +29,8 @@ module Planets
     # a repeat furnsh call.
     const _FURNISHED_KERNELS = Set{String}()
     # Ephemeris consumers must discard cached values after any managed kernel
-    # change, even when their body and epoch are unchanged. For example, the
-    # Mars system SPK also changes Earth's position relative to the Sun.
+    # change, even when their body and epoch are unchanged. For example, a
+    # planetary-kernel override replaces every planet's position.
     # Reads and writes are protected by the shared SPICE lock.
     const _SPICE_KERNEL_POOL_GENERATION = Ref{UInt}(0)
     const _PCK_OVERRIDE_PATHS = Ref{Union{Nothing, Vector{String}}}(nothing)
@@ -407,8 +407,25 @@ module Planets
         )
     end
 
+    # GRAM's satellite-system SPKs (mar097_GRAM, sat441_GRAM) also carry Sun,
+    # Earth-Moon barycenter and planet-barycenter segments. CSPICE answers
+    # overlapping SPK data from the last-loaded file, so without the reload below
+    # they would replace the planetary kernel's ephemeris for every later case in
+    # the process, and a case's third-body forces would depend on whether a Mars or
+    # Titan case ran before it. Reloading the planetary kernel keeps it in charge
+    # of the bodies it covers; the satellite SPK still supplies the rest.
+    function _furnsh_satellite_system_kernel(spice_path::String, relpaths::NTuple{N, String}) where {N}
+        _furnsh_first_existing(spice_path, relpaths)
+        planetary = abspath(_furnsh_planetary_kernel(spice_path))
+        unload(planetary)
+        _SPICE_KERNEL_POOL_GENERATION[] += UInt(1)
+        delete!(_FURNISHED_KERNELS, planetary)
+        _furnsh_once(planetary)
+        return nothing
+    end
+
     @inline function _furnsh_mars_system_kernel(spice_path::String)
-        return _furnsh_first_existing(
+        return _furnsh_satellite_system_kernel(
             spice_path,
             (
                 "spk/satellites/mar097_GRAM.bsp",
@@ -558,7 +575,7 @@ module Planets
             _furnsh_required(spice_path, "lsk/naif0012.tls")
             _furnsh_planetary_kernel(spice_path)
             _gravity_constants_kernel_if_available(spice_path)
-            _furnsh_first_existing(spice_path, ("spk/satellites/sat441.bsp", "spk/satellites/sat441_GRAM.bsp"))
+            _furnsh_satellite_system_kernel(spice_path, ("spk/satellites/sat441.bsp", "spk/satellites/sat441_GRAM.bsp"))
             _furnsh_pck_overrides(spice_path)
             titan = Titan(; _spice_backed_planet_kwargs("Titan")...)
             # TopographyHarmonicsWorkspace!(topo_harmonics_file, titan)

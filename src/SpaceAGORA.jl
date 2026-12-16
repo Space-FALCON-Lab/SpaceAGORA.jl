@@ -244,9 +244,9 @@ export ConstellationInterLinkModel, InterLinkParameters, register_allowed_link!,
 @doc """`MissionType` value: the mission ends after `MissionConfiguration.mission_time` seconds.""" MissionTime
 @doc """`MissionType` value: the mission ends after `MissionConfiguration.number_of_orbits` orbits.""" MissionOrbits
 @doc """Planet, atmosphere density model, ephemerides model, thermal model, entry-interface altitude `EI` (km), and topography/wind switches for a run.""" EnvironmentModel
-@doc """Guidance effectors and their update rates for a run (`guidance_effectors`, `guidance_rates`).""" GuidanceModel
+@doc """Guidance effectors, their update rates and gates for a run (`guidance_effectors`, `guidance_rates`, `guidance_gates`).""" GuidanceModel
 @doc """Navigation effectors and their update rates for a run (`navigation_effectors`, `navigation_rates`).""" NavigationModel
-@doc """Control effectors and their update rates for a run (`control_effectors`, `control_rates`).""" ControlModel
+@doc """Control effectors, their update rates and gates for a run (`control_effectors`, `control_rates`, `control_gates`).""" ControlModel
 @doc """Multi-link spacecraft: joints, links, root link, mass properties, propellant mass, initial condition, id, and its `constellation_slot` (a `ConstellationSlot`, set by `build_constellation`, or `nothing`). Build the links with `Link` and `Joint`, or use `make_three_body_spacecraft`.""" SpacecraftModel
 @doc """One rigid body of a `SpacecraftModel`: mass, dimensions, reference area, offset `r`, attitude `q`, and reflection coefficient. Exported at the root; note that other packages may also export a `Link` name.""" Link
 @doc """Articulated connection between two `Link`s of a `SpacecraftModel`. Exported at the root; note that other packages may also export a `Joint` name.""" Joint

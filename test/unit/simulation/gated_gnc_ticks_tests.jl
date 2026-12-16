@@ -1,0 +1,112 @@
+module GatedGNCTicksTests
+# Periodic guidance and control clocks gated on the atmosphere (`guidance_gates`,
+# `control_gates`): configuration checks, and a run on an orbit that dips below the
+# entry interface, where a gated clock ticks only on the grid and only inside.
+using Test, LinearAlgebra, StaticArrays, SpaceAGORA
+import SpaceAGORA.TelemetryVerification: make_example_config
+const SM = SpaceAGORA.SimulationModel
+
+# Records each tick's time and the altitude (m) of the spacecraft.
+mutable struct AltitudeRecorder <: AbstractControlEffectorModel
+    radius_m::Float64
+    ticks::Vector{Float64}
+    altitude_m::Vector{Float64}
+end
+AltitudeRecorder(planet) = AltitudeRecorder(planet.Rp_e, Float64[], Float64[])
+function SpaceAGORA.update_control!(r::AltitudeRecorder, u, p, t::Float64, i::Int64)
+    push!(r.ticks, t)
+    push!(r.altitude_m, norm(u.sc[i].pos) - r.radius_m)
+    return nothing
+end
+SpaceAGORA.control_wrench(::AltitudeRecorder, x, p, t) = (SVector(0.0, 0.0, 0.0), SVector(0.0, 0.0, 0.0))
+
+struct GuidanceRecorder
+    ticks::Vector{Float64}
+end
+SpaceAGORA.update_guidance!(r::GuidanceRecorder, u, p, t::Float64, i::Int) = (push!(r.ticks, t); nothing)
+
+struct EventDriven <: AbstractControlEffectorModel end
+SpaceAGORA.tick_schedule(::EventDriven) = :event_driven
+
+const PERIOD_S = 60.0
+const MISSION_S = 4500.0
+const EI_M = 300e3
+
+# From apoapsis at 1000 km to a 100 km perigee: below the 300 km entry interface
+# from about 2300 s to 3500 s.
+function dipping_config(; control, guidance, settings=nothing)
+    planet = SM.Earth()
+    ra, rp = planet.Rp_e + 1000e3, planet.Rp_e + 100e3
+    v = sqrt(planet.μ * (2 / ra - 2 / (ra + rp)))
+    root = SM.Link(root=true, m=100.0, dims=MVector(1.0, 1.0, 1.0))
+    ic = SM.CartesianInitialCondition(SVector(ra, 0.0, 0.0), SVector(0.0, v, 0.0); q=SVector(0.0, 0.0, 0.0, 1.0))
+    sc = SM.SpacecraftModel(links=[root], root=root, prop_mass=1.0, inertia_tensor=root.inertia, initial_condition=ic, id=1)
+    args = make_example_config(planet=planet, spacecraft=sc, mission_time=MISSION_S,
+        initial_time=SM.InitialTime(year=2020, month=1, day=1, hour=0, minute=0, second=0.0),
+        dynamic_effectors=(SM.InverseSquaredGravityModel(),), ephemerides_model=SM.SimpleEphemeridesModel(),
+        orientation_sim=true, keplerian=false, EI_km=EI_M / 1e3, verbose=false, results=false)
+    return SM.SimConfig._with_configuration(args; control_model=control, guidance_model=guidance,
+        simulation_settings=settings === nothing ? args.simulation_settings : settings(args.simulation_settings))
+end
+
+@testset "gated GNC ticks" begin
+    @testset "configuration" begin
+        r = GuidanceRecorder(Float64[])
+        @test SM.ControlModel(control_effectors=(AltitudeRecorder(SM.Earth()),), control_rates=[1.0]).control_gates == [:always]
+        @test SM.GuidanceModel(guidance_effectors=(r,), guidance_rates=[1.0]).guidance_gates == [:always]
+        @test SM.ControlModel(()  , Float64[]).control_gates == Symbol[]
+        gated = SM.GuidanceModel(guidance_effectors=(r,), guidance_rates=[1.0], guidance_gates=[:in_atmosphere])
+        @test gated.guidance_gates == [:in_atmosphere]
+        for (build, effector) in ((SM.ControlModel, :control), (SM.GuidanceModel, :guidance))
+            model = effector === :control ? AltitudeRecorder(SM.Earth()) : r
+            kw(gates) = (; Symbol(effector, :_effectors) => (model,), Symbol(effector, :_rates) => [1.0],
+                Symbol(effector, :_gates) => gates)
+            @test_throws ArgumentError build(; kw([:always, :always])...)
+            @test_throws ArgumentError build(; kw(Symbol[])...)
+            @test_throws ArgumentError build(; kw([:sometimes])...)
+        end
+        @test_throws ArgumentError SM.ControlModel(control_effectors=(EventDriven(),), control_rates=[1.0],
+            control_gates=[:in_atmosphere])
+        @test SM.ControlModel(control_effectors=(EventDriven(),), control_rates=[1.0]).control_gates == [:always]
+    end
+
+    @testset "a gated clock ticks on the grid, inside the atmosphere only" begin
+        planet = SM.Earth()
+        gated, always = AltitudeRecorder(planet), AltitudeRecorder(planet)
+        gated_guidance, always_guidance = GuidanceRecorder(Float64[]), GuidanceRecorder(Float64[])
+        args = dipping_config(
+            control=SM.ControlModel(control_effectors=(gated, always), control_rates=[PERIOD_S, PERIOD_S],
+                control_gates=[:in_atmosphere, :always]),
+            guidance=SM.GuidanceModel(guidance_effectors=(gated_guidance, always_guidance),
+                guidance_rates=[PERIOD_S, PERIOD_S], guidance_gates=[:in_atmosphere, :always]))
+        run_simulation(args; isolate_state=false)
+        @test always.ticks == collect(PERIOD_S:PERIOD_S:(MISSION_S - PERIOD_S))   # no tick at the run's end
+        @test always_guidance.ticks == always.ticks
+        inside = always.altitude_m .< EI_M
+        @test 5 < count(inside) < length(always.ticks) - 5          # the orbit has a pass and a coast
+        @test gated.ticks == always.ticks[inside]                   # grid times, inside only, none missed
+        @test all(<(EI_M), gated.altitude_m)
+        @test gated_guidance.ticks == gated.ticks
+    end
+
+    @testset "a checkpointed run ticks as a run in one piece" begin
+        planet = SM.Earth()
+        function run_gated(; interval=nothing)
+            gated = AltitudeRecorder(planet)
+            args = dipping_config(
+                control=SM.ControlModel(control_effectors=(gated,), control_rates=[PERIOD_S], control_gates=[:in_atmosphere]),
+                guidance=SM.GuidanceModel(),
+                settings=s -> interval === nothing ? s : SM.SimConfig._with_fields(s; checkpoint_enabled=true,
+                    checkpoint_interval_s=interval, checkpoint_directory=joinpath(mktempdir(), "checkpoints")))
+            run_simulation(args; isolate_state=false)
+            return gated.ticks
+        end
+        whole = run_gated()
+        @test !isempty(whole)
+        # Segment ends fall in the coast, in the pass, and on a grid time.
+        @test run_gated(interval=1200.0) == whole
+        @test run_gated(interval=900.0) == whole
+    end
+end
+
+end

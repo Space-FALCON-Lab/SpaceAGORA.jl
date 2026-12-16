@@ -183,6 +183,33 @@ model(; kwargs...) = CH.QuaternionPIDAttitudeControlModel(; inertia=J, kw=[-2.0,
         @test b.ticks == 0
     end
 
+    @testset "a gap in the ticks is not integrated, and a released command is zero" begin
+        u, _ = state(theta=0.2, w_extra=SVector(0.01, 0.0, 0.0))
+        started() = (m = model(); SpaceAGORA.gnc_clock_started!(m, 1.0, 0.0); m)
+        regular, gap = started(), started()
+        for m in (regular, gap)
+            CH.update_control!(m, u, nothing, 0.0, 1)
+            CH.update_control!(m, u, nothing, 1.0, 1)
+        end
+        h, ierr = gap.h_wheels, gap.ierr
+        @test norm(gap.held_wheel_torque_body) > 0 && norm(ierr) > 0
+        CH.update_control!(regular, u, nothing, 2.0, 1)
+        @test regular.h_wheels != h && regular.ierr != ierr          # a regular tick integrates
+        CH.update_control!(gap, u, nothing, 1001.0, 1)                # 1000 periods later it does not
+        @test gap.h_wheels == h && gap.ierr == ierr
+        @test gap.last_update_s == 1001.0 && gap.ticks == 3
+        CH.update_control!(gap, u, nothing, 1002.0, 1)                # and the next tick is regular again
+        @test gap.h_wheels != h && gap.ierr != ierr
+
+        SpaceAGORA.release_command!(gap, 1003.0, 2)                   # another spacecraft: nothing
+        @test norm(gap.held_torque_body) > 0
+        ierr = gap.ierr
+        SpaceAGORA.release_command!(gap, 1003.0, 1)
+        @test gap.held_torque_body == Z3 && gap.held_wheel_torque_body == Z3 && gap.held_unload_torque_body == Z3
+        @test gap.held_dipole_am2 == Z3 && gap.ierr == ierr
+        @test CH.control_wrench(gap, SM.StateSample(POS, VEL, 1.0; spacecraft_index=1), nothing, 1003.0) == (Z3, Z3)
+    end
+
     @testset "closed-loop smoke: a 107 degree offset is removed" begin
         ctl = CH.QuaternionPIDAttitudeControlModel(inertia=SMatrix{3, 3, Float64, 9}(SM.Link(root=true, m=100.0, ref_area=2.0).inertia),
             kw=fill(-4.0, 3), kq=fill(-1.0, 3), ki=zeros(3), record_history=true)

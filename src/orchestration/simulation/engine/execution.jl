@@ -722,22 +722,22 @@ spacecraft are not modified. Returns `args` itself when no spacecraft declares G
 function _flatten_spacecraft_gnc(args::SimulationConfiguration)
     spacecraft = args.dynamics_model.spacecraft
     any(_declares_gnc, spacecraft) || return args
-    g = Any[args.guidance_model.guidance_effectors...]; gr = copy(args.guidance_model.guidance_rates)
+    g = Any[args.guidance_model.guidance_effectors...]; gr = copy(args.guidance_model.guidance_rates); gg = copy(args.guidance_model.guidance_gates)
     n = Any[args.navigation_model.navigation_effectors...]; nr = copy(args.navigation_model.navigation_rates)
-    c = Any[args.control_model.control_effectors...]; cr = copy(args.control_model.control_rates)
+    c = Any[args.control_model.control_effectors...]; cr = copy(args.control_model.control_rates); cg = copy(args.control_model.control_gates)
     warned = Set{Any}()
     for (idx, sc) in enumerate(spacecraft)
         append!(g, _bind_declared_gnc(e, idx, sc.id, warned) for e in sc.guidance.guidance_effectors)
-        append!(gr, sc.guidance.guidance_rates)
+        append!(gr, sc.guidance.guidance_rates); append!(gg, sc.guidance.guidance_gates)
         append!(n, _bind_declared_gnc(e, idx, sc.id, warned) for e in sc.navigation.navigation_effectors)
         append!(nr, sc.navigation.navigation_rates)
         append!(c, _bind_declared_gnc(e, idx, sc.id, warned) for e in sc.control.control_effectors)
-        append!(cr, sc.control.control_rates)
+        append!(cr, sc.control.control_rates); append!(cg, sc.control.control_gates)
     end
     return SimulationModel.SimConfig._with_configuration(args;
-        guidance_model=SimulationModel.GuidanceModel(Tuple(g), gr),
+        guidance_model=SimulationModel.GuidanceModel(Tuple(g), gr, gg),
         navigation_model=SimulationModel.NavigationModel(Tuple(n), nr),
-        control_model=SimulationModel.ControlModel(Tuple(c), cr),
+        control_model=SimulationModel.ControlModel(Tuple(c), cr, cg),
         dynamics_model=SimulationModel.DynamicsModel(
             SimulationModel.SpacecraftModel[_declares_gnc(sc) ? _without_gnc(sc) : sc for sc in spacecraft],
             args.dynamics_model.dynamic_effectors, args.dynamics_model.effector_scopes))

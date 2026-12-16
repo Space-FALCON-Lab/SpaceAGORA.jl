@@ -4,6 +4,7 @@ using StaticArrays
 using LinearAlgebra
 
 using ..Components
+import ...GNCRuntime
 using ..Components: I3
 using ..AbstractTypes: AbstractActuator, AbstractSensor
 using ..Geodesy: geodetic_altitude, ellipsoid_surface_radius, radius_for_geodetic_altitude
@@ -556,15 +557,34 @@ mutable struct Joint
     end
 end
 
+# A gate is `:always` or `:in_atmosphere`; only a periodic model has a tick to gate.
+function _check_gnc_gates(model::String, prefix::String, effectors::Tuple, gates::Vector{Symbol})
+    length(gates) == length(effectors) || throw(ArgumentError(
+        "$model $(prefix)_gates length ($(length(gates))) must match $(prefix)_effectors length ($(length(effectors)))."))
+    for (idx, gate) in pairs(gates)
+        gate in (:always, :in_atmosphere) || throw(ArgumentError(
+            "$model $(prefix)_gate at index $idx must be :always or :in_atmosphere, got $(repr(gate))."))
+        gate === :in_atmosphere && GNCRuntime.tick_schedule(effectors[idx]) === :event_driven && throw(ArgumentError(
+            "$model $(prefix)_gate at index $idx is :in_atmosphere, but $(nameof(typeof(effectors[idx]))) is event-driven and has no periodic tick to gate."))
+    end
+    return nothing
+end
+
 """
-    GuidanceModel(; guidance_effectors=(), guidance_rates=Float64[])
+    GuidanceModel(; guidance_effectors=(), guidance_rates=Float64[], guidance_gates=fill(:always, n))
 
 Tuple of guidance effectors and the rate (s) at which each is called. `GuidanceModel()` is the empty model (no effectors).
+`guidance_gates[k]` is `:always` (default) or `:in_atmosphere`, which ticks effector `k` on its usual grid only while some
+spacecraft in its scope is inside the atmosphere (see [`ControlModel`](@ref)).
 """
 @kwdef struct GuidanceModel{T_Effectors<:Tuple}
     guidance_effectors::T_Effectors = () # Tuple of guidance effector models (maneuver planning, etc.)
     guidance_rates::Vector{Float64} = Float64[] # Rates at which to call each guidance effector, in seconds
-    function GuidanceModel(guidance_effectors::T_Effectors, guidance_rates::Vector{Float64}) where {T_Effectors<:Tuple}
+    guidance_gates::Vector{Symbol} = fill(:always, length(guidance_effectors)) # :always or :in_atmosphere, per effector
+    GuidanceModel(guidance_effectors::Tuple, guidance_rates::Vector{Float64}) =
+        GuidanceModel(guidance_effectors, guidance_rates, fill(:always, length(guidance_effectors)))
+    function GuidanceModel(guidance_effectors::T_Effectors, guidance_rates::Vector{Float64},
+            guidance_gates::Vector{Symbol}) where {T_Effectors<:Tuple}
         n_effectors = length(guidance_effectors)
         if length(guidance_rates) != n_effectors
             throw(ArgumentError("GuidanceModel guidance_rates length ($(length(guidance_rates))) must match guidance_effectors length ($n_effectors)."))
@@ -574,7 +594,8 @@ Tuple of guidance effectors and the rate (s) at which each is called. `GuidanceM
                 throw(ArgumentError("GuidanceModel guidance_rate at index $idx must be finite and > 0.0, got $rate."))
             end
         end
-        new{T_Effectors}(guidance_effectors, guidance_rates)
+        _check_gnc_gates("GuidanceModel", "guidance", guidance_effectors, guidance_gates)
+        new{T_Effectors}(guidance_effectors, guidance_rates, guidance_gates)
     end
 end
 
@@ -601,15 +622,23 @@ Tuple of navigation effectors and the rate (s) at which each is called. `Navigat
 end
 
 """
-    ControlModel(; control_effectors=(), control_rates=Float64[])
+    ControlModel(; control_effectors=(), control_rates=Float64[], control_gates=fill(:always, n))
 
 Tuple of control effectors and the rate (s) at which each is called. `ControlModel()` is the empty model (no effectors).
+`control_gates[k]` is `:always` (default) or `:in_atmosphere`. A periodic effector gated `:in_atmosphere` keeps the
+run's tick grid but adds a solver stop only while some spacecraft in its scope is inside the atmosphere (the entry
+interface altitude), so a long vacuum coast is not cut into steps of one period. It is ticked again from the first grid
+time after an entry, and a run that starts in the atmosphere ticks from the start. An event-driven model cannot be gated.
 """
 @kwdef struct ControlModel{T_Effectors<:Tuple}
     control_effectors::T_Effectors = () # Tuple of control effector models (reaction wheels, thrusters, etc.)
     control_rates::Vector{Float64} = Float64[] # Control rates for each effector, in seconds
+    control_gates::Vector{Symbol} = fill(:always, length(control_effectors)) # :always or :in_atmosphere, per effector
 
-     function ControlModel(control_effectors::T_Effectors, control_rates::Vector{Float64}) where {T_Effectors<:Tuple}
+    ControlModel(control_effectors::Tuple, control_rates::Vector{Float64}) =
+        ControlModel(control_effectors, control_rates, fill(:always, length(control_effectors)))
+    function ControlModel(control_effectors::T_Effectors, control_rates::Vector{Float64},
+            control_gates::Vector{Symbol}) where {T_Effectors<:Tuple}
         n_effectors = length(control_effectors)
         if length(control_rates) != n_effectors
             throw(ArgumentError("ControlModel control_rates length ($(length(control_rates))) must match control_effectors length ($n_effectors)."))
@@ -619,7 +648,8 @@ Tuple of control effectors and the rate (s) at which each is called. `ControlMod
                 throw(ArgumentError("ControlModel control_rate at index $idx must be finite and > 0.0, got $rate."))
             end
         end
-        new{T_Effectors}(control_effectors, control_rates)
+        _check_gnc_gates("ControlModel", "control", control_effectors, control_gates)
+        new{T_Effectors}(control_effectors, control_rates, control_gates)
     end
 end
 

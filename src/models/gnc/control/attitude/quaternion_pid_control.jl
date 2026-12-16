@@ -33,7 +33,10 @@ end
 Discrete quaternion attitude controller with magnetic momentum management, the
 structure of the small-satellite attitude flight software described by Fritz et al.
 (2015, eq. 16 and eq. 18-20), as a zero-order-hold control effector (it ticks at the control model's
-`control_rates`; the torque is held between ticks).
+`control_rates`; the torque is held between ticks). When the effector's tick is gated
+(`control_gates`) and the controller was idle, its first tick after an interval longer than
+1.5 control periods adds no wheel momentum or integral increment for the interval, and the
+engine zeroes the held torques at the exit (`release_command!`); the integral state is kept.
 
 At each tick, with `q_e` the shortest-rotation error quaternion of the body relative
 to the LVLH-relative target (`qv` its vector part, `qs` its scalar part) and
@@ -104,6 +107,7 @@ mutable struct QuaternionPIDAttitudeControlModel <: AbstractControlEffectorModel
     ticks::Int
     unload_impulse_nms::Float64               # sum of norm(held thruster unloading torque) dt [N m s]
     held_unload_torque_body::SVector{3, Float64}   # thruster unloading torque held since the last tick (zero for rods)
+    clock_period_s::Float64                   # the control period the engine reports (`gnc_clock_started!`); NaN before
     log_t::Vector{Float64}
     log_h_wheels::Vector{SVector{3, Float64}}
     log_tau::Vector{SVector{3, Float64}}
@@ -137,7 +141,7 @@ function QuaternionPIDAttitudeControlModel(; spacecraft_index=1, inertia, kw, kq
     return QuaternionPIDAttitudeControlModel(spacecraft_index, J, gains..., ts, [q / norm(q) for q in qs], h0, i0,
         Float64(k_mm), SVector{3, Float64}(h_bias), Float64(m_max_am2), unloading_actuator,
         Float64(thruster_torque_max_nm), b_field_body, record_history,
-        h0, i0, z3, z3, z3, NaN, false, 0, 0.0, z3, Float64[], SVector{3, Float64}[], SVector{3, Float64}[], SVector{3, Float64}[])
+        h0, i0, z3, z3, z3, NaN, false, 0, 0.0, z3, NaN, Float64[], SVector{3, Float64}[], SVector{3, Float64}[], SVector{3, Float64}[])
 end
 
 _quat_pid_run_state(m::QuaternionPIDAttitudeControlModel) = _QuatPIDRunState((m.h_wheels, m.ierr, m.held_torque_body,
@@ -152,6 +156,18 @@ function SimulationLifecycle.initialize_control!(m::QuaternionPIDAttitudeControl
     m.last_update_s, m.initialized, m.ticks, m.unload_impulse_nms = NaN, false, 0, 0.0
     m.held_unload_torque_body = z3
     empty!(m.log_t); empty!(m.log_h_wheels); empty!(m.log_tau); empty!(m.log_tau_wheels)
+    return nothing
+end
+
+GNCRuntime.gnc_clock_started!(m::QuaternionPIDAttitudeControlModel, period_s, origin_s) = (m.clock_period_s = period_s; nothing)
+
+# The held torques go to zero when the engine releases the command (an inactive
+# spacecraft, or an exit from the atmosphere of a gated clock, after which no tick
+# may come for hours). The integrators keep their values.
+function GNCRuntime.release_command!(m::QuaternionPIDAttitudeControlModel, t, spacecraft_index)
+    spacecraft_index == m.spacecraft_index || return nothing
+    z3 = SVector{3, Float64}(0.0, 0.0, 0.0)
+    m.held_torque_body, m.held_wheel_torque_body, m.held_unload_torque_body, m.held_dipole_am2 = z3, z3, z3, z3
     return nothing
 end
 
@@ -184,6 +200,7 @@ function update_control!(m::QuaternionPIDAttitudeControlModel, u, p, t::Float64,
 
     m.ticks += 1
     dt = m.initialized && isfinite(m.last_update_s) ? t - m.last_update_s : 0.0
+    dt > 1.5 * m.clock_period_s && (dt = 0.0)      # after a gap the held torque did not act for dt: tick as a first tick
     if dt > 0.0
         m.h_wheels = m.h_wheels - m.held_wheel_torque_body * dt
         m.unload_impulse_nms += norm(m.held_unload_torque_body) * dt

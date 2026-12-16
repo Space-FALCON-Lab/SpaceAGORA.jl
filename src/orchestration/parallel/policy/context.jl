@@ -103,26 +103,9 @@ function _persistent_foreach_worker_loop_w(
 
         captured = nothing
         try
-            num_items = request.num_items
-            active_workers = request.active_workers
-            scheduler = request.scheduler
-            chunk = request.chunk
-            f = request.f
-            if scheduler == :dynamic
-                next_index = request.next_index
-                @inbounds while true
-                    start_idx = Threads.atomic_add!(next_index, chunk)
-                    start_idx > num_items && break
-                    stop_idx = min(num_items, start_idx + chunk - 1)
-                    for idx in start_idx:stop_idx
-                        f(worker_id, idx)
-                    end
-                end
-            else
-                @inbounds for idx in worker_id:active_workers:num_items
-                    f(worker_id, idx)
-                end
-            end
+            # The request is read from an untyped channel; the barrier lets `f` be
+            # called with its concrete type instead of boxing `(worker_id, idx)` per item.
+            _spin_run_request!(worker_id, request)
         catch err
             captured = Base.CapturedException(err, catch_backtrace())
         end

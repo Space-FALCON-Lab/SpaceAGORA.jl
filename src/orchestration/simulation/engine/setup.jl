@@ -2121,8 +2121,15 @@ end
     throw(MethodError(SimulationModel.ephemerides_epoch_seconds, (ephemerides_model, initial_time)))
 end
 
+# The tables' grid is `et_start + k * dt_s`, uniform, and a function of the start
+# epoch and spacing alone; only its length depends on `mission_end_s`. The two
+# samples past the last whole step give a query at any time up to the mission end
+# the same four-sample window it gets in a run of any greater length. A run that
+# stops at a checkpoint and one that resumes from it, or a straight run, then read
+# the same table values at every time they share, so their results are bit-identical.
+# The grid reaches at most `2 * dt_s` past the mission end.
 @inline function _nbody_ephemeris_cache_sample_count(mission_end_s::Float64, dt_s::Float64)::Int
-    return max(2, Int(ceil(mission_end_s / dt_s)) + 1)
+    return Int(ceil(mission_end_s / dt_s)) + 3
 end
 
 function _nbody_ephemeris_body_index_by_name(body_query_names::Vector{String})::Dict{String, Int}
@@ -2170,7 +2177,7 @@ function _build_nbody_ephemeris_cache(
 
     lock(RuntimeServices.SPICE_LOCK) do
         @inbounds for sample_idx in 1:n_samples
-            et = et_start + min((sample_idx - 1) * dt_s, mission_end_s)
+            et = et_start + (sample_idx - 1) * dt_s
             ets[sample_idx] = et
             for body_idx in 1:n_bodies
                 body_query = body_query_names[body_idx]
@@ -2368,7 +2375,7 @@ function _initialize_srp_sun_ephemeris_cache!(p, et_start::Float64, mission_end_
     end
 
     dt_s = _srp_ephemeris_cache_dt_s()
-    n_samples = max(2, Int(ceil(mission_end_s / dt_s)) + 1)
+    n_samples = _nbody_ephemeris_cache_sample_count(mission_end_s, dt_s)
     max_samples = _srp_ephemeris_cache_max_samples()
     if n_samples > max_samples
         @warn "SRP ephemeris cache disabled: required samples=$n_samples exceeds SPACEAGORA_SRP_EPHEMERIS_CACHE_MAX_SAMPLES=$max_samples."
@@ -2389,7 +2396,7 @@ function _initialize_srp_sun_ephemeris_cache!(p, et_start::Float64, mission_end_
 
     lock(RuntimeServices.SPICE_LOCK) do
         @inbounds for sample_idx in 1:n_samples
-            et = et_start + min((sample_idx - 1) * dt_s, mission_end_s)
+            et = et_start + (sample_idx - 1) * dt_s
             ets[sample_idx] = et
             positions[sample_idx] = SimulationModel.EphemeridesModels._spice_position_j2000_m_unlocked("sun", et, primary_body_name)
             Base.Threads.atomic_add!(p.shared_buffers.spice_runtime_counters.srp_spkpos_cache_build_calls, 1)
@@ -2471,7 +2478,7 @@ function _initialize_planet_frame_ephemeris_cache!(p, et_start::Float64, mission
     end
 
     dt_s = _planet_frame_cache_dt_s()
-    n_samples = max(2, Int(ceil(mission_end_s / dt_s)) + 1)
+    n_samples = _nbody_ephemeris_cache_sample_count(mission_end_s, dt_s)
     max_samples = _planet_frame_cache_max_samples()
     if n_samples > max_samples
         @warn "Planet frame cache disabled: required samples=$n_samples exceeds SPACEAGORA_PLANET_FRAME_CACHE_MAX_SAMPLES=$max_samples."
@@ -2492,7 +2499,7 @@ function _initialize_planet_frame_ephemeris_cache!(p, et_start::Float64, mission
     quaternions = Vector{SVector{4, Float64}}(undef, n_samples)
 
     @inbounds for sample_idx in 1:n_samples
-        et = et_start + min((sample_idx - 1) * dt_s, mission_end_s)
+        et = et_start + (sample_idx - 1) * dt_s
         ets[sample_idx] = et
         l_pi = SimulationModel.EphemeridesModels.ephemerides_frame_lpi(ephemerides_model, planet, et)
         quaternions[sample_idx] = SimulationModel.dcm_to_quaternion(l_pi)

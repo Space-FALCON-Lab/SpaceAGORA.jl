@@ -125,3 +125,21 @@ end
         end
     end
 end
+
+@testset "the inner budget never exceeds the physical cores" begin
+    PP = SpaceAGORA.ParallelProfiles
+    saved = PP._TOPOLOGY_CACHE[]
+    try
+        # An SMT machine started with more threads than it has cores.
+        PP._TOPOLOGY_CACHE[] = merge(PP.machine_topology(), (physical_cores = 2,))
+        @test Base.Threads.nthreads() > 2
+        withenv("SPACEAGORA_INNER_THREAD_BUDGET" => nothing) do
+            @test PPolCap.effective_inner_thread_budget() == 2
+        end
+        withenv("SPACEAGORA_INNER_THREAD_BUDGET" => string(Base.Threads.nthreads())) do
+            @test PPolCap.effective_inner_thread_budget() == 2
+        end
+    finally
+        PP._TOPOLOGY_CACHE[] = saved
+    end
+end

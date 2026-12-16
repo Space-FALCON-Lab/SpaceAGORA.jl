@@ -1235,8 +1235,8 @@
         cache_prewarmed = SpaceAGORA.prewarm_nbody_ephemeris_cache(args_nbody; dt_s=10.0, mission_end_s=10.0)
         @test cache_prewarmed.primary_body_name == "earth"
         @test cache_prewarmed.body_query_names == ["moon"]
-        @test length(cache_prewarmed.ets) == 2
-        @test size(cache_prewarmed.positions_j2000_m) == (2, 1)
+        @test length(cache_prewarmed.ets) == 4  # ceil(10 / 10) + 3: the grid runs two samples past the mission end
+        @test size(cache_prewarmed.positions_j2000_m) == (4, 1)
         @test cache_prewarmed.ets[1] == et_start_nbody
     end
     _clear_ephemeris_reuse_cache!()

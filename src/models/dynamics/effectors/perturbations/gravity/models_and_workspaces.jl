@@ -343,10 +343,12 @@ end
 
 # Smallest degree whose dropped tail is within tolerance at this radius; L when
 # the cap is off.
-@inline function _harmonics_effective_degree(model::GravitationalHarmonicsModel, inv_r::Float64)::Int
+@inline function _harmonics_effective_degree(model::GravitationalHarmonicsModel, pos::SVector{3, Float64})::Int
     radii = model.degree_cap_radii_m
     isempty(radii) && return model.L
-    r = 1.0 / inv_r
+    # The frame rotation preserves length, so the inertial position gives the
+    # radius without the planet-frame transform.
+    r = sqrt(pos[1]^2 + pos[2]^2 + pos[3]^2)
     # Scan down from L: the radii do not increase with c, and a spacecraft near
     # the planet, the common case, keeps every degree after one comparison.
     c = model.L
@@ -609,8 +611,7 @@ function _harmonics_flat_batch_kernel!(
     if capped
         @inbounds for b = 1:B
             sc = sc_state[work_items[item_start + b - 1]]
-            _, inv_r_b, _, _, _ = _harmonics_frame_terms(lpi, SVector{3, Float64}(sc[1], sc[2], sc[3]))
-            ws.degree_cap[b] = _harmonics_effective_degree(model, inv_r_b)
+            ws.degree_cap[b] = _harmonics_effective_degree(model, SVector{3, Float64}(sc[1], sc[2], sc[3]))
         end
         # Stable counting sort by degree, descending. The kernel runs every RHS
         # call, so this must not allocate.
@@ -645,7 +646,7 @@ function _harmonics_flat_batch_kernel!(
         ws.t_vec[b]   = t_b
         ws.u_vec[b]   = u_b
         ws.inv_r[b]   = inv_r_b
-        ws.degree_cap[b] = _harmonics_effective_degree(model, inv_r_b)
+        ws.degree_cap[b] = _harmonics_effective_degree(model, pos_ii)
         ws.mass[b]    = sc[7]
         ws.ρ[b]       = RE * inv_r_b
         ws.ρ_np1[b]   = -μ * inv_r_b * ws.ρ[b]

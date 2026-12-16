@@ -40,7 +40,7 @@ end
 
     @testset "zero tolerance is the unchanged model" begin
         @test isempty(full.degree_cap_radii_m)
-        @test all(p -> PE._harmonics_effective_degree(full, 1 / norm(p)) == 20, pos)
+        @test all(p -> PE._harmonics_effective_degree(full, p) == 20, pos)
         @test all(scalar_force(full, p) == scalar_force(SM.GravitationalHarmonicsModel(20, 20, FILE, SM.Earth()), p) for p in pos)
     end
 
@@ -53,8 +53,8 @@ end
     end
 
     @testset "the cap engages far from the planet only" begin
-        L_leo = PE._harmonics_effective_degree(capped, 1 / (1.05RE))
-        L_geo = PE._harmonics_effective_degree(capped, 1 / (6.6RE))
+        L_leo = PE._harmonics_effective_degree(capped, SVector(1.05RE, 0.0, 0.0))
+        L_geo = PE._harmonics_effective_degree(capped, SVector(6.6RE, 0.0, 0.0))
         println("L_eff at 1.05 Re = ", L_leo, ", 6.6 Re = ", L_geo)
         @test L_leo == 20
         @test L_geo < 20

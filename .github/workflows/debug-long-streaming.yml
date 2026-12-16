@@ -9,8 +9,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        src: [branch, main]
+        src: [branch]
         threads: ["4", "1"]
+        rep: [1, 2, 3]
     env:
       JULIA_NUM_THREADS: ${{ matrix.threads }}
     steps:

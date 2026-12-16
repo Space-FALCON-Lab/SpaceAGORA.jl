@@ -50,8 +50,12 @@ parse_samples(s) = occursin(':', s) ? (r = split(s, ':'); collect(parse(Int, r[1
 # SpaceAGORA, GRAMSuite and the default SPICE kernels; the study's own code and the
 # EDG provider are loaded here.
 function prepare_workers!(n::Int)
+    # Each worker loads SpaceAGORA, GRAMSuite and the EDG provider before it
+    # reports back, which can exceed Distributed's 60 s default on a busy node.
+    haskey(ENV, "JULIA_WORKER_TIMEOUT") || (ENV["JULIA_WORKER_TIMEOUT"] = "600")
     pool = SpaceAGORA.campaign_process_pool()
     ids = SpaceAGORA.ensure_process_workers!(pool, n)
+    length(ids) == n || error("Started $(length(ids)) of $n process workers.")
     study = joinpath(@__DIR__, "campaign_sample.jl")
     @sync for w in ids
         @async Distributed.remotecall_eval(Main, w, quote
@@ -122,6 +126,9 @@ function main(opts)
         length(result.failed), result.elapsed_s)
     println(summary)
     write(joinpath(outdir, "campaign_summary.txt"), summary * "\n")
+    # A campaign sized for process workers that ran in one process is not the
+    # measurement asked for; fail so a batch job does not report it as one.
+    workers >= 1 && result.route !== :process && error("Asked for $workers process workers but the campaign ran on route $(result.route).")
     return nothing
 end
 

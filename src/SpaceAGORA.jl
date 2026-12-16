@@ -82,6 +82,10 @@ using .SimulationModel: AerodynamicCoefficientfM
 export AerodynamicCoefficientfM
 using .SimulationModel: SolarRadiationPressureModel
 export SolarRadiationPressureModel
+# A callback of the user's reads the solver's plain state by name through it.
+using .SimulationModel: state_view
+export state_view
+@doc (@doc SimulationModel.StateViews.state_view) state_view
 @doc (@doc SimulationModel.DynamicEffectors.AerodynamicEffectors.AerodynamicCoefficientfM) AerodynamicCoefficientfM
 using .SimulationModel: SimulationConfiguration, MissionConfiguration, MissionType, MissionTime, MissionOrbits, EnvironmentModel, DynamicsModel, GuidanceModel, NavigationModel, ControlModel, SpacecraftModel, Link, Joint, InitialCondition, CartesianInitialCondition, InitialTime, IntegrationTolerances, SaveField, default_save_fields, MaxwellianHeat, InverseSquaredGravityModel, InverseSquaredJ2GravityModel, NBodyGravityModel, GravitationalHarmonicsModel, make_example_config, make_three_body_spacecraft
 export SimulationConfiguration, MissionConfiguration, MissionType, MissionTime, MissionOrbits, EnvironmentModel, DynamicsModel, GuidanceModel, NavigationModel, ControlModel, SpacecraftModel, Link, Joint, InitialCondition, CartesianInitialCondition, InitialTime, IntegrationTolerances, SaveField, default_save_fields, MaxwellianHeat, InverseSquaredGravityModel, InverseSquaredJ2GravityModel, NBodyGravityModel, GravitationalHarmonicsModel, make_example_config, make_three_body_spacecraft
@@ -280,8 +284,10 @@ added to them. `coefficient_normalization` names the file's convention (`:full`,
 the default, `:schmidt` or `:unnormalized`). `coefficients_normalized=false`
 also converts unnormalized coefficients, so use one of the two, not both, or
 the coefficients are converted twice. The other keywords are `j2_source`,
-`reference_radius_m`, `gm_m3s2` and `include_central`. A degree beyond the
-file's contents is refused.
+`reference_radius_m`, `gm_m3s2` and `include_central`. The file's own GM and
+reference radius, from its `# gm_m3s2:` and `# reference_radius_m:` header lines
+(or those two keywords), are used for the whole expansion including the central
+term; a file with neither is refused. A degree beyond the file's contents is refused.
 """ GravitationalHarmonicsModel
 @doc "Output and checkpoint settings for a simulation. The RPO pilot runs with checkpoints. What a checkpoint supports, what it refuses and what lies outside its guarantee is listed in the checkpoint table of the RPO planner guide, \"Run an RPO case with interchangeable planners\"." SimulationSettings
 @doc """

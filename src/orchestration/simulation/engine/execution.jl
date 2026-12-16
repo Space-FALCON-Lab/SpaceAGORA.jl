@@ -1087,8 +1087,7 @@ function run_simulation(
     args.simulation_settings.verbose && _print_initial_conditions(stdout, initial_conditions)
 
     # Define the ODE parameters and callbacks
-    p = _prepare_run_runtime!(args, initial_conditions, solver_mode;
-        user_callbacks=!isempty(extra_callbacks) || !isempty(priority_callbacks))
+    p = _prepare_run_runtime!(args, initial_conditions, solver_mode)
     _initialize_contact_runtime!(p, initial_conditions, contact_owner)
     save_fields_resolved = isnothing(save_fields) ? SimulationModel.default_save_fields(args) : collect(save_fields)
     # Explicit save_fields built before the visualization flag was applied

@@ -7,12 +7,29 @@ file, planet)` reads them; the verification study's scenarios name a file with
 the `gravity_harmonics_file` key. The degree 0 and 1 rows are zero, because the
 point-mass term is applied separately.
 
-Most files start with a `# gravity_harmonics_source_metadata_v1` comment block
-that records the source, citation, reference radius and GM, and the model uses
-that radius and GM. `egm96.csv` and `titan5.csv` have no such block: unless the
-caller passes `reference_radius_m` and `gm_m3s2`, the model falls back to the
-planet's radius and GM, which may not be the values the coefficients were
-solved with.
+Every file starts with a `# gravity_harmonics_source_metadata_v1` comment block
+that records the model's own `reference_radius_m` and `gm_m3s2` (m and m^3/s^2),
+plus source model, normalization, citation, origin and, where the distribution
+states it, `tide_system`. The coefficients are normalized to exactly that GM and
+radius, so the harmonic potential, including its n = 0 term, is computed with
+them and not with the planet's own `μ` or `Rp_e`. `GravitationalHarmonicsModel`
+reads both from the header; a file that lacks either is an error unless the
+caller passes `reference_radius_m` and `gm_m3s2`. Point-mass gravity, two-body
+propagation and third-body terms use the planet's `μ` instead (Earth: JPL DE430).
+
+Header values, each checked against the model's primary distribution
+(ICGEM `.gfc` for EGM96 and GGM05C, PDS Geosciences Node for GMM-2B, MGNP180U,
+Mars50c and LP165P, NASA GSFC PGDA for Titan):
+
+| File | GM (m^3/s^2) | Radius (m) | Tide system |
+|---|---|---|---|
+| `egm96.csv`, `EGM96_GMAT_L50*.csv` | 3.986004415e14 | 6378136.3 | tide-free (zero-tide variant converts C(2,0)) |
+| `EarthGGM05C.csv` | 3.986004415e14 | 6378136.3 | zero-tide |
+| `GMM2B.csv` | 4.2828371901284e13 | 3397000 | not stated |
+| `Mars50c.csv` | 4.2828370371e13 | 3394200 | not stated; the PDS file header rounds GM to 4.282837e13; 4.2828370371e13 is GMAT's value and is what Lyons (1999), JPL 312/99.DTL-1, NTRS 20010056226, lists for Mars50c |
+| `MGNP180U.csv` | 3.24858592079e14 | 6051000 | not stated |
+| `LP165P.csv` | 4.902801056e12 | 1738000 | not stated |
+| `titan5.csv` | 8.97812691923897e12 | 2575000 | zero-tide |
 
 | File | Body | Source |
 |---|---|---|
@@ -25,7 +42,7 @@ solved with.
 | `MGNP180U.csv` | Venus | MGNP180U |
 | `LP165P.csv` | Moon | LP165P |
 | `LP165P_permtide.csv` | Moon | `LP165P.csv` with the Earth-raised permanent tide added to C(2,0) and C(2,2) (IERS 2010 form; k2 = 0.02405 from GRAIL GL0660B; not fitted). Used for the STK comparison (target `:stk`); that does not establish the tide convention of the reference runs. |
-| `titan5.csv` | Titan | NASA GSFC PGDA product 91, `sha.titan_unnormalized` (Goossens et al. 2024, Nature Astronomy, doi:10.1038/s41550-024-02253-4), degree and order 5, zero-tide convention, converted from unnormalized to fully normalized coefficients. The file carries no GM or radius; the product's values are GM = 8.978127e+12 m^3/s^2 and reference radius 2575000 m, which `scripts/dev/viewer_demos/cassini_titan_flyby.jl` passes explicitly. |
+| `titan5.csv` | Titan | NASA GSFC PGDA product 91, `sha.titan_unnormalized` (Goossens et al. 2024, Nature Astronomy, doi:10.1038/s41550-024-02253-4), degree and order 5, zero-tide convention, converted from unnormalized to fully normalized coefficients. GM and radius are the product's own (first line of the file). |
 
 `titan5.csv` is the Titan file the aerobraking-perturbation study (now in the
 SpaceAGORAAtmosphereStudies research repository) names. The file that study

@@ -5,6 +5,7 @@
 # normalization: fully_normalized
 # citation: Konopliv, A.S., Sjogren, W.L. (1995), "The JPL Mars gravity field, Mars50c, based upon Viking and Mariner 9 Doppler tracking data," JPL Publication 95-5, Jet Propulsion Laboratory, Pasadena, CA.
 # origin: GMAT R2022a data/gravity/mars/Mars50c.cof POTFIELD header line ("POTFIELD 50 50 0 4.28283703710000e+13 3.39420000000000e+06"); coefficient values below verified byte-for-byte against this file's RECOEF rows. NOTE: this reference radius/GM differ from GMM2B.csv above -- Mars-50c and GMM-2B are different published gravity solutions, not the same model in different truncations.
+# gm_source: the 4.2828370371e13 above (42828.370371 km^3/s^2) is the Mars50c GM as listed in Lyons, D. (1999), "Preliminary Mars Planetary Constants and Models for Mars Sample Return," JPL 312/99.DTL-1 (NASA NTRS 20010056226), which gives 42828.370371 km^3/s^2 and reference radius 3394.2 km 'from Mars50c', and in the GMAT distribution's Mars50c.cof. The PDS archive file (mgs-m-rss-5-sdp-v1 mors_1001/sha/jgm50c01.sha) rounds the first-line GM to 7 digits, 4.282837e4 km^3/s^2 (4.282837e13 m^3/s^2); the two differ by 9e-9 relative.
 degree,order,C,S
 0, 0, 0.0,0.0
 1,0,0.0,0.0

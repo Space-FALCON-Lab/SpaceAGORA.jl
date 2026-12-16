@@ -280,8 +280,8 @@ function GravitationalHarmonicsModel(
         sqrt_2n_plus_3,
         normalized_source,
         active_orders_by_degree,
-        reference_radius_m === nothing ? _infer_harmonics_reference_radius_m(coefficients_file, planet) : reference_radius_m,
-        gm_m3s2 === nothing ? _infer_harmonics_gm_m3s2(coefficients_file, planet) : gm_m3s2,
+        reference_radius_m === nothing ? _harmonics_file_parameter(coefficients_file, "reference_radius_m") : reference_radius_m,
+        gm_m3s2 === nothing ? _harmonics_file_parameter(coefficients_file, "gm_m3s2") : gm_m3s2,
         include_central,
         planet
     )

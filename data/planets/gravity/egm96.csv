@@ -1,3 +1,11 @@
+# gravity_harmonics_source_metadata_v1
+# source_model: EGM96 (Earth), degree/order 99x99 (this file: truncated as stored)
+# reference_radius_m: 6378136.3
+# gm_m3s2: 3.986004415e14
+# normalization: fully_normalized
+# tide_system: tide_free (ICGEM header; C(2,0) = -0.484165371736e-3)
+# citation: Lemoine, F.G., et al. (1998), "The Development of the Joint NASA GSFC and the National Imagery and Mapping Agency (NIMA) Geopotential Model EGM96," NASA/TP-1998-206861.
+# origin: ICGEM EGM96.gfc (https://icgem.gfz-potsdam.de, header fields earth_gravity_constant=0.3986004415E+15, radius=0.6378136300E+07, tide_system=tide_free); C(2,0) and C(3,0) of this file agree with that file's gfc rows.
 degree,order,C,S,C_error,S_error
 0,0,0,0,0,0
 1,0,0.0,0,0,0

@@ -2,12 +2,14 @@
 # Julia thread count the process was started with, for thread-scaling measurements.
 #
 #   julia --project=<env> -t <threads> thread_scaling.jl --n-aero=N --n-vac=M
-#       [--arc-s=6000] [--sample=0] [--outdir=DIR]
+#       [--arc-s=6000] [--sample=0] [--repeats=1] [--outdir=DIR]
 #
 # An untimed warm-up solve of the same constellation (WARMUP_ARC_S) runs first, so
 # the compilation that depends on the spacecraft count is not in the timed solve.
 # The warm-up is a vacuum coast: code reached only inside an atmosphere pass can
-# still compile during the timed solve, so compare a row against a repeat run.
+# still compile during the timed solve, so compare a row against a later repeat:
+# --repeats=N times the solve N times in the same process, one row each,
+# numbered in the repeat column.
 # Then the real solve is timed and one row is appended to <outdir>/thread_scaling.csv:
 # the size, thread count, arc, wall time, retcode, the integrator's step counts and
 # the engine's own parallel decision (its policy telemetry snapshot, which
@@ -51,7 +53,7 @@ const POLICY_FIELDS = (:rhs_plan_source, :rhs_plan_mode, :rhs_plan_allotment, :r
                        :decisions_total, :threads_enabled_total)
 
 function parse_arguments(args)
-    opts = Dict("n-aero" => "", "n-vac" => "", "arc-s" => "6000", "sample" => "0",
+    opts = Dict("n-aero" => "", "n-vac" => "", "arc-s" => "6000", "sample" => "0", "repeats" => "1",
                 "outdir" => joinpath(REPO_ROOT, "output", "mars_mixed_regime_thread_scaling"))
     for a in args
         m = match(r"^--([a-z-]+)=(.*)$", a)
@@ -87,26 +89,28 @@ function main(opts)
     end
 
     solve(WARMUP_ARC_S)
-    result, wall_s, info = solve(arc_s)
+    for repeat in 1:parse(Int, opts["repeats"])
+        result, wall_s, info = solve(arc_s)
 
-    sol, policy = result.solution, result.parallel_policy
-    stat(name) = sol.stats === nothing || !hasproperty(sol.stats, name) ? missing : getproperty(sol.stats, name)
-    μ = info.planet.μ
-    aero = findall(info.aerobraker)
-    vac = findall(.!info.aerobraker)
-    nonfinite = count(i -> !all(isfinite, sol.u[end].sc[i].pos), eachindex(info.members))
-    row = DataFrame(n_aero=n_aero, n_vac=n_vac, threads=Threads.nthreads(), arc_s=arc_s, wall_s=wall_s,
-        retcode=result.retcode, solver_mode=result.solver_mode,
-        nf=stat(:nf), naccept=stat(:naccept), nreject=stat(:nreject),
-        n_nonfinite_final=nonfinite,
-        final_energy_aero_mean_jkg=mean_final_energy(sol, aero, μ),
-        final_energy_vac_mean_jkg=mean_final_energy(sol, vac, μ))
-    for name in POLICY_FIELDS
-        row[!, name] = [policy === nothing ? missing : getproperty(policy, name)]
+        sol, policy = result.solution, result.parallel_policy
+        stat(name) = sol.stats === nothing || !hasproperty(sol.stats, name) ? missing : getproperty(sol.stats, name)
+        μ = info.planet.μ
+        aero = findall(info.aerobraker)
+        vac = findall(.!info.aerobraker)
+        nonfinite = count(i -> !all(isfinite, sol.u[end].sc[i].pos), eachindex(info.members))
+        row = DataFrame(n_aero=n_aero, n_vac=n_vac, threads=Threads.nthreads(), arc_s=arc_s, repeat=repeat, wall_s=wall_s,
+            retcode=result.retcode, solver_mode=result.solver_mode,
+            nf=stat(:nf), naccept=stat(:naccept), nreject=stat(:nreject),
+            n_nonfinite_final=nonfinite,
+            final_energy_aero_mean_jkg=mean_final_energy(sol, aero, μ),
+            final_energy_vac_mean_jkg=mean_final_energy(sol, vac, μ))
+        for name in POLICY_FIELDS
+            row[!, name] = [policy === nothing ? missing : getproperty(policy, name)]
+        end
+        path = joinpath(outdir, "thread_scaling.csv")
+        CSV.write(path, row; append=true, writeheader=!isfile(path))
+        println(row)
     end
-    path = joinpath(outdir, "thread_scaling.csv")
-    CSV.write(path, row; append=true, writeheader=!isfile(path))
-    println(row)
     return nothing
 end
 

@@ -68,6 +68,19 @@ end
         @test_throws ArgumentError SM.ControlModel(control_effectors=(EventDriven(),), control_rates=[1.0],
             control_gates=[:in_atmosphere])
         @test SM.ControlModel(control_effectors=(EventDriven(),), control_rates=[1.0]).control_gates == [:always]
+
+        # A coast period: a whole number of the rate, and only for a gated effector.
+        ctl(; rates=[PERIOD_S], gates=[:in_atmosphere], coast) = SM.ControlModel(control_effectors=(AltitudeRecorder(SM.Earth()),),
+            control_rates=rates, control_gates=gates, control_coast_periods=coast)
+        @test ctl(coast=[10 * PERIOD_S]).control_coast_periods == [10 * PERIOD_S]
+        @test SM.ControlModel(control_effectors=(AltitudeRecorder(SM.Earth()),), control_rates=[1.0]).control_coast_periods == [Inf]
+        @test_throws ArgumentError ctl(coast=[2.5 * PERIOD_S])
+        @test_throws ArgumentError ctl(coast=[0.5 * PERIOD_S])
+        @test_throws ArgumentError ctl(gates=[:always], coast=[10 * PERIOD_S])
+        @test_throws ArgumentError ctl(coast=[10 * PERIOD_S, Inf])
+        @test_throws ArgumentError SM.GuidanceModel(guidance_effectors=(r,), guidance_rates=[1.0], guidance_gates=[:in_atmosphere],
+            guidance_coast_periods=[1.5])
+        @test_throws ArgumentError SM.GuidanceModel(guidance_effectors=(r,), guidance_rates=[1.0], guidance_coast_periods=[2.0])
     end
 
     @testset "a gated clock ticks on the grid, inside the atmosphere only" begin
@@ -87,6 +100,40 @@ end
         @test gated.ticks == always.ticks[inside]                   # grid times, inside only, none missed
         @test all(<(EI_M), gated.altitude_m)
         @test gated_guidance.ticks == gated.ticks
+    end
+
+    @testset "a coast period ticks outside the atmosphere on its own grid" begin
+        planet = SM.Earth()
+        coast_every = 10
+        function run_gated(coast; interval=nothing)
+            gated, always = AltitudeRecorder(planet), AltitudeRecorder(planet)
+            gated_guidance = GuidanceRecorder(Float64[])
+            args = dipping_config(
+                control=SM.ControlModel(control_effectors=(gated, always), control_rates=[PERIOD_S, PERIOD_S],
+                    control_gates=[:in_atmosphere, :always], control_coast_periods=[coast, Inf]),
+                guidance=SM.GuidanceModel(guidance_effectors=(gated_guidance,), guidance_rates=[PERIOD_S],
+                    guidance_gates=[:in_atmosphere], guidance_coast_periods=[coast]),
+                settings=s -> interval === nothing ? s : SM.SimConfig._with_fields(s; checkpoint_enabled=true,
+                    checkpoint_interval_s=interval, checkpoint_directory=joinpath(mktempdir(), "checkpoints")))
+            run_simulation(args; isolate_state=false)
+            return (gated=gated, always=always, guidance=gated_guidance)
+        end
+        r = run_gated(coast_every * PERIOD_S)
+        grid = r.always.ticks
+        inside = r.always.altitude_m .< EI_M
+        coast_grid = [t for t in grid if round(Int, t / PERIOD_S) % coast_every == 0]
+        @test all(in(grid), r.gated.ticks)
+        @test r.gated.ticks == sort(union(grid[inside], coast_grid))   # every pass tick, and every coast grid time
+        @test r.guidance.ticks == r.gated.ticks
+        @test count(!, inside) > 3 * coast_every                       # the coast is long enough to tell the grids apart
+        @test all(t -> round(Int, t / PERIOD_S) % coast_every == 0, r.gated.ticks[r.gated.altitude_m .>= EI_M])
+        # With no coast period the gated behavior is the old one.
+        old = run_gated(Inf)
+        @test old.gated.ticks == grid[inside]
+        # Segment ends in the coast, in the pass, and on a coast grid time.
+        for interval in (1200.0, 900.0, 600.0)
+            @test run_gated(coast_every * PERIOD_S; interval).gated.ticks == r.gated.ticks
+        end
     end
 
     @testset "a checkpointed run ticks as a run in one piece" begin

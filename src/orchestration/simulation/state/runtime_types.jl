@@ -435,10 +435,9 @@ export RhsEffectorDecision, RhsExecutionPlan
 
     # One periodic GNC clock of a run (SimulationCallbacks._run_clock_periodic_callback):
     # its callback's key, its period, its grid origin and next tick index, whether
-    # a gated clock is idle (no tick pending), and, for a gated clock, its model
-    # (`group` is :guidance or :control, else :none).
-    const PeriodicClockEntry = NamedTuple{(:key, :period_s, :origin, :index, :idle, :group, :model),
-        Tuple{Symbol, Float64, Base.RefValue{Float64}, Base.RefValue{Int}, Base.RefValue{Bool}, Symbol, Int}}
+    # a gated clock is idle (no tick pending), and its gate (`nothing` when ungated).
+    const PeriodicClockEntry = NamedTuple{(:key, :period_s, :origin, :index, :idle, :gate),
+        Tuple{Symbol, Float64, Base.RefValue{Float64}, Base.RefValue{Int}, Base.RefValue{Bool}, Any}}
 
     # The spacecraft one guidance, navigation or control model acts on during a
     # run, taken when the run starts, once the run-start initializers ran

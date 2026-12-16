@@ -51,6 +51,13 @@
 # at the first grid time after the entry. An idle clock is not pending in a
 # checkpoint, and a solve's start leaves it idle unless a spacecraft in scope is
 # inside the atmosphere then.
+#
+# A gated clock with a finite coast period (`coast_every` fast periods) does not go
+# idle: with its gate closed it ticks on the grid times that are a multiple of the
+# coast period from the origin. An entry moves it to the fast grid (it re-arms at
+# the first grid time after the entry, leaving the pending coast stop behind: the
+# condition only fires at the time of the clock's current index, so a stale stop
+# is a step and nothing more), and an exit moves it back to the coast grid.
 
 const _PeriodicTickClock = NamedTuple{(:origin, :index, :horizon, :idle),
     Tuple{Base.RefValue{Float64}, Base.RefValue{Int}, Base.RefValue{Float64}, Base.RefValue{Bool}}}
@@ -90,13 +97,11 @@ end
 
 # The clock's position in the run's list of clocks, adding it at its first
 # initialization (0 outside the engine's parameters). A gated clock also records
-# its model (`group` and its position `model` in that group's tuple), which an
-# atmosphere entry needs to find it.
+# its gate (`nothing` otherwise), which an atmosphere crossing needs to find it.
 function _register_periodic_clock!(p, key::Symbol, Δt::Float64, clock::_PeriodicTickClock, gate=nothing)
     hasproperty(p, :shared_buffers) || return 0
     clocks = p.shared_buffers.periodic_clocks
-    entry = (key=key, period_s=Δt, origin=clock.origin, index=clock.index, idle=clock.idle,
-        group=gate === nothing ? :none : gate.group, model=gate === nothing ? 0 : gate.model)
+    entry = (key=key, period_s=Δt, origin=clock.origin, index=clock.index, idle=clock.idle, gate=gate)
     for i in eachindex(clocks)
         clocks[i].key === key || continue
         clocks[i] = entry
@@ -127,8 +132,11 @@ end
     clock.index[] += 1
     isempty(DiffEqBase.get_tstops_array(integrator)) && return nothing
     if gate !== nothing && !gate.open(integrator.p)
-        clock.idle[] = true
-        return nothing
+        if gate.coast_every == 0
+            clock.idle[] = true
+            return nothing
+        end
+        clock.index[] = cld(clock.index[], gate.coast_every) * gate.coast_every
     end
     tnew = _periodic_tick_time(clock, Δt, clock.index[])
     tend = DiffEqBase.get_tstops_max(integrator)
@@ -159,8 +167,9 @@ end
 A `DiscreteCallback` applying `f(integrator)` every `Δt` seconds on the run's
 tick grid (see the comment at the top of this file). `on_clock` receives the
 grid's origin when the callback initializes, before the first tick is scheduled.
-`gate`, `nothing` or `(group, model, open)`, gates the clock: `open(p)` says whether a
-spacecraft in the model's scope is inside the atmosphere.
+`gate`, `nothing` or `(group, model, open, coast_every)`, gates the clock: `open(p)` says whether a
+spacecraft in the model's scope is inside the atmosphere, and `coast_every` is the coast period in
+clock periods (0: idle while closed).
 """
 function _run_clock_periodic_callback(f, Δt::Float64; on_clock=(origin, integrator) -> nothing,
         save_positions=(true, true), gate=nothing)
@@ -174,7 +183,7 @@ function _run_clock_periodic_callback(f, Δt::Float64; on_clock=(origin, integra
         t == tick || (!isnan(horizon) && _same_run_time(t, tick) && _at_solve_end(integrator, t)) || return false
         hasfield(typeof(integrator), :iter) && integrator.iter == integrator.opts.maxiters && return false
         fires = isnan(horizon) ? t != last(integrator.sol.prob.tspan) : tick < horizon && !_same_run_time(tick, horizon)
-        if fires && gate !== nothing && !gate.open(integrator.p)
+        if fires && gate !== nothing && gate.coast_every == 0 && !gate.open(integrator.p)
             clock.idle[] = true
             return false
         end
@@ -225,20 +234,24 @@ function _run_clock_periodic_callback(f, Δt::Float64; on_clock=(origin, integra
 end
 
 # Spacecraft `sat_idx` has just crossed the atmosphere boundary, inward when
-# `inside`. For each gated clock whose model acts on it: an entry wakes the clock,
-# if idle, at the first grid time after now; an exit releases the model's held
-# command (`release_command!`), since no tick may follow for hours.
+# `inside`. For each gated clock whose model acts on it: an entry wakes an idle clock,
+# or moves a coasting one to the fast grid, at the first grid time after now. An exit
+# releases the command of a model without a coast period (`release_command!`), since
+# no tick may follow for hours, and moves one with a coast period to the coast grid.
 function _gate_transition!(integrator, sat_idx::Int, inside::Bool)
     p = integrator.p
     for entry in p.shared_buffers.periodic_clocks
-        entry.group === :none && continue
-        models = entry.group === :guidance ? p.args.guidance_model.guidance_effectors : p.args.control_model.control_effectors
-        _acts_on(p, entry.group, entry.model, models[entry.model], sat_idx) || continue
+        gate = entry.gate
+        gate === nothing && continue
+        models = gate.group === :guidance ? p.args.guidance_model.guidance_effectors : p.args.control_model.control_effectors
+        _acts_on(p, gate.group, gate.model, models[gate.model], sat_idx) || continue
+        coasts = gate.coast_every > 0
         if !inside
-            release_command!(models[entry.model], integrator.t, sat_idx)
+            coasts || release_command!(models[gate.model], integrator.t, sat_idx)
+            coasts && !gate.open(p) || continue
+        elseif !(coasts || entry.idle[])
             continue
         end
-        entry.idle[] || continue
         clock = _periodic_tick_clock(entry.key)
         Δt, t = entry.period_s, integrator.t
         k = max(1, floor(Int, (t - clock.origin[]) / Δt))
@@ -250,19 +263,20 @@ function _gate_transition!(integrator, sat_idx::Int, inside::Bool)
         end
         clock.index[] = k - 1
         clock.idle[] = false
-        _schedule_next_periodic_tick!(integrator, clock, Δt)
+        _schedule_next_periodic_tick!(integrator, clock, Δt, gate)
     end
     return nothing
 end
 
 # The gate of model `j` of `group` for `_run_clock_periodic_callback`: `nothing` for
 # `:always`, else open while a spacecraft the model acts on is in the atmosphere.
-function _atmosphere_gate(gate::Symbol, group::Symbol, model, j::Int, num_sats::Int)
+# `coast_period_s` is its period outside the atmosphere (`Inf`: idle).
+function _atmosphere_gate(gate::Symbol, group::Symbol, model, j::Int, num_sats::Int, rate_s::Float64, coast_period_s::Float64)
     gate === :always && return nothing
     open = p -> begin
         slot = _run_scope_slot(p, group, j)
         inside = p.shared_buffers.in_atmosphere
         return any(i -> inside[i], _run_tick_positions(slot, spacecraft_scope(model), num_sats))
     end
-    return (group=group, model=j, open=open)
+    return (group=group, model=j, open=open, coast_every=isfinite(coast_period_s) ? round(Int, coast_period_s / rate_s) : 0)
 end

@@ -210,6 +210,46 @@ model(; kwargs...) = CH.QuaternionPIDAttitudeControlModel(; inertia=J, kw=[-2.0,
         @test CH.control_wrench(gap, SM.StateSample(POS, VEL, 1.0; spacecraft_index=1), nothing, 1003.0) == (Z3, Z3)
     end
 
+    @testset "coast gains: the gain set follows the atmosphere, a coast tick integrates" begin
+        coast = (kw=[-0.2, -0.3, -0.4], kq=[-0.1, -0.2, -0.3], ki=[-0.01, -0.02, -0.03])
+        u, _ = state(theta=0.2, w_extra=SVector(0.01, 0.0, 0.0))
+        started(; kwargs...) = (c = model(; kwargs...); SpaceAGORA.gnc_clock_started!(c, 1.0, 0.0); c)
+        torque(m) = (CH.update_control!(m, u, nothing, 0.0, 1); m.held_torque_body)
+        main_torque = torque(started())
+        m = started(coast_gains=coast, coast_period_s=10.0)
+        @test !m.coasting && torque(m) == main_torque
+        L.atmosphere_transition!(m, nothing, nothing, 5.0, 2, false)    # another spacecraft: nothing
+        @test !m.coasting
+        L.atmosphere_transition!(m, nothing, nothing, 5.0, 1, false)
+        @test m.coasting
+        m.ierr, m.initialized = SVector(0.0, 0.0, 0.0), false
+        coast_torque = torque(m)
+        @test coast_torque != main_torque && norm(coast_torque) < norm(main_torque)
+        @test CH._quat_pid_run_state(m).coasting
+        L.atmosphere_transition!(m, nothing, nothing, 6.0, 1, true)
+        @test !m.coasting
+        L.atmosphere_transition!(m, nothing, nothing, 7.0, 1, false)
+        fresh = started(coast_gains=coast, coast_period_s=10.0)
+        L.restore_checkpoint_state!(fresh, L.checkpoint_state(m))
+        @test fresh.coasting
+
+        # A tick one coast period after the previous one integrates; a longer gap does not.
+        CH.update_control!(m, u, nothing, 10.0, 1)
+        h, ierr = m.h_wheels, m.ierr
+        CH.update_control!(m, u, nothing, 20.0, 1)
+        @test m.h_wheels != h && m.ierr != ierr
+        h, ierr = m.h_wheels, m.ierr
+        CH.update_control!(m, u, nothing, 1000.0, 1)
+        @test m.h_wheels == h && m.ierr == ierr
+
+        # Without coast gains the model ignores a crossing, and rejects an unusable configuration.
+        plain = started()
+        L.atmosphere_transition!(plain, nothing, nothing, 5.0, 1, false)
+        @test !plain.coasting && torque(plain) == main_torque
+        @test_throws ArgumentError model(coast_gains=coast)
+        @test_throws ArgumentError model(coast_gains=(kw=[NaN, 0, 0], kq=[0, 0, 0], ki=[0, 0, 0]), coast_period_s=10.0)
+    end
+
     @testset "closed-loop smoke: a 107 degree offset is removed" begin
         ctl = CH.QuaternionPIDAttitudeControlModel(inertia=SMatrix{3, 3, Float64, 9}(SM.Link(root=true, m=100.0, ref_area=2.0).inertia),
             kw=fill(-4.0, 3), kq=fill(-1.0, 3), ki=zeros(3), record_history=true)

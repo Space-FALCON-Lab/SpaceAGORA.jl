@@ -486,7 +486,8 @@ function _periodic_control_callback(control_model, control_rate, num_sats::Int, 
     tick! = integrator -> _periodic_control_tick!(integrator, control_model, producers, num_sats, period,
         _run_scope_slot(integrator.p, :control, j))
     start_clock = (origin, integrator) -> gnc_clock_started!(control_model, period, origin)
-    gate = _atmosphere_gate(args.control_model.control_gates[j], :control, control_model, j, num_sats)
+    gate = _atmosphere_gate(args.control_model.control_gates[j], :control, control_model, j, num_sats, period,
+        args.control_model.control_coast_periods[j])
     return _run_clock_periodic_callback(tick!, period; on_clock=start_clock, gate)
 end
 

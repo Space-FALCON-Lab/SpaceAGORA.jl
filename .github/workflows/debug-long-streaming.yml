@@ -1,0 +1,28 @@
+name: Debug long streaming
+on:
+  push:
+    branches: ["claude/debug-long-streaming-ci"]
+jobs:
+  diag:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        src: [branch, main]
+        threads: ["4", "1"]
+    env:
+      JULIA_NUM_THREADS: ${{ matrix.threads }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          token: ${{ github.token }}
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: ./.github/actions/setup
+        with:
+          token: ${{ secrets.SPACEFALCON_REPO_READ_TOKEN || github.token }}
+      - if: matrix.src == 'main'
+        run: git checkout 160f0ae9f -- src
+      - run: grep -m1 "model name" /proc/cpuinfo; grep -o -m1 'avx512f' /proc/cpuinfo || echo no-avx512
+      - run: julia --startup-file=no --project=. debug/ls_diag.jl

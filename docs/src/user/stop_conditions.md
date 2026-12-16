@@ -53,7 +53,7 @@ defines `planet`, `stop_altitude_m` and `config`:
 using OrdinaryDiffEq: DiscreteCallback, terminate!
 
 altitude_m(u) = norm(u.sc[1].pos) - planet.Rp_e                # height above a sphere of radius Rp_e
-condition(u, t, integrator) = altitude_m(u) > stop_altitude_m   # true when the run should stop
+condition(u, t, integrator) = altitude_m(state_view(u, integrator.p)) > stop_altitude_m   # true when the run should stop
 stop!(integrator) = terminate!(integrator)                      # what happens then
 stop_callback = DiscreteCallback(condition, stop!)
 
@@ -61,9 +61,11 @@ sol = run_simulation(config; return_solution=true, extra_callbacks=(stop_callbac
 ```
 
 The solver calls `condition` after every accepted step with the current state
-`u` (the labeled vector described on [The Integrated State](integrated_state.md)),
-the time `t`, and the *integrator*, the solver's own object, which carries the
-current state (`integrator.u`), the time (`integrator.t`) and the settings.
+`u`, the time `t`, and the *integrator*, the solver's own object, which carries the
+current state (`integrator.u`), the time (`integrator.t`) and the settings. The
+solver holds the state as a plain vector; `state_view(u, integrator.p)`, or
+`state_view(integrator)`, reads it by name, with the labels described on
+[The Integrated State](integrated_state.md).
 `terminate!` acts on the integrator and ends the solve cleanly. These names
 come from the differential-equation solver SpaceAGORA is built on, so they are
 imported from `OrdinaryDiffEq`, a dependency of the repository environment.
@@ -117,9 +119,9 @@ config = SM.SimulationConfiguration(
 
 # --- The stop condition ------------------------------------------------------------
 altitude_m(u) = norm(u.sc[1].pos) - planet.Rp_e
-condition(u, t, integrator) = altitude_m(u) > stop_altitude_m
+condition(u, t, integrator) = altitude_m(state_view(u, integrator.p)) > stop_altitude_m
 function stop!(integrator)
-    println("stop condition met at t = $(round(integrator.t, digits=1)) s, altitude $(round(altitude_m(integrator.u) / 1e3, digits=1)) km")
+    println("stop condition met at t = $(round(integrator.t, digits=1)) s, altitude $(round(altitude_m(state_view(integrator)) / 1e3, digits=1)) km")
     terminate!(integrator)
 end
 stop_callback = DiscreteCallback(condition, stop!)

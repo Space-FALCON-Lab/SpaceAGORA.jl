@@ -182,7 +182,7 @@ function run_case(; panel_cap_deg=90.0, grid_file="", offline=false,
     function capture!(integrator)
         t = Float64(integrator.t)
         if isempty(rows) || t - rows[end].elapsed_s >= 1.0 - 1e-9
-            push!(rows, sample_record(integrator.u, integrator.p, t))
+            push!(rows, sample_record(state_view(integrator), integrator.p, t))
         end
         # Preserve invalidation from guidance/control callbacks: articulating
         # mutable link geometry can change the RHS without changing the ODE u.
@@ -195,7 +195,7 @@ function run_case(; panel_cap_deg=90.0, grid_file="", offline=false,
         exit_found[] = true
         CB.terminate!(integrator)
     end
-    exit_condition(u,t,i) = SE.sample_planet_frame(u.sc[1], i.p, 1, Float64(t)).alt_m - 250_000.0
+    exit_condition(u,t,i) = SE.sample_planet_frame(state_view(u, i.p).sc[1], i.p, 1, Float64(t)).alt_m - 250_000.0
     exit_callback = CB.ContinuousCallback(CB.EDGGeodeticBoundaryCondition(exit_condition, 1, 250_000.0), exit_passage!, nothing;
         rootfind=CB.DiffEqBase.SciMLBase.RightRootFind, abstol=1e-6, reltol=0.0, save_positions=(true,true))
     @printf("Running the %g-degree panel-cap passage with the frozen Odyssey atmosphere.\n", panel_cap_deg)

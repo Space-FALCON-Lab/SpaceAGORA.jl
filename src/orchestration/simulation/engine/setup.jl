@@ -2909,8 +2909,14 @@ function _validate_run_models!(args, solver_mode)
     return nothing
 end
 
-function _prepare_run_runtime!(args, initial_conditions, solver_mode)
-    p = SimulationModel.ODEParams(n_sats=length(args.dynamics_model.spacecraft), args=args) # Define the parameters for the ODE problem, including the shared buffers for the callbacks
+function _prepare_run_runtime!(args, @nospecialize(initial_conditions), solver_mode)
+    # The solver holds the plain state vector, read through this layout, so its
+    # compiled code does not depend on the spacecraft count (StateViews). Runs
+    # with callbacks of the user's hold it too: a solver holding the named state
+    # rounds differently on some CPUs, so adding a callback would move the
+    # results. The gravity backbone integrates its own split state and has none.
+    layout = solver_mode === :gravity_backbone_split ? nothing : SimulationModel.state_layout(initial_conditions)
+    p = SimulationModel.ODEParams(n_sats=length(args.dynamics_model.spacecraft), args=args, state_layout=layout)
     # Before any setup that evaluates a model: the hooks are checked against the
     # exact argument types of this run's state and parameters.
     _validate_model_hooks!(args, initial_conditions, p, solver_mode)

@@ -143,6 +143,7 @@ function get_touchdown_callback(specs)
     end
     function initialize!(callback, u, t, integrator)
         values = zeros(num_sats)
+        u = state_view(u, integrator.p)
         condition!(values, u, t, integrator)
         for i in 1:num_sats
             # A landed craft resumed active sits on the event root (last-digit sign arbitrary): reject only starts below it by more than the position's resolution.

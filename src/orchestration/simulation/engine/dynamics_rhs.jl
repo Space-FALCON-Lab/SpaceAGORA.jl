@@ -3811,8 +3811,11 @@ end
 
 # Each physics partition owns one per-spacecraft operation. Serial and batch
 # dispatch share it; early returns leave only this spacecraft, not the loop.
-# Propagate the serial loop's bounds context across this inlined boundary.
-Base.@propagate_inbounds function _spacecraft_full_rhs!(sc_du, sc_state, p, i, t, spacecraft, dynamic_effectors, effector_decision, debug_control)
+# Kept out of line: inlined into _spacecraft_dynamics_dispatch!, beside its
+# @batch branch, it made one-spacecraft RHS calls slower, by about a quarter
+# through the count-free StateView (paired RHS benchmark of the change that
+# made it @noinline).
+@noinline function _spacecraft_full_rhs!(sc_du, sc_state, p, i, t, spacecraft, dynamic_effectors, effector_decision, debug_control)
     if !p.is_active[i]
         sc_du[i] .= 0.0
         return nothing

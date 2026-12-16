@@ -428,6 +428,7 @@ function get_gram_density_perturbation_callback(num_sats::Int, args::SimulationC
         st.last_t = t
         state_ref[] = st
         p.shared_buffers.gram_density_perturbation[] = st
+        u = state_view(u, p)
         for i in 1:num_sats
             p.is_active[i] && update_sat!(st, p, u, t, i)
         end

@@ -15,7 +15,7 @@ column's owning block, with no COO triple and no `sparse()` sort. The general
 path below still handles a layout where they are not contiguous.
 """
 function _build_block_diagonal_jac_prototype(
-    u0::ComponentVector,
+    u0::AbstractVector,
     is_active::Union{Nothing, AbstractVector{Bool}}=nothing,
 )::SparseMatrixCSC{Float64, Int}
     n_sats = length(u0.sc)
@@ -163,7 +163,7 @@ end
 const _FD_RELSTEP = cbrt(eps(Float64))   # centered differences: balance rounding and O(h^2) truncation
 
 """Mask of the `heat_loads` entries of a ComponentVector constellation state."""
-function _heat_load_mask(u0::ComponentVector)::BitVector
+function _heat_load_mask(u0::AbstractVector)::BitVector
     probe = zero(u0)
     for i in 1:length(u0.sc)
         hasproperty(u0.sc[i], :heat_loads) && (probe.sc[i].heat_loads .= 1.0)
@@ -195,7 +195,7 @@ function _greedy_column_colors(P::SparseMatrixCSC, skip::AbstractVector{Bool})::
     return colors
 end
 
-function ColoredFDJacobian(u0::ComponentVector, prototype::Union{Nothing, SparseMatrixCSC}; named_state::Bool=true)
+function ColoredFDJacobian(u0::AbstractVector, prototype::Union{Nothing, SparseMatrixCSC}; named_state::Bool=true)
     n = length(u0)
     skip = _heat_load_mask(u0)
     colors = if prototype === nothing
@@ -224,11 +224,29 @@ function ColoredFDJacobian(u0::ComponentVector, prototype::Union{Nothing, Sparse
         zeros(n), zeros(n), zeros(n), zeros(n), Ref(0))
 end
 
-# A copy of a solver state in the engine's named layout: the solver's plain
-# vector gets `template`'s axes; a named state, or the gravity backbone's split
-# ArrayPartition, is copied as it is.
-_named_state_copy(u, template) = deepcopy(u)
-_named_state_copy(u::Vector, template::ComponentVector) = ComponentVector(copy(u), getaxes(template))
+# The solution a caller gets back, with each saved state, and each value its
+# interpolation `sol(t)` returns, as the run's ComponentVector over the solver's
+# own numbers.
+# ponytail: rebuilds ODESolution and its interpolation data from their fields in
+# order; if SciMLBase reorders them, the `sol.u[k].sc` and `sol(t).sc` reads in
+# test/unit/vehicle and test/unit/simulation/interlink_data_tests.jl fail and this
+# should move to SciMLBase's own API.
+_named_solution(sol, p) = p.state_layout === nothing ? sol : _named_solution(sol, p.state_layout, p)
+_named_solution(::Nothing, ::SimulationModel.StateLayout, p) = nothing
+function _named_solution(sol::SciMLBase.ODESolution{T, N}, ::SimulationModel.StateLayout, p) where {T, N}
+    u = [hook_state(x, p) for x in sol.u]
+    # The problem too, so re-solving it (`solve(sol.prob, alg)`) gives named states.
+    named = (; u, interp=_with_field(sol.interp, :timeseries, u),
+        prob=SciMLBase.remake(sol.prob; u0=hook_state(sol.prob.u0, p)))
+    return _rebuild(SciMLBase.ODESolution{T, N}, sol, named)
+end
+_with_field(x, name, value) = hasfield(typeof(x), name) ? _rebuild(typeof(x).name.wrapper, x, NamedTuple{(name,)}((value,))) : x
+# Untyped on purpose: the fields carry the count, and inferring the splat per
+# count cost about 0.2 s of compile on every new spacecraft count.
+function _rebuild(@nospecialize(T), @nospecialize(x), @nospecialize(replaced::NamedTuple))
+    values = Any[haskey(replaced, f) ? replaced[f] : getfield(x, f) for f in fieldnames(typeof(x))]
+    return T(values...)
+end
 
 @inline _fd_state(x, ::Nothing) = x
 @inline _fd_state(x, axes) = ComponentArray(x, axes)
@@ -405,7 +423,7 @@ end
     # satellite takes a dense J. A run with cross-satellite coupling has no prototype
     # and several satellites: it keeps the solver's own dense FD (audit B3, open).
     jac = nothing
-    if mode in (:rodas5p, :auto_stiff) && u0 isa ComponentVector &&
+    if mode in (:rodas5p, :auto_stiff) && hasproperty(u0, :sc) &&
             (jac_prototype !== nothing ||
              (length(u0.sc) == 1 && !_config_has_cross_satellite_coupling(p.args)))
         jac = ColoredFDJacobian(u0, jac_prototype; named_state=p.state_layout === nothing)
@@ -794,7 +812,7 @@ end
 # read. The models' own state (`model_snapshot`) and their spacecraft scopes
 # (`scope_entry`) are only checked here. Without a checkpoint to resume from, the
 # run starts at 0 from `initial_conditions`.
-function _resume_engine_state!(args, p, solver_mode, initial_conditions)
+function _resume_engine_state!(args, p, solver_mode, @nospecialize(initial_conditions))
     t_start = 0.0
     u_start = initial_conditions
     resumed, model_snapshot, scope_entry = false, nothing, nothing
@@ -871,7 +889,7 @@ end
 # attitudes from the checkpoint replace the initialization values. Returns the models' spacecraft scopes as the initializers
 # left them, which a checkpointed run writes with its checkpoints (`nothing` for a
 # run that neither writes nor resumes one).
-function _start_run_models!(args, p, u_start, t_start, run_clock, resumed, model_snapshot, scope_entry,
+function _start_run_models!(args, p, @nospecialize(u_start), t_start, run_clock, resumed, model_snapshot, scope_entry,
                             checkpoint_active; link_attitudes=nothing, callback_checkpoint=nothing)
     # The links first (each initialized once), then the control clocks, then
     # navigation, guidance and control: each stage may read what the previous one
@@ -1135,6 +1153,11 @@ function run_simulation(
     # service, then restore a resumed owner after the models (no-ops otherwise).
     _bind_external_force_services!(p, u_start)
     _restore_external_checkpoint_state!(p, external_snapshot, u_start, Float64(t_start))
+    # The engine's own setup (tolerances, Jacobian pattern, execution-policy
+    # calibration) and the solves read the state through the count-free view, so
+    # they compile once for every spacecraft count. Hooks and checkpoints keep
+    # the ComponentVector.
+    u_engine = state_view(u_start, p)
     p.shared_buffers.solve_segment_end_time[] = mission_end
     # prob_debug exists only to feed the NaN-probe below, which itself only
     # runs when SPACEAGORA_DEBUG_INITIAL_DERIVATIVE is set. Building it
@@ -1180,7 +1203,7 @@ function run_simulation(
     reltol_tol, abstol_tol = if solver_mode == :gravity_backbone_split
         args.integration_tolerances.reltol_orbit, args.integration_tolerances.abstol_orbit
     else
-        reltol_state, abstol_state = _build_solver_tolerances(u_start, args)
+        reltol_state, abstol_state = _build_solver_tolerances(u_engine, args)
         solver_data(state_view(reltol_state, p)), solver_data(state_view(abstol_state, p))
     end
     # Block-diagonal Jacobian sparsity for the implicit solver paths.
@@ -1207,10 +1230,10 @@ function run_simulation(
     # better fix, but it needs the effectors to report which pairs they couple.
     jac_prototype = (
         solver_mode != :gravity_backbone_split &&
-        u_start isa ComponentVector &&
-        length(u_start.sc) > 1 &&
+        hasproperty(u_engine, :sc) &&
+        length(u_engine.sc) > 1 &&
         !_config_has_cross_satellite_coupling(args)
-    ) ? _build_block_diagonal_jac_prototype(u_start, p.is_active) : nothing
+    ) ? _build_block_diagonal_jac_prototype(u_engine, p.is_active) : nothing
     # Satellites that finish early stop contributing off-diagonal structure.
     # Rebuild between checkpoint segments when the active set has shrunk, so a
     # long run does not keep paying peak Jacobian width after most of the
@@ -1218,7 +1241,7 @@ function run_simulation(
     # alone identifies a change.
     jac_prototype_active_count = jac_prototype === nothing ? 0 : count(identity, p.is_active)
 
-    _prepare_run_execution_policy!(p, u_start, args)
+    _prepare_run_execution_policy!(p, u_engine, args)
 
     # Skip per-step solution/dense storage when nothing reads the trajectory.
     # gravity_backbone_split backfills save data from interior solution points,
@@ -1286,7 +1309,7 @@ function run_simulation(
     if t_start < mission_end && checkpoint_active
         interval = args.simulation_settings.checkpoint_interval_s
         t_cursor = t_start
-        u_cursor = deepcopy(u_start)
+        u_cursor = copy(u_engine)
 
         while t_cursor < mission_end
             t_next = _checkpoint_segment_end(t_cursor, interval, mission_end)
@@ -1337,7 +1360,7 @@ function run_simulation(
             last_sol = seg_sol
             _require_successful_solve(seg_sol, results_inputs, "Checkpointed solve")
             t_cursor = Float64(seg_sol.t[end])
-            u_cursor = _named_state_copy(seg_sol.u[end], u_cursor)
+            u_cursor = state_view(deepcopy(seg_sol.u[end]), p)
             # The rows first: a checkpoint never records rows that are not in the file.
             # A run that streams its results writes all but the last row now.
             _preserve_earlier_results!(rows_log)
@@ -1345,7 +1368,7 @@ function run_simulation(
                 results_args)
             rows_entry = _append_results_rows!(rows_log, checkpoint_saved_times, checkpoint_saved_data)
             history_entry = _append_interlink_history!(history_log, args.interlink_model)
-            _write_checkpoint!(args, t_cursor, u_cursor, string(solver_mode); is_active=p.is_active,
+            _write_checkpoint!(args, t_cursor, hook_state(u_cursor, p), string(solver_mode); is_active=p.is_active,
                 callback_state=_callback_checkpoint_state(args), model_state=_model_checkpoint_state(args),
                 periodic_ticks=_periodic_tick_checkpoint_state(p, t_cursor), gnc_scopes=gnc_scopes,
                 results_rows=rows_entry, interlink_history=history_entry, maneuver_buffers=_maneuver_buffer_checkpoint_state(p),
@@ -1359,7 +1382,7 @@ function run_simulation(
 
     elseif t_start < mission_end
         p.shared_buffers.solve_segment_end_time[] = mission_end
-        sol = _solve_run_interval!(solver_trace, solve_setup, u_start, (t_start, mission_end), jac_prototype, results_inputs)
+        sol = _solve_run_interval!(solver_trace, solve_setup, u_engine, (t_start, mission_end), jac_prototype, results_inputs)
         last_sol = sol
         if solver_mode == :gravity_backbone_split
             _append_backbone_saved_segment!(backbone_saved_times, backbone_saved_data, sol, save_fields_resolved, p)
@@ -1422,7 +1445,7 @@ function run_simulation(
         # the position of every later field, which matters only to a caller
         # destructuring the tuple positionally; none in this repository does.
         return (
-            solution=return_solution ? last_sol : nothing,
+            solution=return_solution ? _named_solution(last_sol, p) : nothing,
             retcode=last_sol === nothing ? nothing : string(last_sol.retcode),
             solver_mode=string(solver_mode),
             solver_trace=solver_trace,
@@ -1460,10 +1483,10 @@ function run_simulation(
         files = String[string(f) for f in candidates if f !== nothing && isfile(f)]
         # A resume without usable rows writes beside the earlier results; its
         # configuration names the folder it wrote to.
-        return SimulationResults(saved_results.table, results_args, files, return_solution ? last_sol : nothing,
+        return SimulationResults(saved_results.table, results_args, files, return_solution ? _named_solution(last_sol, p) : nothing,
             long_layout ? saved_results.run_table : nothing)
     end
-    return_solution && return last_sol
+    return_solution && return _named_solution(last_sol, p)
     return nothing
     end
     finally

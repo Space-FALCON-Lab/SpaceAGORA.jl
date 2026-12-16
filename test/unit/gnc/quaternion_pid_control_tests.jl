@@ -123,6 +123,47 @@ model(; kwargs...) = CH.QuaternionPIDAttitudeControlModel(; inertia=J, kw=[-2.0,
         @test_throws ArgumentError model(k_mm=-1.0, b_field_body=(t, r, q) -> Z3)
     end
 
+    @testset "thruster unloading: sign, clamp, validation, impulse" begin
+        h0 = SVector(0.01, -0.02, 0.03); hb = SVector(0.001, 0.0, 0.0)
+        u, _ = state()
+        m = model(h_wheels_0=h0, h_bias=hb, k_mm=0.02, unloading_actuator=:thrusters)   # no field source
+        CH.update_control!(m, u, nothing, 0.0, 1)
+        w = u.sc[1].ω
+        unload = cross(w, J * w + h0) - m.held_wheel_torque_body
+        @test unload ≈ 0.02 * (hb - h0) atol=1e-15
+        @test all(sign.(unload) .== sign.(hb - h0)) && m.held_dipole_am2 == Z3
+        @test m.held_torque_body ≈ cross(w, J * w) atol=1e-15
+        @test m.unload_impulse_nms == 0.0 && m.held_unload_torque_body ≈ unload   # tick 1 adds nothing
+        impulse = 0.0
+        for k in 1:3
+            impulse += norm(m.held_unload_torque_body) * 10.0     # the torque held over the interval just ending
+            CH.update_control!(m, u, nothing, 10.0 * k, 1)
+            @test m.unload_impulse_nms ≈ impulse atol=1e-18
+        end
+        @test norm(m.h_wheels) < norm(h0)
+        @test impulse > 0.0
+        @test model(h_wheels_0=h0, k_mm=0.02, b_field_body=(t, r, q) -> SVector(3e-5, 0.0, 0.0)).held_unload_torque_body == Z3
+
+        lim = 1e-4
+        mc = model(h_wheels_0=h0, h_bias=hb, k_mm=0.02, unloading_actuator=:thrusters, thruster_torque_max_nm=lim)
+        CH.update_control!(mc, u, nothing, 0.0, 1)
+        unload_c = cross(w, J * w + h0) - mc.held_wheel_torque_body
+        @test all(abs.(unload_c) .<= lim + 1e-18) && maximum(abs.(unload_c)) ≈ lim
+
+        @test_throws ArgumentError model(unloading_actuator=:magic)
+        @test_throws ArgumentError model(unloading_actuator=:thrusters, thruster_torque_max_nm=0.0)
+        @test_throws ArgumentError model(unloading_actuator=:thrusters, thruster_torque_max_nm=NaN)
+        @test_throws ArgumentError model(k_mm=0.02, unloading_actuator=:rods)
+        @test model(k_mm=0.02, unloading_actuator=:thrusters) isa CH.QuaternionPIDAttitudeControlModel
+
+        # the impulse survives a checkpoint and is cleared at run start
+        fresh = model(k_mm=0.02, unloading_actuator=:thrusters)
+        L.restore_checkpoint_state!(fresh, L.checkpoint_state(m))
+        @test fresh.unload_impulse_nms == m.unload_impulse_nms
+        L.initialize_control!(m, nothing, nothing, 0.0)
+        @test m.unload_impulse_nms == 0.0
+    end
+
     @testset "lifecycle: run start, checkpoint, binding, scope" begin
         m = model(h_wheels_0=SVector(0.1, 0.0, 0.0), ierr_0=SVector(0.0, 0.0, 0.5))
         u, _ = state(theta=0.1)

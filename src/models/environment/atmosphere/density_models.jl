@@ -165,9 +165,13 @@ SpaceAGORA wrapper around a GRAMSuite atmosphere model that preserves
 underlying GRAMSuite model object; constructors are provided by the
 `SpaceAGORAGRAMSuiteExt` package extension when GRAMSuite is loaded.
 
-`instance_lock` serializes native GRAM calls against this wrapper instance when
-`SPACEAGORA_GRAM_LOCK_SCOPE=model` is active (see [`_gram_lock_scope`](@ref));
-each construction (including `deepcopy`) gets a fresh lock.
+`instance_lock` serializes native GRAM calls against this wrapper instance
+under the default `SPACEAGORA_GRAM_LOCK_SCOPE=model` (see
+[`_gram_lock_scope`](@ref)); each construction (including `deepcopy`) gets a
+fresh lock. `first_update_pending` is true from construction (and from every
+reseed) until the instance has completed one native update: that update runs
+GRAM's one-time initialization, which can reach CSPICE, so it is taken under the
+process-wide lock instead of `instance_lock`.
 
 Keyword construction records a private copy of the supplied options, resolved
 native paths, planet and initial epoch. Copying or serializing such a wrapper
@@ -183,8 +187,11 @@ struct GRAMAtmosphereModel <: AbstractDensityModel
     core
     instance_lock::ReentrantLock
     constructor_kwargs::Union{Nothing, Dict{Symbol, Any}}
+    first_update_pending::Threads.Atomic{Bool}
 end
 
+GRAMAtmosphereModel(core, lock::ReentrantLock, recipe::Union{Nothing, Dict{Symbol, Any}}) =
+    GRAMAtmosphereModel(core, lock, recipe, Threads.Atomic{Bool}(true))
 GRAMAtmosphereModel(core) = GRAMAtmosphereModel(core, ReentrantLock(), nothing)
 GRAMAtmosphereModel(core, lock::ReentrantLock) = GRAMAtmosphereModel(core, lock, nothing)
 
@@ -401,7 +408,8 @@ function NRLMSISE00AtmosphereModel(;
 end
 
 @inline function Base.getproperty(model::GRAMAtmosphereModel, name::Symbol)
-    if name === :core || name === :instance_lock || name === :constructor_kwargs
+    if name === :core || name === :instance_lock || name === :constructor_kwargs ||
+       name === :first_update_pending
         return getfield(model, name)
     end
     return getproperty(getfield(model, :core), name)
@@ -409,7 +417,7 @@ end
 
 @inline function Base.propertynames(model::GRAMAtmosphereModel, private::Bool=false)
     wrapped = propertynames(getfield(model, :core), private)
-    return (:core, :instance_lock, :constructor_kwargs, wrapped...)
+    return (:core, :instance_lock, :constructor_kwargs, :first_update_pending, wrapped...)
 end
 
 @inline function Base.getproperty(model::GRAMAtmosphereModelSurrogate, name::Symbol)
@@ -427,11 +435,13 @@ end
 """
     _gram_lock_scope() -> Symbol
 
-Which lock serializes native GRAM density calls: `:global` (default) contends on
-the single `RuntimeServices.GRAM_LOCK` process-wide, `:model`
-(`SPACEAGORA_GRAM_LOCK_SCOPE=model`) contends only on the wrapper's own
-`instance_lock`, so distinct [`GRAMAtmosphereModel`](@ref) instances evaluate
-concurrently. `:model` relies on the same safety premise as the isolated-pool
+Which lock serializes native GRAM density calls: `:model` (default) contends
+only on the wrapper's own `instance_lock`, so distinct
+[`GRAMAtmosphereModel`](@ref) instances evaluate concurrently; `:global`
+(`SPACEAGORA_GRAM_LOCK_SCOPE=global`) contends on the single
+`RuntimeServices.GRAM_LOCK` process-wide. An instance's first native update
+always takes the process-wide lock (`GRAMAtmosphereModel.first_update_pending`).
+`:model` relies on the same safety premise as the isolated-pool
 batch path (`SPACEAGORA_GRAM_ISOLATED_POOL`): independent GRAM model instances
 may be called concurrently as long as each single instance is serialized. That holds because
 injection keeps native GRAM out of CSPICE; see [`_gram_concurrent_instances_safe`](@ref),
@@ -440,10 +450,10 @@ Threaded Monte Carlo campaigns whose samples build their own GRAM models need
 `:model` to scale; with `:global` all samples serialize on one lock.
 """
 @inline function _gram_lock_scope()::Symbol
-    raw = lowercase(strip(get(ENV, "SPACEAGORA_GRAM_LOCK_SCOPE", "global")))
-    if raw == "" || raw == "global"
+    raw = lowercase(strip(get(ENV, "SPACEAGORA_GRAM_LOCK_SCOPE", "model")))
+    if raw == "global"
         return :global
-    elseif raw == "model" || raw == "per_model" || raw == "per-model" || raw == "instance"
+    elseif raw == "" || raw == "model" || raw == "per_model" || raw == "per-model" || raw == "instance"
         return :model
     end
     throw(ArgumentError(

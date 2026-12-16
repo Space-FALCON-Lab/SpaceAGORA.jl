@@ -24,6 +24,9 @@ const MARS_TIME = SM.InitialTime(year=2001, month=11, day=6, hour=19, minute=0, 
     @test EXT !== nothing
     earth = EM.GRAMAtmosphereModel(planet_name="earth", initial_time=EARTH_TIME)
     mars = EM.GRAMAtmosphereModel(planet_name="mars", initial_time=MARS_TIME)
+    # Past the serialized first update, which takes the global lock whatever the scope.
+    earth.first_update_pending[] = false
+    mars.first_update_pending[] = false
     withenv("SPACEAGORA_GRAM_LOCK_SCOPE" => "model") do
         # Without the env var the library alone decides.
         patched = EM._gram_library_reports_thread_safe(mars.core)
@@ -39,8 +42,8 @@ const MARS_TIME = SM.InitialTime(year=2001, month=11, day=6, hour=19, minute=0, 
             @test EXT._gram_call_lock(mars) === mars.instance_lock
         end
     end
-    # The default lock scope is global whatever the library carries.
-    withenv("SPACEAGORA_GRAM_LOCK_SCOPE" => nothing, "SPACEAGORA_GRAM_MARS_THREAD_SAFE_LIB" => "1") do
+    # The opt-out scope is global whatever the library carries.
+    withenv("SPACEAGORA_GRAM_LOCK_SCOPE" => "global", "SPACEAGORA_GRAM_MARS_THREAD_SAFE_LIB" => "1") do
         @test EXT._gram_call_lock(mars) !== mars.instance_lock
     end
 end

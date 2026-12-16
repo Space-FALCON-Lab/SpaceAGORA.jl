@@ -10,6 +10,16 @@ deprecation rules.
 
 ## 0.7.1
 
+### User callbacks read the state through `state_view`
+
+The solver now holds every run's state as a plain vector, so its compiled code
+no longer depends on the spacecraft count. A callback passed in
+`extra_callbacks` or `priority_callbacks` therefore gets `u` and
+`integrator.u` without names: replace `integrator.u.sc[i]` with
+`state_view(integrator).sc[i]`, and `u.sc[i]` in a condition with
+`state_view(u, integrator.p).sc[i]`. The view writes through to the solver's
+state. Returned solutions, `sol(t)` and model hooks still see the named state.
+
 ### Retained history integrity
 
 New checkpoints record a SHA-256 checksum of the part of

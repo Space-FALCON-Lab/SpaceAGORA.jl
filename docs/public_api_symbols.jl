@@ -230,6 +230,7 @@ const PUBLIC_API_SECTIONS = [
             (owner = :SpaceAGORA, symbol = :IntegrationTolerances, rendered = "SpaceAGORA.IntegrationTolerances"),
             (owner = :SpaceAGORA, symbol = :SaveField, rendered = "SpaceAGORA.SaveField"),
             (owner = :SpaceAGORA, symbol = :default_save_fields, rendered = "SpaceAGORA.default_save_fields"),
+            (owner = :SpaceAGORA, symbol = :state_view, rendered = "SpaceAGORA.state_view"),
             (owner = :SpaceAGORA, symbol = :MaxwellianHeat, rendered = "SpaceAGORA.MaxwellianHeat"),
             (owner = :SpaceAGORA, symbol = :AerodynamicCoefficientfM, rendered = "SpaceAGORA.AerodynamicCoefficientfM"),
             (owner = :SpaceAGORA, symbol = :InverseSquaredGravityModel, rendered = "SpaceAGORA.InverseSquaredGravityModel"),

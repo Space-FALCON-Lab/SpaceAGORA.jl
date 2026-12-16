@@ -49,7 +49,7 @@ function observer(records)
                 args = i.p.args
                 push!(records, (active=copy(last(args.interlink_model.history).active),
                     score=args.scheduling_policy_model.matching.score[1],
-                    stored=Float64(u.sc[1].data_stored_bits)))
+                    stored=Float64(state_view(u, i.p).sc[1].data_stored_bits)))
             end
             nothing
         end)

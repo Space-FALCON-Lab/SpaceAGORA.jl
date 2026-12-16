@@ -56,7 +56,8 @@ function build_rpo_disturbance_demo(;
     shift = SVector{3, Float64}(displacement_rtn_m)
     # The displacement keeps the chaser's velocity in the target's rotating frame.
     function displace!(integrator)
-        chaser, target = integrator.u.sc[1], integrator.u.sc[2]
+        u = SimulationModel.state_view(integrator)
+        chaser, target = u.sc[1], u.sc[2]
         rt, vt = SVector{3}(target.pos), SVector{3}(target.vel)
         x = RPO_DISTURBANCE_FRAMES.inertial_to_rtn_relative_state(SVector{3}(chaser.pos), SVector{3}(chaser.vel), rt, vt)
         r, v = RPO_DISTURBANCE_FRAMES.rtn_to_inertial_relative_state(SVector{3}(x[1:3]) + shift, SVector{3}(x[4:6]), rt, vt)

@@ -35,7 +35,7 @@ const distinct = SM.IntegrationTolerances(reltol_orbit=1e-6, abstol_orbit=1e-8,
 maxstep(sol) = maximum(diff(sol.t))
 function trace_callback(records)
     record(i) = push!(records, (t=Float64(i.t), cap=i.opts.dtmax,
-        rtol=i.opts.reltol.sc[1].pos[1], atol=i.opts.abstol.sc[1].pos[1],
+        rtol=state_view(i.opts.reltol, i.p).sc[1].pos[1], atol=state_view(i.opts.abstol, i.p).sc[1].pos[1],
         inside=copy(i.p.shared_buffers.in_atmosphere), active=copy(i.p.is_active)))
     DiscreteCallback((u,t,i)->true, record; save_positions=(false,false),
         initialize=(c,u,t,i)->record(i))
@@ -64,8 +64,8 @@ end
     @test first(records).t == 0.0
     check_phases(records)
     @test maxstep(inside) <= 0.2 + 1e-12
-    @test cache.integrator.opts.reltol.sc[1].mass == distinct.reltol_mass
-    @test cache.integrator.opts.abstol.sc[1].mass == distinct.abstol_mass
+    @test state_view(cache.integrator.opts.reltol, cache.integrator.p).sc[1].mass == distinct.reltol_mass
+    @test state_view(cache.integrator.opts.abstol, cache.integrator.p).sc[1].mass == distinct.abstol_mass
 
     # The atmospheric cap is effective from startup, including when changed
     # without touching the orbital cap. Default phase tolerances also apply.

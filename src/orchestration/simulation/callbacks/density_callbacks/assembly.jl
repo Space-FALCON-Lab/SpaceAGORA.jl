@@ -164,10 +164,9 @@ function _active_phase_solver_settings(p, reltol, abstol)
         macro_cap = isnothing(cfg.multirate_slow_dt_s) ? min(tol.dt_max_orbit, 2.0) : cfg.multirate_slow_dt_s
         cap = min(cap, macro_cap)
     end
-    new_reltol, new_abstol = _callback_tolerances_for_phase(state_view(reltol, p), state_view(abstol, p), p.args, inside)
-    # Back in the form the solver holds: named for a run with user callbacks.
-    as_held(x, held) = p.solver_holds_named && held isa AbstractVector ? hook_state(x, p) : solver_data(x)
-    return cap, as_held(new_reltol, reltol), as_held(new_abstol, abstol)
+    reltol, abstol = _callback_tolerances_for_phase(state_view(reltol, p), state_view(abstol, p), p.args, inside)
+    reltol, abstol = solver_data(reltol), solver_data(abstol)
+    return cap, reltol, abstol
 end
 
 function _apply_active_phase_solver_settings!(integrator)

@@ -1,10 +1,9 @@
 module UserCallbackStateTests
-# A run with the user's own callbacks keeps the named state in the solver, so
-# that the callbacks can read `integrator.u.sc`, and still evaluates its RHS
-# through the same count-free view code as a run without them: adding a
-# callback that changes nothing leaves the trajectory bit for bit the same.
-# (Under code coverage or another Julia build, a named-state RHS and error
-# norm round differently from the plain vector's; three spacecraft show it.)
+# A run with the user's own callbacks hands the solver the plain vector, as a
+# run without them does, and the callbacks read it by name through
+# `state_view`: adding a callback that changes nothing leaves the trajectory
+# bit for bit the same. (A solver holding the named ComponentVector rounds
+# differently on some CPUs, such as AMD EPYC 9V74, and under code coverage.)
 using Test
 using SpaceAGORA
 using SpaceAGORA.SimulationModel
@@ -26,13 +25,14 @@ function config()
         dynamics_model=SM.DynamicsModel([spacecraft(k) for k in 1:3], base.dynamics_model.dynamic_effectors))
 end
 
-@testset "user callbacks see the named state and leave the trajectory unchanged" begin
+@testset "user callbacks read the state by name and leave the trajectory unchanged" begin
     plain = run_simulation(config(); return_solution=true)
     seen = Float64[]
     observer = DiscreteCallback((u, t, integrator) -> true,
-        integrator -> push!(seen, integrator.u.sc[2].pos[1]); save_positions=(false, false))
+        integrator -> push!(seen, state_view(integrator).sc[2].pos[1]); save_positions=(false, false))
     observed = run_simulation(config(); return_solution=true, extra_callbacks=(observer,))
     @test !isempty(seen)
+    @test seen[end] == observed.u[end].sc[2].pos[1]
     @test observed.t == plain.t
     @test observed.u == plain.u
 end

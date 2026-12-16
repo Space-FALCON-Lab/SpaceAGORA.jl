@@ -771,12 +771,9 @@ export RhsEffectorDecision, RhsExecutionPlan
         const is_active::Vector{Bool} # Vector to track which satellites are still active in the simulation
         const orbit_counter::Vector{Int64} # Counter for the number of orbits completed
         const save_cache::SaveCache # Cache for saving results
-        # The state's named layout (see StateViews); `nothing` for the gravity
-        # backbone's split state.
+        # The state's named layout when the solver holds the plain vector
+        # (see StateViews); `nothing` when it holds the ComponentVector itself.
         const state_layout::L
-        # The solver holds the named ComponentVector rather than its plain vector:
-        # runs with the user's own callbacks, which may read `integrator.u.sc`.
-        const solver_holds_named::Bool
     end
 
     function ODEParams(;
@@ -787,7 +784,6 @@ export RhsEffectorDecision, RhsExecutionPlan
         orbit_counter::Vector{Int64}=ones(Int64, n_sats),
         save_cache::SaveCache=SaveCache(),
         state_layout::Union{Nothing, StateLayout}=nothing,
-        solver_holds_named::Bool=false,
     )
         args isa SimulationConfiguration || throw(ArgumentError("ODEParams args must be a SimulationConfiguration."))
         shared_buffers isa SharedBuffers || throw(ArgumentError("ODEParams shared_buffers must be a SharedBuffers."))
@@ -799,7 +795,6 @@ export RhsEffectorDecision, RhsExecutionPlan
             orbit_counter,
             save_cache,
             state_layout,
-            solver_holds_named,
         )
     end
 end

@@ -100,10 +100,13 @@ end
     # Never wider than the physical cores: SMT siblings share a core, so a wider
     # region runs its siblings at half speed and the barrier waits for the
     # slower one. Measured at -t 128 on 64 cores (4096 spacecraft): 3.2-4.0 s
-    # uncapped against 1.4 s capped at 64 on the gravity row.
+    # uncapped against 1.4 s capped at 64 on the gravity row. The bound never
+    # drops below auto_thread_min_budget: under it the policy turns inner
+    # threading off altogether (2-core machines, CI runners at -t 4), which costs
+    # more than sharing a core.
     physical = ParallelProfiles.machine_topology().physical_cores
     available = _default_thread_pool_size()
-    physical > 0 && (available = min(available, physical))
+    physical > 0 && (available = min(available, max(physical, auto_thread_min_budget())))
     if budget <= 0
         return max(1, available)
     end

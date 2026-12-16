@@ -58,6 +58,9 @@ end
 const INITIAL_TIME = InitialTime(year=2001, month=11, day=6, hour=19, minute=0, second=0.0)
 const EI_KM = 160.0
 const CONTROL_PERIOD_S = 1 / 3          # the EDG example's 3 Hz tick; the attitude loop shares it (ASSUMED)
+# Guidance and control tick only while a spacecraft is below the entry interface
+# (Evan, 2026-12-15). MARS_MMC_GNC_GATE=always restores 3 Hz ticks for the whole run.
+const GNC_GATE = Symbol(get(ENV, "MARS_MMC_GNC_GATE", "in_atmosphere"))
 
 # ABTS Odyssey control-test limits (examples/AGORA_Odyssey_Energy_Depletion_Control_Test.jl).
 const HEAT_RATE_LIMIT_W_CM2 = 0.15
@@ -465,10 +468,11 @@ function _configuration(; planet, spacecraft, effectors, density_model, orientat
             orientation_sim=orientation_sim, num_steps_to_save=1000, data_rate=1.0),
         environment_model=environment,
         dynamics_model=DynamicsModel(spacecraft, effectors),
-        guidance_model=GuidanceModel(guidance_effectors=(control_effectors.guidance,), guidance_rates=[CONTROL_PERIOD_S]),
+        guidance_model=GuidanceModel(guidance_effectors=(control_effectors.guidance,), guidance_rates=[CONTROL_PERIOD_S], guidance_gates=[GNC_GATE]),
         navigation_model=NavigationModel(navigation_effectors=(), navigation_rates=Float64[]),
         control_model=ControlModel(control_effectors=control_effectors.control,
-            control_rates=fill(CONTROL_PERIOD_S, length(control_effectors.control))),
+            control_rates=fill(CONTROL_PERIOD_S, length(control_effectors.control)),
+            control_gates=fill(GNC_GATE, length(control_effectors.control))),
         initial_time=INITIAL_TIME,
         integration_tolerances=IntegrationTolerances(reltol_orbit=1e-8, abstol_orbit=1e-8, dt_max_orbit=20.0,
             reltol_atmosphere=1e-8, abstol_atmosphere=1e-8, dt_max_atmosphere=0.2),

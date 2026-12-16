@@ -5,7 +5,7 @@
 # SpaceAGORAEDG are loaded there.
 include(joinpath(@__DIR__, "scenario.jl"))
 include(joinpath(@__DIR__, "metrics.jl"))
-using .MarsMixedConstellation: build_scenario, set_gram_environment!
+using .MarsMixedConstellation: build_scenario, set_gram_environment!, release_gram_model!
 import Distributed
 
 struct CampaignSolve
@@ -27,7 +27,15 @@ function (c::CampaignSolve)(job::Tuple{Int, Int})
     dir = joinpath(c.outdir, "results", "sample$(sample)_$(unit == 0 ? "constellation" : "sc$unit")_w$(Distributed.myid())")
     args, fields, info = build_scenario(; n_aerobrakers=c.n_aerobrakers, n_vacuum=c.n_vacuum, sample_index=sample, n_orbits=c.n_orbits, spacecraft=members,
         mission_time_s=c.smoke_s, results_directory=dir)
-    wall_s = @elapsed sol = SpaceAGORA.run_simulation(args; save_fields=fields, return_solution=true, save_trajectory=false)
+    sol, wall_s = try
+        t0 = time_ns()
+        s = SpaceAGORA.run_simulation(args; save_fields=fields, return_solution=true, save_trajectory=false)
+        (s, (time_ns() - t0) / 1e9)
+    finally
+        # Unreferenced, the model's native atmosphere is collected by the
+        # run_simulation calls that follow.
+        release_gram_model!(sample)
+    end
     df = CSV.read(joinpath(dir, "simulation_results.csv"), DataFrame)
     dE = fill(NaN, n_total)
     min_alt_m = fill(NaN, n_total)

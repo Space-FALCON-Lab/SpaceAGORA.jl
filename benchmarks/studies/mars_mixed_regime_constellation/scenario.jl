@@ -203,6 +203,10 @@ function gram_atmosphere_model(seed::Int)
     end
 end
 
+# Drops sample `sample_index`'s cached GRAM model, so a campaign worker holds at
+# most the models of the samples it is flying.
+release_gram_model!(sample_index::Integer) = lock(() -> delete!(_GRAM_MODELS, gram_seed(sample_index)), _GRAM_MODELS_LOCK)
+
 # The Odyssey example's spacecraft and EDG configuration.
 function edg_config()
     return AerobrakingEnergyDepletionConfig(

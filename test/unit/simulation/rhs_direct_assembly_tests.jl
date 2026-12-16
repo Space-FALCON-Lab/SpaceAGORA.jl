@@ -974,3 +974,86 @@ end
         end
     end
 end
+
+# With the spin barrier on, every RHS region runs on the spin pool: the channel
+# pool opens none (its pools are created on first use, keyed by region source),
+# and the derivative matches the channel route bit for bit. With it off, the
+# regions keep their own channel pools.
+const RHSDA_PP = SpaceAGORA.SimulationModel.ParallelPolicy
+
+_rhsda_channel_sources() = Set(
+    key[2] for key in keys(RHSDA_PP._persistent_foreach_worker_pools) if startswith(String(key[2]), "rhs_"))
+
+function _rhsda_spin_env(spin::Bool)
+    return withenv_plan("SPACEAGORA_HARMONICS_BATCH_SPIN_BARRIER" => (spin ? "1" : "0")) do
+        RHSDA_SE._snapshot_rhs_plan_env_config()
+    end
+end
+
+# Returns the derivative and the RHS regions the channel pool opened.
+function _rhsda_run_rhs(effectors::Tuple, planet, spin::Bool, fused::Bool)
+    n, t = 37, 30.0
+    plan = (
+        mode=:flat_constellation_effector_queue, allotment=max(2, Threads.nthreads()),
+        scheduler=:static, dominant_axis=:flat_effector, policy_applied=false,
+        effector_decision=(use_threads=false, allotment=1, mode=:off, policy_applied=false),
+    )
+    args = _rhs_direct_assembly_config(n_sats=n, effectors=effectors, planet=planet,
+        density_model=ExponentialAtmosphereModel(planet))
+    u = RHSDA_SE.build_initial_conditions(args)
+    p = ODEParams(n_sats=n, args=args)
+    p.is_active .= true
+    p.shared_buffers.rhs_env_config[] = _rhsda_spin_env(spin)
+    RHSDA_PP._destroy_persistent_foreach_scope!(RHSDA_PP._active_policy_scope_id())
+    du = fill!(zero(u), 99.0)
+    if fused
+        RHSDA_SE._spacecraft_dynamics_flat_constellation_effector_queue!(du, u, p, t, plan; rhs_kind=:full)
+    else
+        # The unfused composition opens the atmosphere, pre-pass and reduction regions.
+        RHSDA_SE._prefill_shared_body_samples!(p, t, u.sc, effectors)
+        RHSDA_SE._prefill_environment_samples!(p, t, u.sc; atmosphere=true)
+        RHSDA_SE._accumulate_dynamic_effectors_flat_batch!(u.sc, p, t, effectors, plan)
+        totals = p.shared_buffers.rhs_flat_effector_totals[]
+        for i in 1:n
+            RHSDA_SE._assemble_flat_satellite!(
+                du.sc, u.sc, ComponentArrays.getdata(du), ComponentArrays.getdata(u),
+                p, t, totals, args.dynamics_model.spacecraft,
+                p.shared_buffers.debug_control[], 0, :full, i)
+        end
+    end
+    return copy(ComponentArrays.getdata(du)), _rhsda_channel_sources()
+end
+
+@testset "Spin barrier covers every RHS region" begin
+    repo = normpath(joinpath(@__DIR__, "..", "..", ".."))
+    spice = joinpath(repo, "data/GRAMSuite.jl/GRAM Suite 2.0", "SPICE")
+    planet = Earth("", spice)
+    gravity_file = joinpath(repo, "data", "planets", "gravity", "EarthGGM05C.csv")
+    stacks = (
+        (AerodynamicCoefficientfM(),),
+        (GravitationalHarmonicsModel(6, 6, gravity_file, planet),
+            SolarRadiationPressureModel(1.2, 12.0; direct=true, albedo=true, ir=true)),
+    )
+    for effectors in stacks, fused in (true, false)
+        off, off_opened = _rhsda_run_rhs(effectors, planet, false, fused)
+        on, on_opened = _rhsda_run_rhs(effectors, planet, true, fused)
+        @test isequal(on, off)
+        @test isempty(on_opened)
+        Threads.nthreads() > 1 && @test !isempty(off_opened)
+    end
+
+    # A region such as the final assembly takes the same route.
+    args = _rhs_direct_assembly_config(n_sats=3)
+    for spin in (true, false)
+        p = ODEParams(n_sats=3, args=args)
+        p.shared_buffers.rhs_env_config[] = _rhsda_spin_env(spin)
+        RHSDA_PP._destroy_persistent_foreach_scope!(RHSDA_PP._active_policy_scope_id())
+        seen = zeros(Int, 3)
+        RHSDA_SE._rhs_foreach_worker(p, :rhs_assembly, 3, 3) do _, i
+            seen[i] += 1
+        end
+        @test seen == [1, 1, 1]
+        Threads.nthreads() > 1 && @test (:rhs_assembly in _rhsda_channel_sources()) == !spin
+    end
+    RHSDA_PP._destroy_persistent_foreach_scope!(RHSDA_PP._active_policy_scope_id())
+end

@@ -63,6 +63,16 @@ top of them), were removed together with those layers, and the named profiles
 recorded under them stay valid as history but cannot be reproduced from this
 source.
 
+The spin barrier covers every RHS region. `SPACEAGORA_HARMONICS_BATCH_SPIN_BARRIER`
+(the name predates this) forces the arm `on` or `off`; under `auto` each solve's
+`SpinBarrierTuner` compares the two. With the arm on, `_rhs_foreach_worker`
+sends the aero and harmonics pre-passes, the reduction, the effector queue, the
+atmosphere sampling and the assembly to the one spin pool (keyed
+`:rhs_harmonics_batch`) instead of the channel pool, so no region pays the
+channel wake-up. A region body must never open another region: the spin
+dispatch holds the pool's run lock while its workers run. Regions outside the
+RHS (callbacks) and the GRAM batch stay on the channel pool.
+
 Pre-solve RHS plan calibration runs, unless
 `SPACEAGORA_RHS_CALIBRATE=off`, on every run with more than one inner thread,
 some dynamic effectors and at least two active spacecraft

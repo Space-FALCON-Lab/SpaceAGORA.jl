@@ -1348,8 +1348,8 @@ end
 
 # ── Spin barrier, auto ──────────────────────────────────────────────────────
 #
-# The spin-barrier pool (SPACEAGORA_HARMONICS_BATCH_SPIN_BARRIER) cuts the fused
-# harmonics region's wake and join to tens of nanoseconds, but its spinners hold
+# The spin-barrier pool (SPACEAGORA_HARMONICS_BATCH_SPIN_BARRIER) cuts every RHS
+# region's wake and join to tens of nanoseconds (see _rhs_foreach_worker), but its spinners hold
 # every thread between calls, and with the barrier on the default plan also
 # drops the flat route's satellites-per-worker floors. Whether that pays depends
 # on the work per worker per call: on TRX50 at 32 threads, P1's static routes ran
@@ -1367,8 +1367,28 @@ end
 # so its spinners stop competing with the regions that remain.
 #
 # Every arm computes the same derivative bit for bit: the barrier changes only
-# which threads run which spacecraft slices, and the route the floors select is
+# which threads run which slices of each region (every region's body is
+# independent per item, so it does not depend on dynamic scheduling), and the route the floors select is
 # itself bit-identical to the others.
+# Dispatch of every RHS region (aero pre-pass, harmonics pre-pass, reduction,
+# effector queue, atmosphere, assembly). With the spin barrier active they all
+# run on the one spin pool, shared under the harmonics key: mixing the pools
+# leaves the channel pool's per-region wake-ups on the critical path, which cost
+# a 4-wide region inside a 12-thread process 0.2-0.3 s over a 4-thread process.
+# No region body opens another region, so the pool's run lock is never taken
+# from inside a dispatch.
+@inline function _rhs_foreach_worker(
+    f::F, p, source::Symbol, num_items::Int, allotment::Int; scheduler::Symbol=:auto,
+) where {F <: Function}
+    PP = SimulationModel.ParallelPolicy
+    if _spin_barrier_active(p, _rhs_env_config(p))
+        return PP.threaded_foreach_worker_spin(
+            f, :rhs_harmonics_batch, num_items, allotment; scheduler=scheduler)
+    end
+    return PP.threaded_foreach_worker_persistent(
+        f, source, num_items, allotment; scheduler=scheduler)
+end
+
 const _SPIN_SAMPLES = 32
 const _SPIN_SETTLE = 8
 const _SPIN_WINDOWS = 8
@@ -1799,10 +1819,8 @@ function _accumulate_harmonics_flat_batch!(
         if n_workers <= 1
             run_slice!(1, n_items, 1)
         else
-            dispatch_fn = spin ?
-                SimulationModel.ParallelPolicy.threaded_foreach_worker_spin :
-                SimulationModel.ParallelPolicy.threaded_foreach_worker_persistent
-            dispatch_fn(
+            _rhs_foreach_worker(
+                p,
                 :rhs_harmonics_batch,
                 n_workers,
                 plan.allotment;
@@ -1974,7 +1992,7 @@ function _accumulate_aero_flat_batch!(
         if nw <= 1
             run_slice!(1, n_items)
         else
-            SimulationModel.ParallelPolicy.threaded_foreach_worker_persistent(
+            _rhs_foreach_worker(p,
                 :rhs_aero_batch,
                 nw,
                 plan.allotment;
@@ -2089,7 +2107,7 @@ function _reduce_flat_effector_slots!(
             return nothing
         end
         chunk = cld(num_sats, w)
-        SimulationModel.ParallelPolicy.threaded_foreach_worker_persistent(
+        _rhs_foreach_worker(p,
             :rhs_flat_reduce, w, w; scheduler = :static
         ) do _worker_id, slice_idx
             lo = (slice_idx - 1) * chunk + 1
@@ -2258,7 +2276,7 @@ function _accumulate_dynamic_effectors_flat_slots!(
         n_packets = packet_count   # assigned once, so the closure below does not box it
 
         _rhs_region(p, :rhs_flat_queue_packets, plan.allotment) do allotment
-            SimulationModel.ParallelPolicy.threaded_foreach_worker_persistent(
+            _rhs_foreach_worker(p,
                 :rhs_flat_queue_packets, n_packets, allotment; scheduler=_dispatch_scheduler(p, plan)
             ) do worker_id, packet_idx
                 packet_started_ns = needs_timing ? time_ns() : UInt64(0)
@@ -2289,7 +2307,7 @@ function _accumulate_dynamic_effectors_flat_slots!(
         end
     else
         _rhs_region(p, :rhs_flat_queue, plan.allotment) do allotment
-            SimulationModel.ParallelPolicy.threaded_foreach_worker_persistent(
+            _rhs_foreach_worker(p,
                 :rhs_flat_queue, count_items, allotment; scheduler=_dispatch_scheduler(p, plan)
             ) do worker_id, item_idx
                 item = work_items[item_idx]
@@ -2569,7 +2587,7 @@ function _try_assign_flat_translational_rhs_direct_layout!(
     du_data = ComponentArrays.getdata(du)
     active_flags = p.is_active
     _rhs_region(p, :rhs_assembly_direct, assembly_allotment) do w
-        SimulationModel.ParallelPolicy.threaded_foreach_worker_persistent(
+        _rhs_foreach_worker(p,
             :rhs_assembly_direct, length(u.sc), w
         ) do _, sat_idx
             _assign_rhs_direct_satellite!(du_data, u_data, totals, active_flags, stride, sat_idx)
@@ -2666,7 +2684,7 @@ function _prefill_environment_samples!(p, t::Float64, sc_state; atmosphere::Bool
     scopes = _effector_scopes(p)
 
     _rhs_region(p, :rhs_atmosphere, worker_allotment) do w
-        SimulationModel.ParallelPolicy.threaded_foreach_worker_persistent(:rhs_atmosphere, num_sats, w) do _, sat_idx
+        _rhs_foreach_worker(p, :rhs_atmosphere, num_sats, w) do _, sat_idx
             if p.is_active[sat_idx]
                 @views sc_view = sc_state[sat_idx]
                 planet_frame = sample_planet_frame_with_lpi(sc_view, planet, l_pi)
@@ -2696,7 +2714,7 @@ function _prefill_environment_samples!(p, t::Float64, sc_state; atmosphere::Bool
             # Service declined or a worker failed. The planet frames above are
             # already in the buffers, so the fallback re-reads them rather than
             # recomputing, and the result is identical to never having tried.
-            SimulationModel.ParallelPolicy.threaded_foreach_worker_persistent(:rhs_atmosphere, num_sats, worker_allotment) do _, sat_idx
+            _rhs_foreach_worker(p, :rhs_atmosphere, num_sats, worker_allotment) do _, sat_idx
                 if p.is_active[sat_idx] && _atmosphere_wanted(scopes, sat_idx)
                     @views sc_view = sc_state[sat_idx]
                     _sample_atmosphere_from_planet_frame(
@@ -2821,7 +2839,7 @@ function _spacecraft_dynamics_flat_constellation_effector_queue!(
             _accumulate_dynamic_effectors_flat_batch!(sc_state, p, t, dynamic_effectors, plan; partition=partition)
             totals = p.shared_buffers.rhs_flat_effector_totals[]
             _rhs_region(p, :rhs_assembly, plan.allotment) do w
-                SimulationModel.ParallelPolicy.threaded_foreach_worker_persistent(
+                _rhs_foreach_worker(p,
                     :rhs_assembly, length(sc_state), w
                 ) do _, i
                     _assemble_flat_satellite!(

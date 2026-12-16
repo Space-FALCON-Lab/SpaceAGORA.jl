@@ -58,6 +58,10 @@
 # the first grid time after the entry, leaving the pending coast stop behind: the
 # condition only fires at the time of the clock's current index, so a stale stop
 # is a step and nothing more), and an exit moves it back to the coast grid.
+#
+# A gated tick calls its model only for the spacecraft that are due (`_GateDue`): one
+# inside the atmosphere at every tick, one outside only at coast grid times, so another
+# spacecraft's pass does not tick it.
 
 const _PeriodicTickClock = NamedTuple{(:origin, :index, :horizon, :idle),
     Tuple{Base.RefValue{Float64}, Base.RefValue{Int}, Base.RefValue{Float64}, Base.RefValue{Bool}}}
@@ -157,8 +161,11 @@ struct _RunClockTickAffect{F, G}
     gate::G
 end
 function (tick::_RunClockTickAffect)(integrator)
-    _schedule_next_periodic_tick!(integrator, _periodic_tick_clock(tick.key), tick.Δt, tick.gate)
-    return tick.affect!(integrator)
+    clock = _periodic_tick_clock(tick.key)
+    k = clock.index[]   # this tick's grid index, before scheduling moves it on
+    _schedule_next_periodic_tick!(integrator, clock, tick.Δt, tick.gate)
+    tick.gate === nothing && return tick.affect!(integrator)
+    return tick.affect!(integrator, _GateDue(integrator.p.shared_buffers.in_atmosphere, k, tick.gate.coast_every))
 end
 
 """

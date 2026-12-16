@@ -76,14 +76,28 @@ end
     return true
 end
 
-# A periodic tick of `model` for every spacecraft in its scope, in ascending order.
-# `slot` is the model's entry in the run's GNC scopes (`_run_scope_slot`), or
-# `nothing` outside a run.
-@inline function _gnc_tick_scope!(tick!::F, model, u, p, t, num_sats::Int, slot=nothing) where {F}
+# Which spacecraft a tick of a gated clock calls its model for. An ungated clock
+# calls it for all (`_always_due`). A gated one, at its tick of grid index `k`,
+# calls it for a spacecraft inside the atmosphere, and for one outside only on
+# the coast grid (`k` a multiple of `coast_every`; none when `coast_every` is 0,
+# since its command was released at the exit). A spacecraft that is not due is
+# neither ticked nor released again.
+@inline _always_due(::Int) = true
+struct _GateDue
+    inside::Vector{Bool}
+    k::Int
+    coast_every::Int
+end
+@inline (d::_GateDue)(sat_idx::Int) = d.inside[sat_idx] || (d.coast_every > 0 && d.k % d.coast_every == 0)
+
+# A periodic tick of `model` for every spacecraft in its scope that is `due`, in
+# ascending order. `slot` is the model's entry in the run's GNC scopes
+# (`_run_scope_slot`), or `nothing` outside a run.
+@inline function _gnc_tick_scope!(tick!::F, model, u, p, t, num_sats::Int, slot=nothing, due=_always_due) where {F}
     scope = spacecraft_scope(model)
     _check_run_scope(slot, scope, num_sats)
     @inbounds for sat_idx in _run_tick_positions(slot, scope, num_sats)
-        _gnc_tick_in_scope!(tick!, model, u, p, t, sat_idx)
+        due(sat_idx) && _gnc_tick_in_scope!(tick!, model, u, p, t, sat_idx)
     end
     return nothing
 end

@@ -20,6 +20,20 @@ function SpaceAGORA.update_control!(r::AltitudeRecorder, u, p, t::Float64, i::In
 end
 SpaceAGORA.control_wrench(::AltitudeRecorder, x, p, t) = (SVector(0.0, 0.0, 0.0), SVector(0.0, 0.0, 0.0))
 
+# Records each tick's time and the altitude (m) of each spacecraft it is called for.
+mutable struct PerSpacecraftRecorder <: AbstractControlEffectorModel
+    radius_m::Float64
+    ticks::Vector{Vector{Float64}}
+    altitude_m::Vector{Vector{Float64}}
+end
+PerSpacecraftRecorder(planet, n) = PerSpacecraftRecorder(planet.Rp_e, [Float64[] for _ in 1:n], [Float64[] for _ in 1:n])
+function SpaceAGORA.update_control!(r::PerSpacecraftRecorder, u, p, t::Float64, i::Int64)
+    push!(r.ticks[i], t)
+    push!(r.altitude_m[i], norm(u.sc[i].pos) - r.radius_m)
+    return nothing
+end
+SpaceAGORA.control_wrench(::PerSpacecraftRecorder, x, p, t) = (SVector(0.0, 0.0, 0.0), SVector(0.0, 0.0, 0.0))
+
 struct GuidanceRecorder
     ticks::Vector{Float64}
 end
@@ -47,6 +61,27 @@ function dipping_config(; control, guidance, settings=nothing)
         orientation_sim=true, keplerian=false, EI_km=EI_M / 1e3, verbose=false, results=false)
     return SM.SimConfig._with_configuration(args; control_model=control, guidance_model=guidance,
         simulation_settings=settings === nothing ? args.simulation_settings : settings(args.simulation_settings))
+end
+
+# `dipping_config` with a second spacecraft on the same orbit, 1.325 rad of true
+# anomaly before periapsis, so its pass (about 300 s to 1900 s) ends before the
+# first one's starts (2040 s).
+function two_spacecraft_config(; control, settings=nothing)
+    args = dipping_config(; control, guidance=SM.GuidanceModel(), settings)
+    planet = SM.Earth()
+    ra, rp = planet.Rp_e + 1000e3, planet.Rp_e + 100e3
+    a, e = (ra + rp) / 2, (ra - rp) / (ra + rp)
+    semilatus = a * (1 - e^2)
+    speed = sqrt(planet.μ / semilatus)
+    root = SM.Link(root=true, m=100.0, dims=MVector(1.0, 1.0, 1.0))
+    ν = 2π - 1.325
+    r = semilatus / (1 + e * cos(ν))
+    # The first spacecraft's frame: apoapsis on +x, so the perifocal frame is rotated by pi.
+    ic = SM.CartesianInitialCondition(-r * SVector(cos(ν), sin(ν), 0.0), -speed * SVector(-sin(ν), e + cos(ν), 0.0);
+        q=SVector(0.0, 0.0, 0.0, 1.0))
+    second = SM.SpacecraftModel(links=[root], root=root, prop_mass=1.0, inertia_tensor=root.inertia, initial_condition=ic, id=2)
+    spacecraft = SM.SpacecraftModel[args.dynamics_model.spacecraft[1], second]
+    return SM.SimConfig._with_configuration(args; dynamics_model=SM.DynamicsModel(spacecraft, (SM.InverseSquaredGravityModel(),)))
 end
 
 @testset "gated GNC ticks" begin
@@ -153,6 +188,42 @@ end
         # Segment ends fall in the coast, in the pass, and on a grid time.
         @test run_gated(interval=1200.0) == whole
         @test run_gated(interval=900.0) == whole
+    end
+    @testset "each spacecraft ticks by its own pass" begin
+        planet = SM.Earth()
+        coast_every = 10
+        function run_gated(coast; interval=nothing)
+            gated, always = PerSpacecraftRecorder(planet, 2), PerSpacecraftRecorder(planet, 2)
+            args = two_spacecraft_config(
+                control=SM.ControlModel(control_effectors=(gated, always), control_rates=[PERIOD_S, PERIOD_S],
+                    control_gates=[:in_atmosphere, :always], control_coast_periods=[coast, Inf]),
+                settings=s -> interval === nothing ? s : SM.SimConfig._with_fields(s; checkpoint_enabled=true,
+                    checkpoint_interval_s=interval, checkpoint_directory=joinpath(mktempdir(), "checkpoints")))
+            run_simulation(args; isolate_state=false)
+            return (gated=gated, always=always)
+        end
+        old = run_gated(Inf)
+        grid = old.always.ticks[1]
+        @test old.always.ticks[2] == grid
+        inside = [old.always.altitude_m[i] .< EI_M for i in 1:2]
+        @test all(count.(inside) .> 5)
+        @test !any(inside[1] .& inside[2])               # the passes do not overlap
+        # No coast period: each spacecraft ticks at the grid times it is inside, though the other's pass keeps the clock running.
+        @test [old.gated.ticks[i] for i in 1:2] == [grid[inside[i]] for i in 1:2]
+        @test all(all(<(EI_M), old.gated.altitude_m[i]) for i in 1:2)
+
+        # A coast period: outside, a spacecraft ticks only at the coast grid times, even while the other's pass runs the clock fast.
+        coast_grid = [round(Int, t / PERIOD_S) % coast_every == 0 for t in grid]
+        expected = [grid[inside[i] .| coast_grid] for i in 1:2]
+        r = run_gated(coast_every * PERIOD_S)
+        @test [r.gated.ticks[i] for i in 1:2] == expected
+        @test all(count(!, inside[i]) > 3 * coast_every for i in 1:2)
+        # Segment ends in the coast, in a pass, and on a coast grid time.
+        for interval in (1200.0, 900.0, 600.0)
+            c = run_gated(coast_every * PERIOD_S; interval)
+            @test [c.gated.ticks[i] for i in 1:2] == expected
+        end
+        @test [run_gated(Inf; interval=900.0).gated.ticks[i] for i in 1:2] == [grid[inside[i]] for i in 1:2]
     end
 end
 

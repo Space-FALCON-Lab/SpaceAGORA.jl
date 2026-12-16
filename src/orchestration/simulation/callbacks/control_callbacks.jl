@@ -400,7 +400,8 @@ end
 # lifecycle extension), the owner is first brought to the tick time with the old
 # command, and after step 3 it is told that the held command changed. Both are
 # no-ops for every other run.
-function _periodic_control_tick!(integrator, control_model, producers, num_sats::Int, period::Float64, slot=nothing)
+function _periodic_control_tick!(integrator, control_model, producers, num_sats::Int, period::Float64, slot=nothing,
+        due=_always_due)
     _external_before_control_tick!(integrator, num_sats)
     _prepare_linked_producers!(integrator, control_model, producers, num_sats, slot)
     scope = spacecraft_scope(control_model)
@@ -408,7 +409,7 @@ function _periodic_control_tick!(integrator, control_model, producers, num_sats:
     positions = _run_tick_positions(slot, scope, num_sats)
     decision = _control_callback_thread_decision(integrator.p, control_model, length(positions))
     started_ns = time_ns()
-    _apply_control_ticks!(integrator, control_model, positions, period, decision)
+    _apply_control_ticks!(integrator, control_model, positions, period, decision, due)
     _register_control_stops!(integrator, control_model, positions)
     _external_after_control_tick!(integrator)
     decision.policy_applied && _record_control_tick_policy!(integrator, decision, length(positions), started_ns)
@@ -440,14 +441,14 @@ end
 
 # Step 2, for every spacecraft at `positions` (the model's scope). The spacecraft
 # index is passed explicitly, apart from the effector's index.
-function _apply_control_ticks!(integrator, control_model, positions, period::Float64, decision)
+function _apply_control_ticks!(integrator, control_model, positions, period::Float64, decision, due=_always_due)
     if decision.use_threads
         _callback_foreach(integrator.p, :control_callback, length(positions), decision.allotment) do k
-            @inbounds _apply_control_and_mounted!(integrator, control_model, positions[k], period)
+            @inbounds due(positions[k]) && _apply_control_and_mounted!(integrator, control_model, positions[k], period)
         end
     else
         @inbounds for sat_idx in positions
-            _apply_control_and_mounted!(integrator, control_model, sat_idx, period)
+            due(sat_idx) && _apply_control_and_mounted!(integrator, control_model, sat_idx, period)
         end
     end
     return nothing
@@ -483,8 +484,8 @@ end
 function _periodic_control_callback(control_model, control_rate, num_sats::Int, args, j::Int)
     period = Float64(control_rate)
     producers = _linked_producers(control_model, args)
-    tick! = integrator -> _periodic_control_tick!(integrator, control_model, producers, num_sats, period,
-        _run_scope_slot(integrator.p, :control, j))
+    tick! = (integrator, due=_always_due) -> _periodic_control_tick!(integrator, control_model, producers, num_sats,
+        period, _run_scope_slot(integrator.p, :control, j), due)
     start_clock = (origin, integrator) -> gnc_clock_started!(control_model, period, origin)
     gate = _atmosphere_gate(args.control_model.control_gates[j], :control, control_model, j, num_sats, period,
         args.control_model.control_coast_periods[j])

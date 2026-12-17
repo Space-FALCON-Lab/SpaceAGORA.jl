@@ -410,6 +410,10 @@ function get_density_callback(num_sats::Int, effectors::Tuple, args::SimulationC
 
     condition(u, t, integrator) = true
 
+    # Read the configuration from `integrator.p.args` rather than capturing
+    # `args`: a captured SimulationConfiguration makes this closure's type, and
+    # every callback type built from it, embed the whole configuration type,
+    # which multiplies compile time.
     function affect!(integrator)
         p = integrator.p
         u = state_view(integrator)
@@ -444,7 +448,7 @@ function get_density_callback(num_sats::Int, effectors::Tuple, args::SimulationC
         # update_density_sat! per satellite, which is heavy exactly when the
         # model is (density_model_work_is_heavy).
         decision = _density_callback_thread_decision(
-            p, args, num_sats;
+            p, p.args, num_sats;
             heavy_work=(!use_batch && _density_callback_work_is_heavy(p, num_sats))
         )
         use_threads = decision.use_threads
@@ -491,7 +495,7 @@ function get_density_callback(num_sats::Int, effectors::Tuple, args::SimulationC
             # whatever SPACEAGORA_GRAM_ISOLATED_POOL says.
             pool_allotment = use_gram_isolated_pool ?
                 _density_callback_thread_decision(
-                    p, args, num_sats; heavy_work=true, lock_free=true
+                    p, p.args, num_sats; heavy_work=true, lock_free=true
                 ).allotment :
                 decision.allotment
             # `EnvironmentModel.wind = false` requests no winds (which also keeps

@@ -118,9 +118,9 @@ stored energy in the state and the flags with the callbacks' run state).
 function get_power_callbacks(num_sats::Int, args::SimulationConfiguration)
     sats = _battery_spacecraft(args)
     isempty(sats) && return ()
-    spacecraft = args.dynamics_model.spacecraft
     function condition!(out, u, t, integrator)
         u = state_view(u, integrator.p)
+        spacecraft = integrator.p.args.dynamics_model.spacecraft
         @inbounds for (k, i) in enumerate(sats)
             energy = u.sc[i].battery_wh
             out[2k - 1] = energy

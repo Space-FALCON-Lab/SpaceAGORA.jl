@@ -275,9 +275,13 @@ function _run_campaign_with_route_env(f, spec::MonteCarloSpec, plan;
         warmup_fn = warm === nothing ? (() -> f(first(spec.seeds))) : warm === false ? nothing : warm
         # The implicit warm-up repeats the same sample, which may own output
         # or checkpoint files. Only an explicit custom warm-up opts into overlap.
-        worker_ids = ensure_process_workers!(pool, worker_count; warmup_fn=warmup_fn,
+        # `worker_count` counts concurrent samples; a hybrid pool runs
+        # `slots` of them per worker, so it needs fewer workers.
+        slots = pool.threads_per_worker
+        process_workers = cld(worker_count, slots)
+        worker_ids = ensure_process_workers!(pool, process_workers; warmup_fn=warmup_fn,
                                              warmup_concurrent=(warm !== nothing))
-        active_workers = worker_ids[1:min(worker_count, length(worker_ids))]
+        active_workers = worker_ids[1:min(process_workers, length(worker_ids))]
         # Mixed dispatch: the coordinator's spare threads take samples from the
         # same queue as the workers. Their inner budget is their share of this
         # process's pool, declared once around the whole dispatch -- never per
@@ -299,11 +303,13 @@ function _run_campaign_with_route_env(f, spec::MonteCarloSpec, plan;
         samples = if local_slots > 0
             with_outer_split_share(split_share(local_slots)) do
                 _run_monte_carlo_mixed(f, spec.seeds, spec, active_workers, local_slots;
+                                       slots_per_worker=slots,
                                        class_sink=classes, take_sink=takes,
                                        ordinal_sink=ordinals)
             end
         else
-            _run_monte_carlo_process(f, spec.seeds, spec, active_workers; class_sink=classes,
+            _run_monte_carlo_process(f, spec.seeds, spec, active_workers; slots_per_worker=slots,
+                                     class_sink=classes,
                                      take_sink=takes, ordinal_sink=ordinals)
         end
         elapsed_s = (time_ns() - start_ns) / 1.0e9

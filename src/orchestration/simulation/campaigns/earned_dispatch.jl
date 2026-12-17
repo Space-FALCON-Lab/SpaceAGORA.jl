@@ -224,7 +224,9 @@ function _earned_join!(d::_EarnedDispatch, f, workers::Int, features::OuterRoute
         # The remainder at decision time is stale by the start's duration.
         active = ids[1:min(workers, length(ids), Base.n_avail(d.jobs))]
         runner = _make_dispatch_runner(f)
-        caching_pool = CachingPool(copy(active))
+        slots = pool.threads_per_worker
+        remote = slots > 1 ? _spawn_on_worker(runner) : runner
+        caching_pool = CachingPool(repeat(active, slots))
         d.caching_pool = caching_pool
         d.workers = active
         d.allowed_locals[] = min(d.locals, ParallelProfiles.mixed_local_slots(features, tuning, length(active)))
@@ -232,9 +234,9 @@ function _earned_join!(d::_EarnedDispatch, f, workers::Int, features::OuterRoute
         _dispatch_trace_enabled() && println(
             "[earned] pool joined workers=$(length(active)) locals=$(d.allowed_locals[]) " *
             "startup=$(round(_seconds_since(t0); digits=2))s remaining=$(Base.n_avail(d.jobs))")
-        d.live_feeders[] = length(active)
-        for (ordinal, _) in enumerate(active)
-            run = (index, seed) -> remotecall_fetch(runner, caching_pool, index, seed)
+        d.live_feeders[] = length(active) * slots
+        for (ordinal, _) in enumerate(active), _ in 1:slots
+            run = (index, seed) -> remotecall_fetch(remote, caching_pool, index, seed)
             push!(d.pool_tasks, Base.Threads.@spawn _earned_consume!(d, run, :worker, ordinal, fail_fast, step; fallback=runner))
         end
     end
@@ -336,7 +338,11 @@ function _run_campaign_earned(f, seeds::Vector, features::OuterRouteFeatures,
     candidates = outer_route_candidates(
         features; tuning=tuning, machine_class=ParallelProfiles._machine_parallel_class(),
         threads_available=nthreads > 1, parallel_enabled=true)
-    pool_cap = :process in candidates ? min(ParallelProfiles.effective_process_workers(features, tuning), n) : 0
+    # `pool_cap` counts worker processes. The route's limits count concurrent
+    # samples, and a hybrid pool runs `threads_per_worker` of them per worker.
+    slots_per_worker = campaign_process_pool().threads_per_worker
+    pool_cap = :process in candidates ?
+        cld(min(ParallelProfiles.effective_process_workers(features, tuning), n), slots_per_worker) : 0
     locals = min(n, nthreads)
     # Lock-bound native GRAM serializes its density calls across threads, so its
     # first sample already tells the earn check all it needs.
@@ -348,9 +354,12 @@ function _run_campaign_earned(f, seeds::Vector, features::OuterRouteFeatures,
         features; tuning=tuning, machine_class=ParallelProfiles._machine_parallel_class(),
         threads_available=nthreads > 1, parallel_enabled=true)
     if _starts_on_warm_pool(route, pool_cap, _pool_startup_estimate(campaign_process_pool(), pool_cap))
-        plan = (route=:process, threads=pool_cap, inner_thread_budget=max(1, fld(nthreads, pool_cap)),
+        # The static runner reads `threads` as concurrent samples and converts
+        # back to workers itself.
+        concurrent = min(pool_cap * slots_per_worker, n)
+        plan = (route=:process, threads=concurrent, inner_thread_budget=max(1, fld(nthreads, pool_cap)),
                 local_slots=0, gc_first=true)
-        return _run_campaign_with_route_env(f, MonteCarloSpec(seeds=seeds, threads=pool_cap, fail_fast=fail_fast), plan)
+        return _run_campaign_with_route_env(f, MonteCarloSpec(seeds=seeds, threads=concurrent, fail_fast=fail_fast), plan)
     end
     return with_outer_split_share(split_share(locals)) do
         _dispatch_earned(f, seeds, locals, pool_cap, features, tuning;

@@ -250,9 +250,13 @@ worker-side cache on, so it is built once per dispatch.
 """
 _make_dispatch_runner(f) = (index, seed) -> _run_monte_carlo_sample(f, index, seed)
 
+# A remote call runs on the worker's first thread. On a multi-threaded worker
+# each sample is spawned so that concurrent samples occupy the other threads.
+_spawn_on_worker(run_sample) = (index, seed) -> fetch(Base.Threads.@spawn run_sample(index, seed))
+
 """
     _run_monte_carlo_mixed(f, seeds, spec, worker_ids, local_slots;
-                           class_sink=nothing, take_sink=nothing,
+                           slots_per_worker=1, class_sink=nothing, take_sink=nothing,
                            ordinal_sink=nothing, worker_runner=nothing) -> Vector{MonteCarloSampleResult}
 
 One job queue, two kinds of consumer: one `@async` feeder per pool worker,
@@ -286,7 +290,12 @@ consumer, which is what separates "a pool worker's first sample is slow" from
 the consumer bookkeeping above -- class tags and take stamps -- can be tested against both classes in one process, without
 a `Distributed` pool. It changes nothing when `nothing`.
 
-Pool workers are `--threads=1`, so with W workers on a T-thread coordinator a
+`slots_per_worker` is how many samples each pool worker runs at once: the
+pool's `threads_per_worker`. Above 1 there are that many feeders per worker,
+the `CachingPool` holds each worker id that many times (it hands a worker out
+once per entry), and each sample is spawned onto its own worker thread.
+
+Pool workers are `--threads=1` by default, so with W workers on a T-thread coordinator a
 process-only campaign uses W cores and leaves T idle; the local slots are how
 the process route fills them (see `ParallelProfiles.mixed_local_slots` for
 how many). The caller sets the local samples' inner budget with
@@ -295,6 +304,7 @@ is their share. `local_slots = 0` is the process-only dispatch.
 """
 function _run_monte_carlo_mixed(
     f, seeds::Vector, spec::MonteCarloSpec, worker_ids::Vector{Int}, local_slots::Int;
+    slots_per_worker::Int = 1,
     class_sink::Union{Nothing, Vector{Symbol}} = nothing,
     take_sink::Union{Nothing, Vector{Float64}} = nothing,
     ordinal_sink::Union{Nothing, Vector{Int}} = nothing,
@@ -321,7 +331,9 @@ function _run_monte_carlo_mixed(
     stop_requested = Base.Threads.Atomic{Bool}(false)
     # Both classes run the same callable; only how it is reached differs.
     run_sample = _make_dispatch_runner(f)
-    pool = worker_runner === nothing && !isempty(worker_ids) ? CachingPool(copy(worker_ids)) : nothing
+    remote_sample = slots_per_worker > 1 ? _spawn_on_worker(run_sample) : run_sample
+    pool = worker_runner === nothing && !isempty(worker_ids) ?
+        CachingPool(repeat(worker_ids, slots_per_worker)) : nothing
     consume = (run, class, ordinal) -> begin
         while true
             spec.fail_fast && stop_requested[] && break
@@ -348,9 +360,9 @@ function _run_monte_carlo_mixed(
 
     try
         Base.@sync begin
-            for (ordinal, _) in enumerate(worker_ids)
+            for (ordinal, _) in enumerate(worker_ids), _ in 1:slots_per_worker
                 run = worker_runner === nothing ?
-                    ((index, seed) -> remotecall_fetch(run_sample, pool, index, seed)) :
+                    ((index, seed) -> remotecall_fetch(remote_sample, pool, index, seed)) :
                     ((index, seed) -> worker_runner(f, index, seed))
                 Base.@async consume(run, :worker, ordinal)
             end
@@ -375,10 +387,12 @@ end
 
 # Process-backend dispatch: the mixed dispatcher with no local slots.
 function _run_monte_carlo_process(f, seeds::Vector, spec::MonteCarloSpec, worker_ids::Vector{Int};
+                                  slots_per_worker::Int = 1,
                                   class_sink::Union{Nothing, Vector{Symbol}} = nothing,
                                   take_sink::Union{Nothing, Vector{Float64}} = nothing,
                                   ordinal_sink::Union{Nothing, Vector{Int}} = nothing)
-    return _run_monte_carlo_mixed(f, seeds, spec, worker_ids, 0; class_sink = class_sink,
+    return _run_monte_carlo_mixed(f, seeds, spec, worker_ids, 0; slots_per_worker = slots_per_worker,
+                                  class_sink = class_sink,
                                   take_sink = take_sink, ordinal_sink = ordinal_sink)
 end
 

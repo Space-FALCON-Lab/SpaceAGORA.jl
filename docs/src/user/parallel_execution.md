@@ -147,7 +147,7 @@ worker_ids = ensure_process_workers!(pool, 8)
 - `campaign_process_pool()` returns the process-global `ProcessPool` that
   parallel campaigns share. Reusing it means each worker is started and
   bootstrapped once per session rather than once per call.
-- `ensure_process_workers!(pool, n; warmup_fn=nothing)` grows the pool to at
+- `ensure_process_workers!(pool, n; threads_per_worker=nothing, warmup_fn=nothing)` grows the pool to at
   least `n` workers, starting only the shortfall with `addprocs`. It loads
   `SpaceAGORA`, `GRAMSuite` (when it can) and the default SPICE kernel set on
   each new worker, and returns the current worker ids. `warmup_fn` is a
@@ -160,10 +160,17 @@ worker_ids = ensure_process_workers!(pool, 8)
   clears the pool. It is mainly useful in tests: campaign code leaves the
   process-global pool running between calls on purpose.
 
-Each process worker is started with `--threads=1`, so it does not share the
-coordinator's Julia thread pool, and thread-based parallelism inside a
-worker's own `run_simulation` call does not depend on how many process
-workers are active. A campaign that uses a non-default SPICE kernel
+Each process worker is started with `--threads=1` unless the pool was grown
+with `threads_per_worker=T`, so it does not share the coordinator's Julia
+thread pool, and thread-based parallelism inside a worker's own
+`run_simulation` call does not depend on how many process workers are active.
+With `T > 1` (a processes-by-threads hybrid) every worker runs up to `T`
+samples of a campaign at once, one per thread. The router never sets `T`: a
+caller pre-starts the pool, for example
+`ensure_process_workers!(campaign_process_pool(), 16; threads_per_worker=4)`,
+and later calls without the keyword keep that value. A pool has one thread
+count; asking for a different one on a non-empty pool is an `ArgumentError`
+until `shutdown_process_pool!`. A campaign that uses a non-default SPICE kernel
 directory, or a mission around another body whose kernels are not in the
 default set, must furnish its own kernels on the pool's workers before
 dispatching, for example with `remotecall_wait` on the ids that

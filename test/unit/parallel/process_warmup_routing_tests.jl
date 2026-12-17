@@ -19,7 +19,7 @@ const WARMED = Int[]
 # Named injection seams: worker allocation/bootstrap, remote transport, and
 # the later real dispatch. No methods in SpaceAGORA or Distributed are replaced.
 campaign_process_pool() = POOL[]
-_spawn_process_workers(n::Int, project::AbstractString, size::Int) = collect(2:(n + 1))
+_spawn_process_workers(n::Int, project::AbstractString, size::Int, threads::Int=1) = collect(2:(n + 1))
 _bootstrap_process_worker!(worker::Int, project::String) = push!(BOOTSTRAPPED, worker)
 function remotecall_fetch(f, worker::Int)
     push!(WARMED, worker)

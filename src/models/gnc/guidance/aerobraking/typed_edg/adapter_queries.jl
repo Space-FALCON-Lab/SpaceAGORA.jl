@@ -81,8 +81,10 @@ Base.show(io::IO, ::_RunServices) = print(io, "EDG prediction services")
 
 # Named tuples and StaticArrays copy only the values consumed by the kernels.
 function _planet_values(planet)
-    fields = (:name, :μ, :Rp_e, :Rp_p, :T, :R, :γ, :g_ref)
-    values = NamedTuple{fields}(Tuple(getproperty(planet, name) for name in fields))
+    # Spelled out: a generator over the field names cannot be inferred for a
+    # planet with differently typed fields, and it allocates on every query.
+    values = (name=planet.name, μ=planet.μ, Rp_e=planet.Rp_e, Rp_p=planet.Rp_p, T=planet.T, R=planet.R,
+        γ=planet.γ, g_ref=planet.g_ref)
     return hasproperty(planet, :H) ? merge(values, (H=Float64(planet.H),)) : values
 end
 _link_values(link) = (root=Bool(link.root), m=Float64(link.m), ref_area=Float64(link.ref_area),

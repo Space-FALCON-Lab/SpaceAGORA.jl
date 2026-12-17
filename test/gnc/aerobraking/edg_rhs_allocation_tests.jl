@@ -59,4 +59,12 @@ end
     @test bytes <= 1200
 end
 
+@testset "The planet constants a kernel reads" begin
+    for planet in (SM.make_no_gram_planet(:earth), SM.Mars())
+        values = SM.EDGServices._planet_values(planet)
+        @test values.μ == planet.μ && values.name == planet.name && values.g_ref == planet.g_ref
+        @test @allocated(SM.EDGServices._planet_values(planet)) == 0
+    end
+end
+
 end

@@ -4,6 +4,7 @@
 #   julia --project=<env> -t <threads> run_campaign.jl [--samples=1:16] [--orbits=1]
 #       [--n-aero=4] [--n-vac=4] [--mode=constellation|separate] [--workers=0]
 #       [--smoke=SECONDS] [--outdir=DIR] [--no-warmup] [--route=auto|threads]
+#       [--worker-threads=1]
 #
 # constellation: one solve of the n-aero + n-vac spacecraft (8 by default) per
 # sample. separate: each spacecraft of each sample as its own one-spacecraft solve,
@@ -17,6 +18,8 @@
 # needs SPACEAGORA_GRAM_LOCK_SCOPE=model) so the planner may run samples on
 # threads, and fails the run if it did not; auto keeps the conservative
 # declaration, which sends native GRAM to the process pool.
+# --worker-threads=T starts each process worker with T threads, a processes x
+# threads hybrid: the pool then runs T samples at once on every worker.
 # Each worker and the coordinator run one short untimed solve first (--no-warmup
 # skips it), so compilation is not in the timed campaign.
 using SpaceAGORA
@@ -37,7 +40,7 @@ SpaceAGORA.EDGServices.require_provider()
 function parse_arguments(args)
     opts = Dict("samples" => "1:16", "orbits" => "1", "mode" => "constellation", "workers" => "0",
                 "smoke" => "", "n-aero" => "4", "n-vac" => "4", "outdir" => joinpath(REPO_ROOT, "output", "mars_mixed_regime_constellation_campaign"),
-                "no-warmup" => "false", "route" => "auto")
+                "no-warmup" => "false", "route" => "auto", "worker-threads" => "1")
     for a in args
         m = match(r"^--([a-z-]+)(?:=(.*))?$", a)
         (m === nothing || !haskey(opts, m[1])) && error("Unknown argument $a")
@@ -55,12 +58,12 @@ parse_samples(s) = occursin(':', s) ? (r = split(s, ':'); collect(parse(Int, r[1
 # Workers need the same files and kernels as the coordinator. The pool bootstraps
 # SpaceAGORA, GRAMSuite and the default SPICE kernels; the study's own code and the
 # EDG provider are loaded here.
-function prepare_workers!(n::Int)
+function prepare_workers!(n::Int, threads_per_worker::Int=1)
     # Each worker loads SpaceAGORA, GRAMSuite and the EDG provider before it
     # reports back, which can exceed Distributed's 60 s default on a busy node.
     haskey(ENV, "JULIA_WORKER_TIMEOUT") || (ENV["JULIA_WORKER_TIMEOUT"] = "600")
     pool = SpaceAGORA.campaign_process_pool()
-    ids = SpaceAGORA.ensure_process_workers!(pool, n)
+    ids = SpaceAGORA.ensure_process_workers!(pool, n; threads_per_worker)
     length(ids) == n || error("Started $(length(ids)) of $n process workers.")
     study = joinpath(@__DIR__, "campaign_sample.jl")
     @sync for w in ids
@@ -88,7 +91,7 @@ function main(opts)
 
     # The workers inherit the coordinator's environment when they start.
     MarsMixedConstellation.set_gram_environment!()
-    ids = workers >= 1 ? prepare_workers!(workers) : Int[]
+    ids = workers >= 1 ? prepare_workers!(workers, parse(Int, opts["worker-threads"])) : Int[]
     solve = CampaignSolve(n_aero, n_vac, parse(Float64, opts["orbits"]), smoke, outdir)
     jobs = mode === :constellation ? [(s, 0) for s in samples] : [(s, k) for s in samples for k in 1:n_total]
 

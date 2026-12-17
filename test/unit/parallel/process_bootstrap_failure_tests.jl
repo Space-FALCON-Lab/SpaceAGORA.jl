@@ -24,7 +24,7 @@ function reset!(; mode=:blocked_pair, cleanup_error=false)
     )
 end
 
-function _spawn_process_workers(n::Int, project_path::AbstractString, pool_size::Int)
+function _spawn_process_workers(n::Int, project_path::AbstractString, pool_size::Int, threads::Int=1)
     state = STATE[]
     ids = collect(state.next_id[]:(state.next_id[] + n - 1))
     state.next_id[] += n

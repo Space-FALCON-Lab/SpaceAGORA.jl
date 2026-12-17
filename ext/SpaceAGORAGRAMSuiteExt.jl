@@ -260,6 +260,7 @@ struct _GramEpochEntry
     start::NTuple{6, Float64}
     el_time::Float64
     values::NTuple{6, Float64}
+    et0::Float64 # ephemeris time of `start`, which a later epoch of the same run reuses
 end
 mutable struct _GramEpochSlot
     @atomic entry::Union{Nothing, _GramEpochEntry}
@@ -384,8 +385,12 @@ function _gram_epoch_ephemeris(naif_name::String, initial_time, el_time::Float64
            entry.start === start
             return entry.values
         end
-        values = _gram_body_ephemeris(naif_name, _gram_et0(_gram_utc_string(initial_time)) + el_time)
-        @atomic :release slot.entry = _GramEpochEntry(generation, start, el_time, values)
+        # The start epoch is fixed for the run, so only its first query formats it as a
+        # string; this is reached once per derivative evaluation.
+        et0 = entry !== nothing && entry.generation == generation && entry.start === start ?
+            entry.et0 : _gram_et0(_gram_utc_string(initial_time))
+        values = _gram_body_ephemeris(naif_name, et0 + el_time)
+        @atomic :release slot.entry = _GramEpochEntry(generation, start, el_time, values, et0)
         return values
     end
     return _gram_body_ephemeris(naif_name, _gram_et0(_gram_utc_string(initial_time)) + el_time)

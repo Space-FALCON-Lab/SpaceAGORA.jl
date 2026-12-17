@@ -60,16 +60,24 @@ end
     dynamic_effectors::Tuple,
     partition::Symbol,
 )::Bool
-    # `any(f, tuple)` unrolls over the heterogeneous tuple; a generator boxes it.
-    return any(e -> _effector_in_partition(e, partition) && _wrench_method_available(e), dynamic_effectors)
+    return _any_effector(e -> _effector_in_partition(e, partition) && _wrench_method_available(e), dynamic_effectors)
 end
 
 @inline function _partition_selected_count(
     dynamic_effectors::Tuple,
     partition::Symbol,
 )::Int
-    return count(e -> _effector_in_partition(e, partition), dynamic_effectors)
+    return _count_effectors(e -> _effector_in_partition(e, partition), dynamic_effectors)
 end
+
+# `any(f, dynamic_effectors)` and `for effector in dynamic_effectors` copy each
+# effector that is a struct with reference fields into a new heap object, for the
+# same reason as the chain below. This peels the tuple the same way: `f` sees each
+# effector at its concrete type, and the first `true` stops the walk.
+@inline _any_effector(f, ::Tuple{}) = false
+@inline _any_effector(f, effs::Tuple) = f(first(effs)) || _any_effector(f, Base.tail(effs))
+@inline _count_effectors(f, ::Tuple{}) = 0
+@inline _count_effectors(f, effs::Tuple) = Int(f(first(effs))) + _count_effectors(f, Base.tail(effs))
 
 # Type-stable replacement for `for effector in dynamic_effectors`.
 #
@@ -180,9 +188,7 @@ end
         (penv === nothing || !penv.policy_v2 || sat_idx == 1)
     effector_started_ns = needs_timing ? time_ns() : UInt64(0)
     n_effectors = length(dynamic_effectors)
-    # `any(f, tuple)` unrolls over the heterogeneous tuple; a generator over it
-    # does not infer and boxed the whole effector tuple on every call.
-    needs_state_sample = any(_wrench_method_available, dynamic_effectors)
+    needs_state_sample = _any_effector(_wrench_method_available, dynamic_effectors)
     state_sample = if needs_state_sample
         spacecraft = p.args.dynamics_model.spacecraft[sat_idx]
         build_state_sample(sc_view, spacecraft, p.args.mission_configuration.orientation_sim, sat_idx)
@@ -2641,31 +2647,28 @@ function _prefill_shared_body_samples!(p, t::Float64, sc_state, dynamic_effector
     @views sc_view = sc_state[first_active]
     p.shared_buffers.rhs_solar_prefilled[] = false
 
-    for effector in dynamic_effectors
+    _any_effector(dynamic_effectors) do effector
         needs_solar = effector isa SimulationModel.SolarRadiationPressureModel ||
             (_wrench_method_available(effector) && SimulationModel.environment_requirements(effector).solar)
-        if needs_solar
-            solar = sample_solar_ephemeris(sc_view, p, first_active, t)
-            p.shared_buffers.rhs_flat_solar_pos_ii[] = solar.sun_pos_ii
-            p.shared_buffers.rhs_flat_solar_t[] = t
-            p.shared_buffers.rhs_solar_prefilled[] = true
-            break
-        end
+        needs_solar || return false
+        solar = sample_solar_ephemeris(sc_view, p, first_active, t)
+        p.shared_buffers.rhs_flat_solar_pos_ii[] = solar.sun_pos_ii
+        p.shared_buffers.rhs_flat_solar_t[] = t
+        p.shared_buffers.rhs_solar_prefilled[] = true
+        return true
     end
 
-    for effector in dynamic_effectors
-        if effector isa SimulationModel.NBodyGravityModel
-            sample_third_body_ephemerides(effector, sc_view, p, first_active, t)
-            break
-        end
+    _any_effector(dynamic_effectors) do effector
+        effector isa SimulationModel.NBodyGravityModel || return false
+        sample_third_body_ephemerides(effector, sc_view, p, first_active, t)
+        return true
     end
 
-    for effector in dynamic_effectors
-        if effector isa SimulationModel.GravitationalHarmonicsModel
-            et = p.shared_buffers.et_start[] + t
-            SimulationModel.DynamicEffectors.PerturbationEffectors._harmonics_lpi_at!(effector, p, et)
-            break
-        end
+    _any_effector(dynamic_effectors) do effector
+        effector isa SimulationModel.GravitationalHarmonicsModel || return false
+        et = p.shared_buffers.et_start[] + t
+        SimulationModel.DynamicEffectors.PerturbationEffectors._harmonics_lpi_at!(effector, p, et)
+        return true
     end
     return nothing
 end
@@ -2784,13 +2787,13 @@ function _spacecraft_dynamics_flat_constellation_effector_queue!(
 
     # Phase 2 (parallel): pre-sample reusable per-satellite environment components so
     # wrench effectors in the hot loop read typed buffers instead of rebuilding samples.
-    needs_planet_frame_prefill = partition === nothing && any(dynamic_effectors) do eff
+    needs_planet_frame_prefill = partition === nothing && _any_effector(dynamic_effectors) do eff
         _wrench_method_available(eff) && begin
             req = SimulationModel.environment_requirements(eff)
             req.planet_frame || req.atmosphere
         end
     end
-    needs_atm_prefill = partition === nothing && any(dynamic_effectors) do eff
+    needs_atm_prefill = partition === nothing && _any_effector(dynamic_effectors) do eff
         _wrench_method_available(eff) && SimulationModel.environment_requirements(eff).atmosphere
     end
     if needs_planet_frame_prefill
@@ -3195,8 +3198,10 @@ end
     end
 
     h_wheel_body = SVector{3, Float64}(0.0, 0.0, 0.0)
-    rw_h_body_scratch = MVector{3, Float64}(0.0, 0.0, 0.0)
     if rw_assembly !== nothing && rw_assembly.n_wheels > 0
+        # Made here, not before the branch: passed to `mul!` it is heap-allocated,
+        # and a spacecraft without wheels has no use for it.
+        rw_h_body_scratch = MVector{3, Float64}(0.0, 0.0, 0.0)
         # J_rw maps wheel momenta into the 3-axis body frame, so the product is
         # always length 3 regardless of wheel count. Build the SVector from that
         # result rather than from the wheel vector: the old
@@ -4010,7 +4015,7 @@ end # function spacecraft_dynamics!
 # flat route does, and let the effectors read the buffered samples. Without this, the RHS router's switch from the flat route to
 # :satellite_batch sent every GRAM call back to the coordinator's one instance.
 function _density_service_prefill!(p, t::Float64, sc_state, dynamic_effectors)::Bool
-    needs_atmosphere = any(dynamic_effectors) do eff
+    needs_atmosphere = _any_effector(dynamic_effectors) do eff
         _wrench_method_available(eff) && SimulationModel.environment_requirements(eff).atmosphere
     end
     needs_atmosphere || return false

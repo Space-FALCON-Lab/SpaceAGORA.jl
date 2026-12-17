@@ -53,10 +53,12 @@ end
 # sphere of radius `a`, and a rotation preserves the norm. The 1 m margin covers
 # the Bowring altitude formula's error (sub-millimeter at these radii) and the
 # rounding of the norm. NaN fails the comparison, so it is never cleared.
-function _edg_clears_heat_boundary(pos, env)
-    planet = env.planet
+# Takes the run parameters, not the environment model: a call that is handed the
+# model copies it to the heap, as it is stored inline in the configuration.
+@inline function _edg_clears_heat_boundary(pos, p)
+    planet = p.args.environment_model.planet
     a = max(Float64(planet.Rp_e), Float64(planet.Rp_p))
-    return norm(pos) - a - 1e3 * Float64(env.EI) - 1.0 > 0.0
+    return norm(pos) - a - 1e3 * Float64(p.args.environment_model.EI) - 1.0 > 0.0
 end
 
 # Crossing direction follows the same ellipsoid and time-dependent frame as

@@ -1905,7 +1905,7 @@ end
 function _reset_and_rewarm_density_model!(model)::Bool
     EM = SimulationModel.EnvironmentModels
     EM.density_model_history_dependent(model) || return false
-    EM.reset_density_model_history!(model) || return false
+    Base.invokelatest(EM.reset_density_model_history!, model)::Bool || return false
     native = model isa EM.GRAMAtmosphereModelSurrogate ? model.base_model : model
     if native isa EM.GRAMAtmosphereModel
         SimulationModel.SimulationCallbacks._rewarm_reseeded_gram_model!(native)

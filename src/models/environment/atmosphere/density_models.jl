@@ -575,6 +575,12 @@ clear_gram_offline_surrogate_cache!() = _CLEAR_GRAM_OFFLINE_SURROGATE_CACHE_FN[]
 const _COLLECT_UNREFERENCED_GRAM_ATMOSPHERES_FN = Ref{Function}(() -> false)
 collect_unreferenced_gram_atmospheres!()::Bool = _COLLECT_UNREFERENCED_GRAM_ATMOSPHERES_FN[]()
 
+# The extension adds the real methods of the `_gram_*` hooks below. A caller that
+# inferred a call to one of these fallbacks (the core field is `Any`) would be
+# invalidated, with everything compiled into it, when GRAMSuite loads: measured
+# 0.8 s -> 20.2 s to recompile the precompile workload. Callers therefore go
+# through `Base.invokelatest`, which costs nothing next to a GRAM evaluation.
+#
 # Unknown raw cores are conservatively treated as history-dependent. The
 # GRAMSuite extension owns the actual wind-mode policy; do not duplicate its
 # environment parsing here or infer determinism from the wrapper type.
@@ -597,8 +603,8 @@ query stream. The default is `false`.
 """
 density_model_history_dependent(::Any)::Bool = false
 density_model_history_dependent(model::GRAMAtmosphereModel)::Bool =
-    _gram_core_wind_is_history_dependent(model.core) ||
-    _gram_core_mean_is_history_dependent(model.core)
+    Base.invokelatest(_gram_core_wind_is_history_dependent, model.core)::Bool ||
+    Base.invokelatest(_gram_core_mean_is_history_dependent, model.core)::Bool
 # A surrogate answers in-grid queries from its fixed table, with no native call.
 # It reaches its native base model routinely only below a configured
 # `point_fallback_below_m`, and it is history-dependent only then (and only if
@@ -632,7 +638,7 @@ routing of the isolated pool follow from this.
 """
 density_model_mean_history_dependent(::Any)::Bool = false
 density_model_mean_history_dependent(model::GRAMAtmosphereModel)::Bool =
-    _gram_core_mean_is_history_dependent(model.core)
+    Base.invokelatest(_gram_core_mean_is_history_dependent, model.core)::Bool
 density_model_mean_history_dependent(model::GRAMAtmosphereModelSurrogate)::Bool =
     model.point_fallback_below_m !== nothing &&
     density_model_mean_history_dependent(model.base_model)
@@ -655,7 +661,7 @@ afterwards (`SimulationEngine._reset_density_model_histories!`).
 """
 reset_density_model_history!(::Any)::Bool = false
 reset_density_model_history!(model::GRAMAtmosphereModelSurrogate)::Bool =
-    reset_density_model_history!(model.base_model)
+    Base.invokelatest(reset_density_model_history!, model.base_model)
 
 """
     _environment_wind_enabled(p) -> Bool
@@ -716,6 +722,26 @@ function _gram_core_density_state(
 )::Tuple{Float64, Float64, SVector{3, Float64}}
     _gram_not_loaded_error("GRAMAtmosphereModel density evaluation")
 end
+
+# `getDensity` for the two GRAM wrappers; the extension implements this hook.
+function _gram_get_density(model, h::Float64, lat::Float64, lon::Float64, el_time::Float64, wind::Bool, p)
+    _gram_not_loaded_error("GRAM density evaluation")
+end
+function getDensity(model::GRAMAtmosphereModel, h::Float64, lat::Float64, lon::Float64, el_time::Float64, wind::Bool, p::params)::Tuple{Float64, Float64, SVector{3, Float64}} where params
+    return Base.invokelatest(_gram_get_density, model, h, lat, lon, el_time, wind, p)::Tuple{Float64, Float64, SVector{3, Float64}}
+end
+function getDensity(model::GRAMAtmosphereModelSurrogate, h::Float64, lat::Float64, lon::Float64, el_time::Float64, wind::Bool, p::params)::Tuple{Float64, Float64, SVector{3, Float64}} where params
+    return Base.invokelatest(_gram_get_density, model, h, lat, lon, el_time, wind, p)::Tuple{Float64, Float64, SVector{3, Float64}}
+end
+
+# Same pattern for deepcopy: the extension must not add `Base.deepcopy_internal`
+# methods itself, which would invalidate every compiled generic deepcopy. Without
+# the extension a wrapper copies as any other struct does.
+_gram_deepcopy(model, stackdict::IdDict) = invoke(Base.deepcopy_internal, Tuple{Any, IdDict}, model, stackdict)
+Base.deepcopy_internal(model::GRAMAtmosphereModel, stackdict::IdDict) =
+    Base.invokelatest(_gram_deepcopy, model, stackdict)
+Base.deepcopy_internal(model::GRAMAtmosphereModelSurrogate, stackdict::IdDict) =
+    Base.invokelatest(_gram_deepcopy, model, stackdict)
 
 # GRAM perturbed-density access for the opt-in perturbation modes
 # (SimulationCallbacks gram_density_perturbation.jl). Methods live in

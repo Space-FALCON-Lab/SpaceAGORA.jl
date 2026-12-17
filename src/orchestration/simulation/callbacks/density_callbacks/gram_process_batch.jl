@@ -70,8 +70,8 @@ function _install_density_service_hooks!()
         EnvironmentModels.GRAMAtmosphereModel(; recipe...)
     end
     ParallelProcess._DENSITY_SERVICE_EVAL_FN[] =
-        (model, h, lat, lon, el, wind, vacT) -> EnvironmentModels._gram_core_density_state(
-            model.core, Float64(h), Float64(lat), Float64(lon), Float64(el),
+        (model, h, lat, lon, el, wind, vacT) -> Base.invokelatest(
+            EnvironmentModels._gram_core_density_state, model.core, Float64(h), Float64(lat), Float64(lon), Float64(el),
             wind, model.instance_lock, Float64(vacT),
         )
     return nothing

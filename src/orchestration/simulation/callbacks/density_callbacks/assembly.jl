@@ -321,7 +321,7 @@ function get_callbacks(
     end
     callbacks = _append_callbacks(callbacks, extra_callbacks)
 
-    original = CallbackSet(callbacks...)
+    original = _callback_set(callbacks)
     savers = Tuple(cb.affect! for cb in original.discrete_callbacks
         if _is_saving_affect(cb.affect!))
     observed = !backbone_mode && !isempty(_edg_heat_states(args)) ?

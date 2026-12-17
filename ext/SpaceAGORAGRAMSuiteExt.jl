@@ -620,7 +620,7 @@ end
 # deepcopy
 # ---------------------------------------------------------------------------
 
-function Base.deepcopy_internal(model::EM.GRAMAtmosphereModel, stackdict::IdDict)
+function EM._gram_deepcopy(model::EM.GRAMAtmosphereModel, stackdict::IdDict)
     haskey(stackdict, model) && return stackdict[model]
     copied = lock(_tl(:gram_setup)) do
         recipe = model.constructor_kwargs
@@ -675,7 +675,7 @@ function EM._gram_pool_worker_models(template::EM.GRAMAtmosphereModel, n::Int)
     end
 end
 
-function Base.deepcopy_internal(model::EM.GRAMAtmosphereModelSurrogate, stackdict::IdDict)
+function EM._gram_deepcopy(model::EM.GRAMAtmosphereModelSurrogate, stackdict::IdDict)
     haskey(stackdict, model) && return stackdict[model]
     copied = lock(_tl(:gram_setup)) do
         EM.GRAMAtmosphereModelSurrogate(
@@ -876,7 +876,7 @@ end
 # getDensity
 # ---------------------------------------------------------------------------
 
-function EM.getDensity(
+function EM._gram_get_density(
     model::EM.GRAMAtmosphereModel,
     h::Float64,
     lat::Float64,
@@ -911,7 +911,7 @@ function EM.getDensity(
     return rho, T, wind_vec
 end
 
-function EM.getDensity(
+function EM._gram_get_density(
     model::EM.GRAMAtmosphereModelSurrogate,
     h::Float64,
     lat::Float64,

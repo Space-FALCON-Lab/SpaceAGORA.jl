@@ -151,6 +151,9 @@ end
             features = SCamp.campaign_route_features(samples=4, density_family="gram_pt")
             tuning = SpaceAGORA.ParallelProfiles.OuterRouteTuning(process_max_workers=8, memory_aware=false)
             f = seed -> (seed^2, myid(), Threads.threadid(), time(), (sleep(0.3); time()))
+            # A worker's first call compiles for seconds; a second campaign
+            # keeps the placement check from racing that.
+            SCamp._run_campaign_earned(f, collect(1:4), features, tuning; fail_fast=false)
             r = SCamp._run_campaign_earned(f, collect(1:4), features, tuning; fail_fast=false)
             # Four samples at two per worker need two workers, which the pool
             # already holds: the warm-pool route runs, not the coordinator.
@@ -162,6 +165,26 @@ end
                 @test length(sp) == 2 && sp[1][1] < sp[2][2] && sp[2][1] < sp[1][2]
             end
             @test length(pool.workers) == 2
+        finally
+            shutdown_process_pool!(pool)
+            pool.threads_per_worker = 1
+        end
+    end
+    @testset "static process route sizes a hybrid pool in workers" begin
+        SCamp = SpaceAGORA.SimulationCampaigns
+        pool = campaign_process_pool()
+        try
+            ensure_process_workers!(pool, 2; threads_per_worker=2)
+            f = seed -> (seed^2, myid(), time(), (sleep(0.3); time()))
+            plan = (route=:process, threads=4, inner_thread_budget=1, local_slots=0, gc_first=false)
+            spec = SCamp.MonteCarloSpec(seeds=collect(1:4), threads=4)
+            SCamp._run_campaign_with_route_env(f, spec, plan)   # warm the workers
+            r = SCamp._run_campaign_with_route_env(f, spec, plan)
+            # Four concurrent samples at two per worker are two workers.
+            @test r.route === :process
+            @test r.threads == 2
+            @test length(pool.workers) == 2
+            @test sort!(unique(x.value[2] for x in r.samples)) == sort(pool.workers)
         finally
             shutdown_process_pool!(pool)
             pool.threads_per_worker = 1

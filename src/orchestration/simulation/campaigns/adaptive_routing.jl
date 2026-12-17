@@ -275,15 +275,18 @@ function _run_campaign_with_route_env(f, spec::MonteCarloSpec, plan;
         warmup_fn = warm === nothing ? (() -> f(first(spec.seeds))) : warm === false ? nothing : warm
         # The implicit warm-up repeats the same sample, which may own output
         # or checkpoint files. Only an explicit custom warm-up opts into overlap.
-        worker_ids = ensure_process_workers!(pool, worker_count; warmup_fn=warmup_fn,
+        # `worker_count` counts concurrent samples; a hybrid pool runs
+        # `slots` of them per worker, so it needs fewer workers.
+        slots = pool.threads_per_worker
+        process_workers = cld(worker_count, slots)
+        worker_ids = ensure_process_workers!(pool, process_workers; warmup_fn=warmup_fn,
                                              warmup_concurrent=(warm !== nothing))
-        active_workers = worker_ids[1:min(worker_count, length(worker_ids))]
+        active_workers = worker_ids[1:min(process_workers, length(worker_ids))]
         # Mixed dispatch: the coordinator's spare threads take samples from the
         # same queue as the workers. Their inner budget is their share of this
         # process's pool, declared once around the whole dispatch -- never per
         # task, since ENV is process-global and the tasks run concurrently.
         local_slots = hasproperty(plan, :local_slots) ? Int(plan.local_slots) : 0
-        slots = pool.threads_per_worker
         trace = _dispatch_trace_enabled()
         # Consumer bookkeeping for the trace. The caller's sinks win when it
         # has its own; otherwise the trace allocates them, so

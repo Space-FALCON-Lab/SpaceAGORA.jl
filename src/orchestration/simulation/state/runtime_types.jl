@@ -434,9 +434,13 @@ export RhsEffectorDecision, RhsExecutionPlan
     SpinBarrierTuner() = SpinBarrierTuner(false, false, false, true, 1, 1, Int64[], Inf, 0, 0, 0, 0, UInt64(0))
 
     # One periodic GNC clock of a run (SimulationCallbacks._run_clock_periodic_callback):
-    # its callback's key, its period, and its grid origin and next tick index.
-    const PeriodicClockEntry = NamedTuple{(:key, :period_s, :origin, :index),
-        Tuple{Symbol, Float64, Base.RefValue{Float64}, Base.RefValue{Int}}}
+    # its callback's key, its period, its grid origin and next tick index, whether
+    # a gated clock is idle (no tick pending), and its gate (`nothing` when ungated).
+    # The gate is `Any` because its `open` closure has a per-effector type; it is
+    # read only at a tick's scheduling and at atmosphere transitions, both rare
+    # next to the integration steps, so its dynamic dispatch stays off the per-step path.
+    const PeriodicClockEntry = NamedTuple{(:key, :period_s, :origin, :index, :idle, :gate),
+        Tuple{Symbol, Float64, Base.RefValue{Float64}, Base.RefValue{Int}, Base.RefValue{Bool}, Any}}
 
     # The spacecraft one guidance, navigation or control model acts on during a
     # run, taken when the run starts, once the run-start initializers ran

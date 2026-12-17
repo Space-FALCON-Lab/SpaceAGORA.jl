@@ -4,6 +4,7 @@ using StaticArrays
 using LinearAlgebra
 
 using ..Components
+import ...GNCRuntime
 using ..Components: I3
 using ..AbstractTypes: AbstractActuator, AbstractSensor
 using ..Geodesy: geodetic_altitude, ellipsoid_surface_radius, radius_for_geodetic_altitude
@@ -556,15 +557,52 @@ mutable struct Joint
     end
 end
 
+# A gate is `:always` or `:in_atmosphere`; only a periodic model has a tick to gate.
+# A finite coast period (the tick period of a closed gate) needs the `:in_atmosphere`
+# gate and a whole number of the effector's periods, so coast ticks stay on its grid;
+# the tolerance is that of `SimulationCallbacks._same_run_time`.
+function _check_gnc_gates(model::String, prefix::String, effectors::Tuple, rates::Vector{Float64},
+        gates::Vector{Symbol}, coast_periods::Vector{Float64})
+    length(gates) == length(effectors) || throw(ArgumentError(
+        "$model $(prefix)_gates length ($(length(gates))) must match $(prefix)_effectors length ($(length(effectors)))."))
+    length(coast_periods) == length(effectors) || throw(ArgumentError(
+        "$model $(prefix)_coast_periods length ($(length(coast_periods))) must match $(prefix)_effectors length ($(length(effectors)))."))
+    for (idx, gate) in pairs(gates)
+        gate in (:always, :in_atmosphere) || throw(ArgumentError(
+            "$model $(prefix)_gate at index $idx must be :always or :in_atmosphere, got $(repr(gate))."))
+        gate === :in_atmosphere && GNCRuntime.tick_schedule(effectors[idx]) === :event_driven && throw(ArgumentError(
+            "$model $(prefix)_gate at index $idx is :in_atmosphere, but $(nameof(typeof(effectors[idx]))) is event-driven and has no periodic tick to gate."))
+        coast = coast_periods[idx]
+        isinf(coast) && coast > 0.0 && continue
+        gate === :in_atmosphere || throw(ArgumentError(
+            "$model $(prefix)_coast_period at index $idx is finite, which needs the :in_atmosphere gate, got $(repr(gate))."))
+        n = round(coast / rates[idx])
+        (isfinite(n) && n >= 1 && abs(coast - n * rates[idx]) <= 100 * eps(max(abs(coast), abs(n * rates[idx])))) || throw(ArgumentError(
+            "$model $(prefix)_coast_period at index $idx must be a whole number of the effector's rate ($(rates[idx]) s), got $coast."))
+    end
+    return nothing
+end
+
 """
-    GuidanceModel(; guidance_effectors=(), guidance_rates=Float64[])
+    GuidanceModel(; guidance_effectors=(), guidance_rates=Float64[], guidance_gates=fill(:always, n),
+        guidance_coast_periods=fill(Inf, n))
 
 Tuple of guidance effectors and the rate (s) at which each is called. `GuidanceModel()` is the empty model (no effectors).
+`guidance_gates[k]` is `:always` (default) or `:in_atmosphere`, which ticks effector `k` on its usual grid only while some
+spacecraft in its scope is inside the atmosphere, and `guidance_coast_periods[k]` its slower period outside it
+(see [`ControlModel`](@ref)).
 """
 @kwdef struct GuidanceModel{T_Effectors<:Tuple}
     guidance_effectors::T_Effectors = () # Tuple of guidance effector models (maneuver planning, etc.)
     guidance_rates::Vector{Float64} = Float64[] # Rates at which to call each guidance effector, in seconds
-    function GuidanceModel(guidance_effectors::T_Effectors, guidance_rates::Vector{Float64}) where {T_Effectors<:Tuple}
+    guidance_gates::Vector{Symbol} = fill(:always, length(guidance_effectors)) # :always or :in_atmosphere, per effector
+    guidance_coast_periods::Vector{Float64} = fill(Inf, length(guidance_effectors)) # s; Inf: idle outside the atmosphere
+    GuidanceModel(guidance_effectors::Tuple, guidance_rates::Vector{Float64}) =
+        GuidanceModel(guidance_effectors, guidance_rates, fill(:always, length(guidance_effectors)))
+    GuidanceModel(guidance_effectors::Tuple, guidance_rates::Vector{Float64}, guidance_gates::Vector{Symbol}) =
+        GuidanceModel(guidance_effectors, guidance_rates, guidance_gates, fill(Inf, length(guidance_effectors)))
+    function GuidanceModel(guidance_effectors::T_Effectors, guidance_rates::Vector{Float64},
+            guidance_gates::Vector{Symbol}, guidance_coast_periods::Vector{Float64}) where {T_Effectors<:Tuple}
         n_effectors = length(guidance_effectors)
         if length(guidance_rates) != n_effectors
             throw(ArgumentError("GuidanceModel guidance_rates length ($(length(guidance_rates))) must match guidance_effectors length ($n_effectors)."))
@@ -574,7 +612,8 @@ Tuple of guidance effectors and the rate (s) at which each is called. `GuidanceM
                 throw(ArgumentError("GuidanceModel guidance_rate at index $idx must be finite and > 0.0, got $rate."))
             end
         end
-        new{T_Effectors}(guidance_effectors, guidance_rates)
+        _check_gnc_gates("GuidanceModel", "guidance", guidance_effectors, guidance_rates, guidance_gates, guidance_coast_periods)
+        new{T_Effectors}(guidance_effectors, guidance_rates, guidance_gates, guidance_coast_periods)
     end
 end
 
@@ -601,15 +640,30 @@ Tuple of navigation effectors and the rate (s) at which each is called. `Navigat
 end
 
 """
-    ControlModel(; control_effectors=(), control_rates=Float64[])
+    ControlModel(; control_effectors=(), control_rates=Float64[], control_gates=fill(:always, n),
+        control_coast_periods=fill(Inf, n))
 
 Tuple of control effectors and the rate (s) at which each is called. `ControlModel()` is the empty model (no effectors).
+`control_gates[k]` is `:always` (default) or `:in_atmosphere`. A periodic effector gated `:in_atmosphere` keeps the
+run's tick grid but adds a solver stop only while some spacecraft in its scope is inside the atmosphere (the entry
+interface altitude), so a long vacuum coast is not cut into steps of one period. It is ticked again from the first grid
+time after an entry, and a run that starts in the atmosphere ticks from the start. An event-driven model cannot be gated.
+`control_coast_periods[k]` (default `Inf`, idle) is the period at which a gated effector ticks while no spacecraft in its
+scope is inside the atmosphere: a whole number of its rate, on the same grid, with the effector's command kept (not
+released) at an exit. It needs the `:in_atmosphere` gate.
 """
 @kwdef struct ControlModel{T_Effectors<:Tuple}
     control_effectors::T_Effectors = () # Tuple of control effector models (reaction wheels, thrusters, etc.)
     control_rates::Vector{Float64} = Float64[] # Control rates for each effector, in seconds
+    control_gates::Vector{Symbol} = fill(:always, length(control_effectors)) # :always or :in_atmosphere, per effector
 
-     function ControlModel(control_effectors::T_Effectors, control_rates::Vector{Float64}) where {T_Effectors<:Tuple}
+    control_coast_periods::Vector{Float64} = fill(Inf, length(control_effectors)) # s; Inf: idle outside the atmosphere
+    ControlModel(control_effectors::Tuple, control_rates::Vector{Float64}) =
+        ControlModel(control_effectors, control_rates, fill(:always, length(control_effectors)))
+    ControlModel(control_effectors::Tuple, control_rates::Vector{Float64}, control_gates::Vector{Symbol}) =
+        ControlModel(control_effectors, control_rates, control_gates, fill(Inf, length(control_effectors)))
+    function ControlModel(control_effectors::T_Effectors, control_rates::Vector{Float64},
+            control_gates::Vector{Symbol}, control_coast_periods::Vector{Float64}) where {T_Effectors<:Tuple}
         n_effectors = length(control_effectors)
         if length(control_rates) != n_effectors
             throw(ArgumentError("ControlModel control_rates length ($(length(control_rates))) must match control_effectors length ($n_effectors)."))
@@ -619,7 +673,8 @@ Tuple of control effectors and the rate (s) at which each is called. `ControlMod
                 throw(ArgumentError("ControlModel control_rate at index $idx must be finite and > 0.0, got $rate."))
             end
         end
-        new{T_Effectors}(control_effectors, control_rates)
+        _check_gnc_gates("ControlModel", "control", control_effectors, control_rates, control_gates, control_coast_periods)
+        new{T_Effectors}(control_effectors, control_rates, control_gates, control_coast_periods)
     end
 end
 

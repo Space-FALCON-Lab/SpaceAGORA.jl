@@ -1,8 +1,8 @@
 # The internal state of a `QuaternionPIDAttitudeControlModel` that a run writes.
 const _QuatPIDRunState = NamedTuple{(:h_wheels, :ierr, :held_torque_body, :held_wheel_torque_body, :held_dipole_am2,
-    :last_update_s, :initialized, :ticks, :unload_impulse_nms, :held_unload_torque_body),
+    :last_update_s, :initialized, :ticks, :unload_impulse_nms, :held_unload_torque_body, :coasting),
     Tuple{SVector{3, Float64}, SVector{3, Float64}, SVector{3, Float64}, SVector{3, Float64}, SVector{3, Float64},
-        Float64, Bool, Int, Float64, SVector{3, Float64}}}
+        Float64, Bool, Int, Float64, SVector{3, Float64}, Bool}}
 
 """
     _unloading_rod_torque(k_mm, h, h_bias, b_body, m_max_am2) -> (torque_body, dipole_am2)
@@ -33,7 +33,20 @@ end
 Discrete quaternion attitude controller with magnetic momentum management, the
 structure of the small-satellite attitude flight software described by Fritz et al.
 (2015, eq. 16 and eq. 18-20), as a zero-order-hold control effector (it ticks at the control model's
-`control_rates`; the torque is held between ticks).
+`control_rates`; the torque is held between ticks). A tick that follows an interval longer than
+1.5 control periods adds no wheel momentum or integral increment for the interval, whether or
+not the tick is gated. Such a gap is rare on an ungated grid; on a gated grid it is the first
+tick (`control_gates`) after the controller was idle. At a gated exit the engine zeroes the held
+torques (`release_command!`); the integral state is kept.
+
+With `coast_gains=(kw=..., kq=..., ki=...)` (the form and units of `kw`, `kq`, `ki`; an optional
+`k_mm` there replaces the unloading gain on the coast, since `k_mm dt` above 1 makes the unloading
+loop overshoot at a slow tick) and the
+control model's `control_coast_periods` set to `coast_period_s`, the controller ticks at that slower
+period outside the atmosphere (a "slow coast hold") and uses the coast gains there, the main
+gains inside. The gain set changes at each atmosphere crossing (`atmosphere_transition!`) and is
+part of the checkpoint. Its gap rule then counts a gap from `coast_period_s`, not the control
+period, so regular coast ticks integrate; the held torques are not released at an exit.
 
 At each tick, with `q_e` the shortest-rotation error quaternion of the body relative
 to the LVLH-relative target (`qv` its vector part, `qs` its scalar part) and
@@ -104,6 +117,11 @@ mutable struct QuaternionPIDAttitudeControlModel <: AbstractControlEffectorModel
     ticks::Int
     unload_impulse_nms::Float64               # sum of norm(held thruster unloading torque) dt [N m s]
     held_unload_torque_body::SVector{3, Float64}   # thruster unloading torque held since the last tick (zero for rods)
+    clock_period_s::Float64                   # the control period the engine reports (`gnc_clock_started!`); NaN before
+    coast_gains::Union{Nothing, NTuple{3, SVector{3, Float64}}}   # (kw, kq, ki) outside the atmosphere, or nothing
+    coast_period_s::Float64                   # the control model's coast period for this effector (Inf without coast gains)
+    coasting::Bool                            # the coast gains are the active ones
+    coast_k_mm::Float64                       # k_mm while coasting (k_mm unless coast_gains gives one)
     log_t::Vector{Float64}
     log_h_wheels::Vector{SVector{3, Float64}}
     log_tau::Vector{SVector{3, Float64}}
@@ -113,7 +131,8 @@ function QuaternionPIDAttitudeControlModel(; spacecraft_index=1, inertia, kw, kq
         target_times_s=[0.0], target_q_lb=[SVector{4, Float64}(0.0, 0.0, 0.0, 1.0)],
         h_wheels_0=SVector{3, Float64}(0.0, 0.0, 0.0), ierr_0=SVector{3, Float64}(0.0, 0.0, 0.0),
         k_mm=0.0, h_bias=SVector{3, Float64}(0.0, 0.0, 0.0), m_max_am2=Inf, b_field_body=nothing,
-        unloading_actuator::Symbol=:rods, thruster_torque_max_nm=Inf, record_history=false)
+        unloading_actuator::Symbol=:rods, thruster_torque_max_nm=Inf, record_history=false,
+        coast_gains=nothing, coast_period_s=Inf)
     J = SMatrix{3, 3, Float64, 9}(inertia)
     all(isfinite, J) || throw(ArgumentError("inertia must be finite [kg m^2]."))
     gains = map(g -> SVector{3, Float64}(g), (kw, kq, ki))
@@ -131,18 +150,24 @@ function QuaternionPIDAttitudeControlModel(; spacecraft_index=1, inertia, kw, kq
         throw(ArgumentError("thruster_torque_max_nm must be positive, got $thruster_torque_max_nm."))
     (k_mm == 0.0 || unloading_actuator === :thrusters || b_field_body !== nothing) ||
         throw(ArgumentError("Rod momentum management (k_mm > 0) needs b_field_body."))
+    coast = coast_gains === nothing ? nothing : map(g -> SVector{3, Float64}(g), (coast_gains.kw, coast_gains.kq, coast_gains.ki))
+    coast === nothing || (all(g -> all(isfinite, g), coast) && isfinite(coast_period_s) && coast_period_s > 0.0) ||
+        throw(ArgumentError("coast_gains must be finite and need a finite coast_period_s > 0 [s]."))
+    coast_k_mm = coast_gains !== nothing && hasproperty(coast_gains, :k_mm) ? Float64(coast_gains.k_mm) : Float64(k_mm)
+    (isfinite(coast_k_mm) && coast_k_mm >= 0.0 && (coast_k_mm == 0.0) == (k_mm == 0.0)) ||
+        throw(ArgumentError("coast_gains.k_mm must be finite, >= 0, and zero only when k_mm is, got $coast_k_mm."))
     h0 = SVector{3, Float64}(h_wheels_0)
     i0 = SVector{3, Float64}(ierr_0)
     z3 = SVector{3, Float64}(0.0, 0.0, 0.0)
     return QuaternionPIDAttitudeControlModel(spacecraft_index, J, gains..., ts, [q / norm(q) for q in qs], h0, i0,
         Float64(k_mm), SVector{3, Float64}(h_bias), Float64(m_max_am2), unloading_actuator,
         Float64(thruster_torque_max_nm), b_field_body, record_history,
-        h0, i0, z3, z3, z3, NaN, false, 0, 0.0, z3, Float64[], SVector{3, Float64}[], SVector{3, Float64}[], SVector{3, Float64}[])
+        h0, i0, z3, z3, z3, NaN, false, 0, 0.0, z3, NaN, coast, Float64(coast_period_s), false, coast_k_mm, Float64[], SVector{3, Float64}[], SVector{3, Float64}[], SVector{3, Float64}[])
 end
 
 _quat_pid_run_state(m::QuaternionPIDAttitudeControlModel) = _QuatPIDRunState((m.h_wheels, m.ierr, m.held_torque_body,
     m.held_wheel_torque_body, m.held_dipole_am2, m.last_update_s, m.initialized, m.ticks, m.unload_impulse_nms,
-    m.held_unload_torque_body))
+    m.held_unload_torque_body, m.coasting))
 
 # A run starts from the configured integrator values: nothing the run writes is configuration.
 function SimulationLifecycle.initialize_control!(m::QuaternionPIDAttitudeControlModel, u, p, t)
@@ -151,7 +176,25 @@ function SimulationLifecycle.initialize_control!(m::QuaternionPIDAttitudeControl
     m.held_torque_body, m.held_wheel_torque_body, m.held_dipole_am2 = z3, z3, z3
     m.last_update_s, m.initialized, m.ticks, m.unload_impulse_nms = NaN, false, 0, 0.0
     m.held_unload_torque_body = z3
+    m.coasting = m.coast_gains !== nothing && hasproperty(p, :shared_buffers) && !p.shared_buffers.in_atmosphere[m.spacecraft_index]
     empty!(m.log_t); empty!(m.log_h_wheels); empty!(m.log_tau); empty!(m.log_tau_wheels)
+    return nothing
+end
+
+GNCRuntime.gnc_clock_started!(m::QuaternionPIDAttitudeControlModel, period_s, origin_s) = (m.clock_period_s = period_s; nothing)
+
+function SimulationLifecycle.atmosphere_transition!(m::QuaternionPIDAttitudeControlModel, u, p, t, spacecraft_index, inside)
+    spacecraft_index == m.spacecraft_index && m.coast_gains !== nothing && (m.coasting = !inside)
+    return nothing
+end
+
+# The held torques go to zero when the engine releases the command (an inactive
+# spacecraft, or an exit from the atmosphere of a gated clock, after which no tick
+# may come for hours). The integrators keep their values.
+function GNCRuntime.release_command!(m::QuaternionPIDAttitudeControlModel, t, spacecraft_index)
+    spacecraft_index == m.spacecraft_index || return nothing
+    z3 = SVector{3, Float64}(0.0, 0.0, 0.0)
+    m.held_torque_body, m.held_wheel_torque_body, m.held_unload_torque_body, m.held_dipole_am2 = z3, z3, z3, z3
     return nothing
 end
 
@@ -161,6 +204,7 @@ function SimulationLifecycle.restore_checkpoint_state!(m::QuaternionPIDAttitudeC
     m.held_wheel_torque_body, m.held_dipole_am2 = data.held_wheel_torque_body, data.held_dipole_am2
     m.last_update_s, m.initialized, m.ticks = data.last_update_s, data.initialized, data.ticks
     m.unload_impulse_nms, m.held_unload_torque_body = data.unload_impulse_nms, data.held_unload_torque_body
+    m.coasting = data.coasting
     return nothing
 end
 
@@ -184,6 +228,9 @@ function update_control!(m::QuaternionPIDAttitudeControlModel, u, p, t::Float64,
 
     m.ticks += 1
     dt = m.initialized && isfinite(m.last_update_s) ? t - m.last_update_s : 0.0
+    # After a gap the held torque did not act for dt: tick as a first tick. With coast gains the
+    # clock ticks every coast period, which is also the longest regular interval at an entry.
+    dt > 1.5 * (m.coast_gains === nothing ? m.clock_period_s : m.coast_period_s) && (dt = 0.0)
     if dt > 0.0
         m.h_wheels = m.h_wheels - m.held_wheel_torque_body * dt
         m.unload_impulse_nms += norm(m.held_unload_torque_body) * dt
@@ -192,16 +239,18 @@ function update_control!(m::QuaternionPIDAttitudeControlModel, u, p, t::Float64,
     qs = q_e[4]
     w_rel = w - R_bi * (h_ii / r2)
     dt > 0.0 && (m.ierr = m.ierr + qv * dt)
-    pid = m.kw .* w_rel + m.kq .* (qv * qs) + m.ki .* m.ierr
+    kw, kq, ki = m.coasting ? m.coast_gains : (m.kw, m.kq, m.ki)
+    pid = kw .* w_rel + kq .* (qv * qs) + ki .* m.ierr
     tau = pid + cross(w, m.inertia * w + m.h_wheels)
     rod = zero(SVector{3, Float64})
     dipole = zero(SVector{3, Float64})
-    if m.k_mm > 0.0
+    k_mm = m.coasting ? m.coast_k_mm : m.k_mm
+    if k_mm > 0.0
         if m.unloading_actuator === :rods
             b_body = SVector{3, Float64}(m.b_field_body(t, pos, q_ib))
-            rod, dipole = _unloading_rod_torque(m.k_mm, m.h_wheels, m.h_bias, b_body, m.m_max_am2)
+            rod, dipole = _unloading_rod_torque(k_mm, m.h_wheels, m.h_bias, b_body, m.m_max_am2)
         else
-            rod = clamp.(m.k_mm * (m.h_bias - m.h_wheels), -m.thruster_torque_max_nm, m.thruster_torque_max_nm)
+            rod = clamp.(k_mm * (m.h_bias - m.h_wheels), -m.thruster_torque_max_nm, m.thruster_torque_max_nm)
         end
     end
     m.held_torque_body = pid + cross(w, m.inertia * w)

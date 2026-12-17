@@ -296,6 +296,7 @@ function _refresh_crossing_atmosphere_flags!(integrator, events)
         for j in _scope_members(p, :control, control_models, i)
             SimulationLifecycle.atmosphere_transition!(control_models[j], hook_state(integrator.u, integrator.p), p, integrator.t, i, inside)
         end
+        _gate_transition!(integrator, i, inside)
     end
     return nothing
 end

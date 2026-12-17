@@ -75,6 +75,9 @@ end
     # use equal tolerances or the configured density is identically zero.
     any(SimulationLifecycle.requires_atmosphere_events, args.guidance_model.guidance_effectors) && return true
     any(SimulationLifecycle.requires_atmosphere_events, args.control_model.control_effectors) && return true
+    # A gated clock wakes at an entry.
+    any(!=(:always), args.guidance_model.guidance_gates) && return true
+    any(!=(:always), args.control_model.control_gates) && return true
     if !_requires_density_callback(effectors, args)
         return false
     end

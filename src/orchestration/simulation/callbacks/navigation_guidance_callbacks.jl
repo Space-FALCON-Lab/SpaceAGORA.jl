@@ -21,7 +21,9 @@ function get_guidance_callbacks(num_sats::Int, args::SimulationConfiguration)::V
         guidance_rate = guidance_rates[i]
         guidance_func = integrator -> _gnc_tick_scope!(update_guidance!, guidance_model, state_view(integrator),
             integrator.p, integrator.t, num_sats, _run_scope_slot(integrator.p, :guidance, i))
-        callbacks[i] = _run_clock_periodic_callback(guidance_func, guidance_rate)
+        gate = _atmosphere_gate(args.guidance_model.guidance_gates[i], :guidance, guidance_model, i, num_sats, Float64(guidance_rate),
+            args.guidance_model.guidance_coast_periods[i])
+        callbacks[i] = _run_clock_periodic_callback(guidance_func, guidance_rate; gate)
     end
     return callbacks
 end

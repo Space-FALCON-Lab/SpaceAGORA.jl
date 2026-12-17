@@ -183,6 +183,93 @@ model(; kwargs...) = CH.QuaternionPIDAttitudeControlModel(; inertia=J, kw=[-2.0,
         @test b.ticks == 0
     end
 
+    @testset "a gap in the ticks is not integrated, and a released command is zero" begin
+        u, _ = state(theta=0.2, w_extra=SVector(0.01, 0.0, 0.0))
+        started() = (m = model(); SpaceAGORA.gnc_clock_started!(m, 1.0, 0.0); m)
+        regular, gap = started(), started()
+        for m in (regular, gap)
+            CH.update_control!(m, u, nothing, 0.0, 1)
+            CH.update_control!(m, u, nothing, 1.0, 1)
+        end
+        h, ierr = gap.h_wheels, gap.ierr
+        @test norm(gap.held_wheel_torque_body) > 0 && norm(ierr) > 0
+        CH.update_control!(regular, u, nothing, 2.0, 1)
+        @test regular.h_wheels != h && regular.ierr != ierr          # a regular tick integrates
+        CH.update_control!(gap, u, nothing, 1001.0, 1)                # 1000 periods later it does not
+        @test gap.h_wheels == h && gap.ierr == ierr
+        @test gap.last_update_s == 1001.0 && gap.ticks == 3
+        CH.update_control!(gap, u, nothing, 1002.0, 1)                # and the next tick is regular again
+        @test gap.h_wheels != h && gap.ierr != ierr
+
+        SpaceAGORA.release_command!(gap, 1003.0, 2)                   # another spacecraft: nothing
+        @test norm(gap.held_torque_body) > 0
+        ierr = gap.ierr
+        SpaceAGORA.release_command!(gap, 1003.0, 1)
+        @test gap.held_torque_body == Z3 && gap.held_wheel_torque_body == Z3 && gap.held_unload_torque_body == Z3
+        @test gap.held_dipole_am2 == Z3 && gap.ierr == ierr
+        @test CH.control_wrench(gap, SM.StateSample(POS, VEL, 1.0; spacecraft_index=1), nothing, 1003.0) == (Z3, Z3)
+    end
+
+    @testset "coast gains: the gain set follows the atmosphere, a coast tick integrates" begin
+        coast = (kw=[-0.2, -0.3, -0.4], kq=[-0.1, -0.2, -0.3], ki=[-0.01, -0.02, -0.03])
+        u, _ = state(theta=0.2, w_extra=SVector(0.01, 0.0, 0.0))
+        started(; kwargs...) = (c = model(; kwargs...); SpaceAGORA.gnc_clock_started!(c, 1.0, 0.0); c)
+        torque(m) = (CH.update_control!(m, u, nothing, 0.0, 1); m.held_torque_body)
+        main_torque = torque(started())
+        m = started(coast_gains=coast, coast_period_s=10.0)
+        @test !m.coasting && torque(m) == main_torque
+        L.atmosphere_transition!(m, nothing, nothing, 5.0, 2, false)    # another spacecraft: nothing
+        @test !m.coasting
+        L.atmosphere_transition!(m, nothing, nothing, 5.0, 1, false)
+        @test m.coasting
+        m.ierr, m.initialized = SVector(0.0, 0.0, 0.0), false
+        coast_torque = torque(m)
+        @test coast_torque != main_torque && norm(coast_torque) < norm(main_torque)
+        @test CH._quat_pid_run_state(m).coasting
+        L.atmosphere_transition!(m, nothing, nothing, 6.0, 1, true)
+        @test !m.coasting
+        L.atmosphere_transition!(m, nothing, nothing, 7.0, 1, false)
+        fresh = started(coast_gains=coast, coast_period_s=10.0)
+        L.restore_checkpoint_state!(fresh, L.checkpoint_state(m))
+        @test fresh.coasting
+
+        # A tick one coast period after the previous one integrates; a longer gap does not.
+        CH.update_control!(m, u, nothing, 10.0, 1)
+        h, ierr = m.h_wheels, m.ierr
+        CH.update_control!(m, u, nothing, 20.0, 1)
+        @test m.h_wheels != h && m.ierr != ierr
+        h, ierr = m.h_wheels, m.ierr
+        CH.update_control!(m, u, nothing, 1000.0, 1)
+        @test m.h_wheels == h && m.ierr == ierr
+
+        # Without coast gains the model ignores a crossing, and rejects an unusable configuration.
+        plain = started()
+        L.atmosphere_transition!(plain, nothing, nothing, 5.0, 1, false)
+        @test !plain.coasting && torque(plain) == main_torque
+        @test_throws ArgumentError model(coast_gains=coast)
+        @test_throws ArgumentError model(coast_gains=(kw=[NaN, 0, 0], kq=[0, 0, 0], ki=[0, 0, 0]), coast_period_s=10.0)
+    end
+
+    @testset "coast gains: an optional coast unloading gain" begin
+        coast = (kw=[-0.2, -0.3, -0.4], kq=[-0.1, -0.2, -0.3], ki=[-0.01, -0.02, -0.03])
+        u, _ = state(theta=0.2)
+        thr(; kwargs...) = model(; h_wheels_0=SVector(10.0, -5.0, 1.0), k_mm=0.3, unloading_actuator=:thrusters,
+            coast_period_s=10.0, kwargs...)
+        unload(m) = (CH.update_control!(m, u, nothing, 0.0, 1); m.held_unload_torque_body)
+        main = thr(coast_gains=coast)
+        @test unload(main) ≈ 0.3 * SVector(-10.0, 5.0, -1.0)                 # in the pass: k_mm
+        slow = thr(coast_gains=merge(coast, (k_mm=0.03,)))
+        @test unload(slow) ≈ 0.3 * SVector(-10.0, 5.0, -1.0)                 # still in the pass
+        L.atmosphere_transition!(slow, nothing, nothing, 5.0, 1, false)
+        slow.initialized = false
+        @test unload(slow) ≈ 0.03 * SVector(-10.0, 5.0, -1.0)                # on the coast: the coast k_mm
+        L.atmosphere_transition!(main, nothing, nothing, 5.0, 1, false)
+        main.initialized = false
+        @test unload(main) ≈ 0.3 * SVector(-10.0, 5.0, -1.0)                 # no coast k_mm: k_mm on the coast too
+        @test_throws ArgumentError thr(coast_gains=merge(coast, (k_mm=-1.0,)))
+        @test_throws ArgumentError thr(coast_gains=merge(coast, (k_mm=0.0,)))
+    end
+
     @testset "closed-loop smoke: a 107 degree offset is removed" begin
         ctl = CH.QuaternionPIDAttitudeControlModel(inertia=SMatrix{3, 3, Float64, 9}(SM.Link(root=true, m=100.0, ref_area=2.0).inertia),
             kw=fill(-4.0, 3), kq=fill(-1.0, 3), ki=zeros(3), record_history=true)

@@ -972,6 +972,7 @@ end
 function _periodic_tick_checkpoint_state(p, t::Float64)
     pending = NamedTuple{(:clock, :period_s), Tuple{Int, Float64}}[]
     for (position, clock) in pairs(p.shared_buffers.periodic_clocks)
+        clock.idle[] && continue
         next_tick = clock.origin[] + clock.index[] * clock.period_s
         SimulationModel.SimulationCallbacks._same_run_time(next_tick, t) &&
             push!(pending, (clock=position, period_s=clock.period_s))

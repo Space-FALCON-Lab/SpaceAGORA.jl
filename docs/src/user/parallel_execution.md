@@ -184,6 +184,11 @@ lock. To serialize every native call through that one lock instead, set:
 export SPACEAGORA_GRAM_LOCK_SCOPE=global
 ```
 
+With per-instance locks the campaign router no longer forces native GRAM
+campaigns onto processes when the library allows concurrent instances; it
+chooses between threads and processes like any other Monte Carlo workload.
+`SPACEAGORA_GRAM_LOCK_SCOPE=global` restores the process-only route.
+
 Process-based campaigns (separate workers started with
 `addprocs`) each have their own lock and are unaffected.
 

@@ -19,9 +19,14 @@ function _campaign_density_family(density_model)::String
     return lowercase(string(nameof(typeof(density_model))))
 end
 
+# Instances built by separate samples can only run concurrently when the lock is
+# per instance and the library tolerates it (see _gram_concurrent_instances_safe).
+_campaign_gram_lock_bound(density_model)::Bool =
+    _gram_lock_scope() === :global || !EnvironmentModels._gram_concurrent_instances_safe(density_model)
+
 """
     campaign_route_features(; samples, n_sats=1, density_family="unknown",
-                            mission_time_s=0.0) -> OuterRouteFeatures
+                            mission_time_s=0.0, gram_lock_bound=true) -> OuterRouteFeatures
     campaign_route_features(args::SimulationConfiguration; samples,
                             n_sats=length(args.dynamics_model.spacecraft)) -> OuterRouteFeatures
 
@@ -41,12 +46,20 @@ categories' default-route rules answer for a single coupled simulation (inner
 versus outer split), not for a sample fan-out, and can leave the adaptive
 runner without a feasible default. The adaptive path also normalizes any
 caller-provided `route_features` to this category before routing and recording.
+
+`gram_lock_bound` says whether native GRAM calls serialize on one lock. The
+keyword method has no density model to ask, so it stays conservative (`true`,
+which forces native GRAM onto the process route); pass `false` only when
+`SPACEAGORA_GRAM_LOCK_SCOPE` is `model` and the library allows concurrent
+instances. `SPACEAGORA_GRAM_LOCK_SCOPE=global` overrides it to `true`. The
+`SimulationConfiguration` method derives the field from its density model.
 """
 function campaign_route_features(;
     samples::Integer,
     n_sats::Integer=1,
     density_family::AbstractString="unknown",
-    mission_time_s::Real=0.0
+    mission_time_s::Real=0.0,
+    gram_lock_bound::Bool=true
 )::OuterRouteFeatures
     samples >= 0 || throw(ArgumentError("campaign_route_features samples must be >= 0; got $(samples)."))
     n_sats >= 1 || throw(ArgumentError("campaign_route_features n_sats must be >= 1; got $(n_sats)."))
@@ -55,6 +68,7 @@ function campaign_route_features(;
         n_sats=Int(n_sats),
         mission_time_s=Float64(mission_time_s),
         density_family=String(density_family),
+        gram_lock_bound=gram_lock_bound || _gram_lock_scope() === :global,
         montecarlo_samples=Int(samples)
     )
 end
@@ -88,6 +102,7 @@ function campaign_route_features(
         density_family=density_family,
         dt_max_orbit_s=Float64(args.integration_tolerances.dt_max_orbit),
         gram_surrogate_enabled=density_family == "gram_surrogate",
+        gram_lock_bound=_campaign_gram_lock_bound(args.environment_model.density_model),
         control_effector_count=control_effector_count,
         dynamic_effector_count=length(args.dynamics_model.dynamic_effectors),
         montecarlo_samples=Int(samples)

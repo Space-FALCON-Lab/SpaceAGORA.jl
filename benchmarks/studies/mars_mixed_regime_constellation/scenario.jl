@@ -169,12 +169,10 @@ end
 # Companions trail their aerobraker by this along-track distance (ASSUMED), well
 # inside the 200 km range of the interlink.
 const COMPANION_TRAIL_M = 50e3
-# Laser link of an aerobraker-companion pair. 1 kW (ASSUMED): a small spacecraft's
-# bus can supply about that for a laser terminal; the example's 10 kW
-# (examples/targeted_40sat_sma_interlinks.jl) is for a larger bus. The magnification 100
-# is that example's default (ASSUMED). The force is magnification * power / c, 0.33 mN
-# at 1 kW, so about 7e-7 m/s^2 on the 461 kg spacecraft.
-const LINK_POWER_W = 1_000.0
+# Laser link of an aerobraker-companion pair: 10 kW and magnification 100, both ASSUMED,
+# as in examples/targeted_40sat_sma_interlinks.jl (the arm's spec, 2026-12-17). The force
+# is magnification * power / c, 3.3 mN, about 7e-6 m/s^2 on the 461 kg spacecraft.
+const LINK_POWER_W = 10_000.0
 const LINK_MAGNIFICATION = 100.0
 const LINK_RANGE_M = 200e3
 

@@ -436,6 +436,9 @@ export RhsEffectorDecision, RhsExecutionPlan
     # One periodic GNC clock of a run (SimulationCallbacks._run_clock_periodic_callback):
     # its callback's key, its period, its grid origin and next tick index, whether
     # a gated clock is idle (no tick pending), and its gate (`nothing` when ungated).
+    # The gate is `Any` because its `open` closure has a per-effector type; it is
+    # read only at a tick's scheduling and at atmosphere transitions, both rare
+    # next to the integration steps, so its dynamic dispatch stays off the per-step path.
     const PeriodicClockEntry = NamedTuple{(:key, :period_s, :origin, :index, :idle, :gate),
         Tuple{Symbol, Float64, Base.RefValue{Float64}, Base.RefValue{Int}, Base.RefValue{Bool}, Any}}
 

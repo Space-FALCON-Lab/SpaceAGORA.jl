@@ -142,4 +142,29 @@ end
             shutdown_process_pool!(hybrid)
         end
     end
+    @testset "campaign sizes a hybrid pool in workers" begin
+        SCamp = SpaceAGORA.SimulationCampaigns
+        pool = campaign_process_pool()
+        try
+            ensure_process_workers!(pool, 2; threads_per_worker=2)
+            # Native GRAM point density routes to the process pool.
+            features = SCamp.campaign_route_features(samples=4, density_family="gram_pt")
+            tuning = SpaceAGORA.ParallelProfiles.OuterRouteTuning(process_max_workers=8, memory_aware=false)
+            f = seed -> (seed^2, myid(), Threads.threadid(), time(), (sleep(0.3); time()))
+            r = SCamp._run_campaign_earned(f, collect(1:4), features, tuning; fail_fast=false)
+            # Four samples at two per worker need two workers, which the pool
+            # already holds: the warm-pool route runs, not the coordinator.
+            @test r.route === :process
+            @test sort!(unique(x.value[2] for x in r.samples)) == sort(pool.workers)
+            # Each worker ran its two samples at once.
+            for w in pool.workers
+                sp = [(x.value[4], x.value[5]) for x in r.samples if x.value[2] == w]
+                @test length(sp) == 2 && sp[1][1] < sp[2][2] && sp[2][1] < sp[1][2]
+            end
+            @test length(pool.workers) == 2
+        finally
+            shutdown_process_pool!(pool)
+            pool.threads_per_worker = 1
+        end
+    end
 end

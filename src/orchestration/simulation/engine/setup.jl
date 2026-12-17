@@ -964,12 +964,8 @@ end
     return false
 end
 
-@inline function _rhs_flat_has_batch_privileged_effector(dynamic_effectors::Tuple)::Bool
-    @inbounds for effector in dynamic_effectors
-        _rhs_flat_batch_privileged_effector(effector) && return true
-    end
-    return false
-end
+@inline _rhs_flat_has_batch_privileged_effector(dynamic_effectors::Tuple)::Bool =
+    _any_effector(_rhs_flat_batch_privileged_effector, dynamic_effectors)
 
 # Every effector in the stack is served by one of the flat route's serial
 # pre-passes: the batchable kernels (`_accumulate_nbody_flat_batch!`,
@@ -985,11 +981,9 @@ end
 # actually pre-passes.
 @inline function _rhs_all_prepass_effectors(dynamic_effectors::Tuple)::Bool
     isempty(dynamic_effectors) && return false
-    @inbounds for effector in dynamic_effectors
-        (_batchable_effector(effector) || _harmonics_prepass_effector(effector) ||
-         _aero_prepass_effector(effector)) || return false
+    return !_any_effector(dynamic_effectors) do effector
+        !(_batchable_effector(effector) || _harmonics_prepass_effector(effector) || _aero_prepass_effector(effector))
     end
-    return true
 end
 
 # Forces an effector decision to serial, preserving the mode/policy fields for
@@ -1332,6 +1326,20 @@ end
     return SimulationModel.ParallelPolicy.parse_thread_threshold_env("SPACEAGORA_INVSQ_FLAT_MIN_SATS", 8)
 end
 
+# The effector kinds that make a stack heavy and the range of its static costs,
+# peeled over the tuple like `_any_effector`: (nbody, aero, harmonics, min, max).
+@inline _effector_cost_summary(::Tuple{}, cost_ns_per_item_default::Float64) = (false, false, false, Inf, 0.0)
+@inline function _effector_cost_summary(effectors::Tuple, cost_ns_per_item_default::Float64)
+    effector = first(effectors)
+    rest = _effector_cost_summary(Base.tail(effectors), cost_ns_per_item_default)
+    cost = _rhs_effector_static_cost_ns(effector, cost_ns_per_item_default)
+    return (rest[1] || effector isa SimulationModel.NBodyGravityModel,
+        rest[2] || effector isa SimulationModel.AerodynamicCoefficientfM ||
+            effector isa SimulationModel.AerodynamicCoefficientMeshSurrogate,
+        rest[3] || effector isa SimulationModel.GravitationalHarmonicsModel,
+        min(rest[4], cost), max(rest[5], cost))
+end
+
 # cost_ns_per_item_default is passed in rather than read from the environment:
 # this runs inside _rhs_execution_plan_uncached, i.e. once per RHS call unless
 # the plan step cache is enabled, and the env reader allocates 432 bytes per
@@ -1341,23 +1349,8 @@ end
     heterogeneity_threshold::Float64,
     cost_ns_per_item_default::Float64
 )::Bool
-    has_nbody = false
-    has_aero = false
-    has_harmonics = false
-    min_cost = Inf
-    max_cost = 0.0
-    @inbounds for effector in dynamic_effectors
-        cost = _rhs_effector_static_cost_ns(effector, cost_ns_per_item_default)
-        min_cost = min(min_cost, cost)
-        max_cost = max(max_cost, cost)
-        if effector isa SimulationModel.NBodyGravityModel
-            has_nbody = true
-        elseif effector isa SimulationModel.AerodynamicCoefficientfM || effector isa SimulationModel.AerodynamicCoefficientMeshSurrogate
-            has_aero = true
-        elseif effector isa SimulationModel.GravitationalHarmonicsModel
-            has_harmonics = true
-        end
-    end
+    has_nbody, has_aero, has_harmonics, min_cost, max_cost =
+        _effector_cost_summary(dynamic_effectors, cost_ns_per_item_default)
     heterogeneity = max_cost / max(min_cost, 1.0)
     return has_nbody || has_aero || has_harmonics ||
         heterogeneity >= heterogeneity_threshold

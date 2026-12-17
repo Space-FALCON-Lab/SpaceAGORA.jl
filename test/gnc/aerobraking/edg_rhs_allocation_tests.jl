@@ -5,10 +5,12 @@
 # indexes at run time, so a controller type whose values are copied out of a
 # tuple (an immutable struct with reference fields) allocates on every read.
 module EDGRhsAllocationTests
-using Test, StaticArrays, SpaceAGORA
+using Test, StaticArrays, SpaceAGORA, OrdinaryDiffEq
+import .._edg_test_context
 const SM = SpaceAGORA.SimulationModel
 const SE = SpaceAGORA.SimulationEngine
 const CH = SM.ControlHooks
+const CB = SM.SimulationCallbacks
 
 function configuration(n; mission_time)
     planet = SM.make_no_gram_planet(:earth)
@@ -65,6 +67,16 @@ end
         @test values.μ == planet.μ && values.name == planet.name && values.g_ref == planet.g_ref
         @test @allocated(SM.EDGServices._planet_values(planet)) == 0
     end
+end
+
+@testset "Walking the dynamic effectors copies none of them" begin
+    planet = SM.Mars()
+    effectors = (SM.NBodyGravityModel(body_names=("Sun",), primary_body_name="Mars", planet=planet),
+        SM.InverseSquaredJ2GravityModel(), SM.AerodynamicCoefficientfM())
+    atmosphere(e) = SE._wrench_method_available(e) && SM.environment_requirements(e).atmosphere
+    @test SE._any_effector(atmosphere, effectors)
+    @test @allocated(SE._any_effector(atmosphere, effectors)) == 0
+    @test !SE._any_effector(atmosphere, effectors[1:2])
 end
 
 end

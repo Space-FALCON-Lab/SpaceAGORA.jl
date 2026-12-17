@@ -134,6 +134,14 @@ end
     end
 end
 
+# A callback that captures the run configuration carries its whole type, and
+# every callback set and solver signature built from it does too.
+@testset "the density callback does not carry the configuration type" begin
+    args = light_work_config(N_SATS)
+    affect! = CB.get_density_callback(N_SATS, args.dynamics_model.dynamic_effectors, args).affect!
+    @test !occursin("SimulationConfiguration", string(typeof(affect!)))
+end
+
 @testset "the staged density callback does not dispatch on a wide budget" begin
     args = light_work_config(N_SATS)
     u = SE.build_initial_conditions(args)

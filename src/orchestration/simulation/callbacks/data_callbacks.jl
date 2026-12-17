@@ -32,9 +32,9 @@ from a checkpoint file takes them from the file, as a battery's.
 function get_data_callbacks(num_sats::Int, args::SimulationConfiguration)
     sats = _data_store_spacecraft(args)
     isempty(sats) && return ()
-    spacecraft = args.dynamics_model.spacecraft
     function condition!(out, u, t, integrator)
         u = state_view(u, integrator.p)
+        spacecraft = integrator.p.args.dynamics_model.spacecraft
         @inbounds for (k, i) in enumerate(sats)
             bits = u.sc[i].data_stored_bits
             out[2k - 1] = bits

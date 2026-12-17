@@ -203,6 +203,20 @@ end
 
 end
 
+# A wrapped callback whose type embeds the whole callback set makes every
+# callback type in a run hold every other one, which multiplies compile time.
+struct _MarkerAffectA end
+(::_MarkerAffectA)(integrator)=nothing
+struct _MarkerAffectB end
+(::_MarkerAffectB)(integrator)=nothing
+@testset "Wrapped callbacks do not embed each other's types" begin
+ raw=CallbackSet(DiscreteCallback((u,t,i)->false,_MarkerAffectA()),DiscreteCallback((u,t,i)->false,_MarkerAffectB()))
+ wrapped=_edg_observe_heat_callbacks(raw,1)
+ wrapped_a=string(typeof(wrapped.discrete_callbacks[2]))
+ @test occursin("_MarkerAffectA",wrapped_a)
+ @test !occursin("_MarkerAffectB",wrapped_a)
+end
+
 @testset "Registered stop and pre-effect heat at equivalent roots" begin
 for lat in (0.,45.,60.), form in (:heat,:frame,:scaled), right in (false,true), mutate in (false,true)
  c=_edg_test_context(heat_load_limit_j_cm2=30.)

@@ -68,6 +68,8 @@ function _edg_observe_heat_callbacks(callbacks::CallbackSet, num_sats::Int)
     processed_t = Ref(-Inf)
     initializing = Ref(true)
     remaining_initializers = Ref(0)
+    # A plain count, so the closures below do not embed the callback types.
+    num_callbacks = length(callbacks.continuous_callbacks) + length(callbacks.discrete_callbacks)
     # A declared event can be a left-representable root. Preserve its identity
     # across later effects at the exact same time and unchanged position only.
     declared_events = Any[nothing for _ in 1:num_sats]
@@ -112,7 +114,7 @@ function _edg_observe_heat_callbacks(callbacks::CallbackSet, num_sats::Int)
         processed_t[] = Float64(t)
         fill!(declared_events, nothing)
         initializing[] = true
-        remaining_initializers[] = length(callbacks.continuous_callbacks) + length(callbacks.discrete_callbacks)
+        remaining_initializers[] = num_callbacks
         record_initial_side!(u,t,integrator)
         remaining_initializers[] == 0 && (initializing[] = false)
         return nothing

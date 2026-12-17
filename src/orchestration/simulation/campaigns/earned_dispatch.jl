@@ -338,7 +338,11 @@ function _run_campaign_earned(f, seeds::Vector, features::OuterRouteFeatures,
     candidates = outer_route_candidates(
         features; tuning=tuning, machine_class=ParallelProfiles._machine_parallel_class(),
         threads_available=nthreads > 1, parallel_enabled=true)
-    pool_cap = :process in candidates ? min(ParallelProfiles.effective_process_workers(features, tuning), n) : 0
+    # `pool_cap` counts worker processes. The route's limits count concurrent
+    # samples, and a hybrid pool runs `threads_per_worker` of them per worker.
+    slots_per_worker = campaign_process_pool().threads_per_worker
+    pool_cap = :process in candidates ?
+        cld(min(ParallelProfiles.effective_process_workers(features, tuning), n), slots_per_worker) : 0
     locals = min(n, nthreads)
     # Lock-bound native GRAM serializes its density calls across threads, so its
     # first sample already tells the earn check all it needs.

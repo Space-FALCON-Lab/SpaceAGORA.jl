@@ -17,6 +17,14 @@ struct EDGGeodeticBoundaryCondition{F}
 end
 (c::EDGGeodeticBoundaryCondition)(u,t,i) = c.condition(u,t,i)
 
+using ..SimulationModel.EDGServices: _edg_control_sat_state, _edg_control_pos_vel_mass
+
+# The inputs of the boundary side, read as `_edg_heat_boundary_distance` reads them.
+function _edg_pos_vel(u, idx)
+    pos, vel, _ = _edg_control_pos_vel_mass(_edg_control_sat_state(u, idx))
+    return pos, vel
+end
+
 function _edg_observer_distance(u, p, t, idx)
     u = state_view(u, p)
     value = _edg_heat_boundary_distance(u, p, Float64(t), idx)
@@ -125,15 +133,23 @@ function _edg_observe_heat_callbacks(callbacks::CallbackSet, num_sats::Int)
         # arbitrarily short excursions between nodes. Resolve every detected
         # crossing, including an entry and exit within the same accepted step.
         times = range(lo, now; length=11)
+        # One dense-output evaluation per node serves every spacecraft; the
+        # interpolant is a pure function of the time, so this is value-identical
+        # to evaluating it inside the spacecraft loop.
+        nodes = [t == now ? state_view(integrator) : integrator(t) for t in times]
+        env = integrator.p.args.environment_model
+        node_views = [state_view(u, integrator.p) for u in nodes]
         for idx in 1:num_sats
+            # A spacecraft clear of the boundary at every node has no sign
+            # change or zero to find, so the body below would do nothing.
+            all(u -> _edg_clears_heat_boundary(_edg_pos_vel(u, idx)[1], env), node_views) && continue
             left = first(times)
-            left_u = integrator(left)
+            left_u = first(nodes)
             # Already processed effects are reconciled by their wrappers.
             # Re-reading the raw left side would undo a registered left root
             # or replay the pre-mutation interpolation as a second transition.
             fl = _edg_observer_distance(left_u, integrator.p, left, idx)
-            for right in Iterators.drop(times, 1)
-                right_u = right == now ? state_view(integrator) : integrator(right)
+            for (right, right_u) in Iterators.drop(zip(times, nodes), 1)
                 fr = _edg_observer_distance(right_u, integrator.p, right, idx)
                 crossed = (fl < 0.0 && fr >= 0.0) || (fl > 0.0 && fr <= 0.0) ||
                     (fl == 0.0 && fr != 0.0)
@@ -174,7 +190,24 @@ function _edg_observe_heat_callbacks(callbacks::CallbackSet, num_sats::Int)
         processed_t[] = now
         return nothing
     end
-    function observe_mutated_side!(integrator, before_sides)
+    # The side of a spacecraft is a pure function of its inertial position and
+    # velocity and of the time, unless a declared event is pending for it (then
+    # `effect_side!` also maintains that event). A spacecraft whose position and
+    # velocity an effect leaves untouched therefore has the same side before and
+    # after it, and `observe_mutated_side!` would skip it. `snapshot` is the
+    # pre-effect state; the pre-effect side is computed from it only for a
+    # spacecraft the effect changed. Spacecraft with a pending declared event
+    # take the original path through `before_sides`, evaluated before the effect.
+    function pre_effect_sides(integrator)
+        sides = Vector{Union{Nothing,Bool}}(nothing, num_sats)
+        u = state_view(integrator)
+        for idx in 1:num_sats
+            declared_events[idx] === nothing && continue
+            sides[idx] = effect_side!(u, integrator.p, integrator.t, idx)
+        end
+        return sides
+    end
+    function observe_mutated_side!(integrator, before_sides, snapshot, t_before)
         if initializing[]
             record_initial_side!(state_view(integrator), integrator.t, integrator)
             return nothing
@@ -182,11 +215,18 @@ function _edg_observe_heat_callbacks(callbacks::CallbackSet, num_sats::Int)
         # The original effect may terminate or mutate u. Do not rescan its old
         # interpolation. Only reconcile a zero-time change of side using the
         # post-effect state; the original effect owns derivative invalidation.
+        before_u = state_view(snapshot, integrator.p)
         for idx in 1:num_sats
+            before = before_sides[idx]
+            if before === nothing
+                integrator.t == t_before &&
+                    _edg_pos_vel(state_view(integrator), idx) == _edg_pos_vel(before_u, idx) && continue
+                before = effect_side!(before_u, integrator.p, t_before, idx)
+            end
             inside = effect_side!(state_view(integrator), integrator.p, integrator.t, idx)
             # A no-op or a velocity-only mutation away from a declared/zero
             # boundary must not invent a side change.
-            inside == before_sides[idx] && continue
+            inside == before && continue
             _edg_reconcile_observed_heat!(state_view(integrator), integrator, integrator.t, integrator.t, idx, inside)
         end
         return nothing
@@ -204,10 +244,11 @@ function _edg_observe_heat_callbacks(callbacks::CallbackSet, num_sats::Int)
                     position=copy(CallbackServices._state_position_ii(state_view(integrator), marker.spacecraft_index)),
                     inside=tagged_side)
             end
-            before_sides = [effect_side!(state_view(integrator), integrator.p, integrator.t, idx)
-                for idx in 1:num_sats]
+            before_sides = pre_effect_sides(integrator)
+            snapshot = copy(integrator.u)
+            t_before = integrator.t
             result = effect!(integrator, args...)
-            observe_mutated_side!(integrator, before_sides)
+            observe_mutated_side!(integrator, before_sides, snapshot, t_before)
             return result
         end
     end

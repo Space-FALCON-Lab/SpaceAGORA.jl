@@ -395,4 +395,32 @@ end
  @test CB._edg_registered_boundary_side(marker,c.u,c.p,0.)===nothing
 end
 
+@testset "Clearance bound never skips a spacecraft that can be at or below EI" begin
+ c=linear_context();env=c.args.environment_model;planet=env.planet
+ ei=1e3*env.EI
+ cleared=0
+ for lat in (0.,30.,60.,89.9), lon in (0.,1.), alt in (ei-5e4,ei-2.,ei,ei+0.5,ei+1.5,ei+1e3,ei+1e5,ei+1e6)
+  pp=SimulationModel.Geodesy.geodetic_to_pp(deg2rad(lat),lon,alt,planet)
+  c.u.sc[1].pos .=pp;c.u.sc[1].vel .=0.
+  d=CH._edg_heat_boundary_distance(c.u,c.p,0.,1)
+  if CH._edg_clears_heat_boundary(c.u.sc[1].pos,env)
+   cleared+=1
+   @test d>0
+  end
+  alt<=ei+0.5 && @test !CH._edg_clears_heat_boundary(c.u.sc[1].pos,env)
+ end
+ @test cleared>0
+ @test !CH._edg_clears_heat_boundary([NaN,0.,0.],env)
+end
+
+@testset "Observer ignores a spacecraft that stays clear of EI" begin
+ c=linear_context(;inbound=true)
+ c.u.sc[1].pos[1]=c.args.environment_model.planet.Rp_e+5e5
+ c.u.sc[1].vel[1]=-1.
+ solve(ODEProblem(linear_rhs!,copy(c.u),(0.,40.),c.p),Tsit5();callback=_edg_observe_heat_callbacks(CallbackSet(),1),dtmax=.17)
+ @test c.state.heat_boundary_inside[1]===false
+ @test isnan(c.state.heat_boundary_entry_time_s[1])
+end
+
+
 end

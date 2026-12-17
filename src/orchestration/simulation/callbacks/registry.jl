@@ -54,7 +54,7 @@ using ..Sensors: SensorTruth, sensor_measure, sensor_requirements, initialize_se
 using ..SensorMounting: SensorMounting, mounted_sensors, reset_sensors!
 using ..ActuatorMounting: actuator_context
 using ..TerrainModels: AbstractTerrainModel, DEMTerrainModel, terrain_radius
-using ..ControlHooks: _edg_heat_states, _edg_heat_boundary_distance, _edg_heat_boundary_vertical_speed, _edg_reconcile_heat_boundary!
+using ..ControlHooks: _edg_heat_states, _edg_heat_boundary_distance, _edg_clears_heat_boundary, _edg_heat_boundary_vertical_speed, _edg_reconcile_heat_boundary!
 using ..GuidanceHooks: update_guidance!
 using ..NavigationHooks: update_navigation!
 using ..SimConfig: SimulationConfiguration, MissionOrbits

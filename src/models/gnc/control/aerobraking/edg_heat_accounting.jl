@@ -47,6 +47,18 @@ function _edg_heat_boundary_distance(u, p::ODEParams, t::Float64, i::Int)
     return Float64(rtolatlong(pos_pp, env.planet)[1]) - 1e3 * Float64(env.EI)
 end
 
+# True when the inertial position `pos` is provably above the EI surface, without
+# a frame transform. The geodetic altitude is at least norm(pos) - a, with `a`
+# the larger ellipsoid semi-axis: the nearest ellipsoid point lies within the
+# sphere of radius `a`, and a rotation preserves the norm. The 1 m margin covers
+# the Bowring altitude formula's error (sub-millimeter at these radii) and the
+# rounding of the norm. NaN fails the comparison, so it is never cleared.
+function _edg_clears_heat_boundary(pos, env)
+    planet = env.planet
+    a = max(Float64(planet.Rp_e), Float64(planet.Rp_p))
+    return norm(pos) - a - 1e3 * Float64(env.EI) - 1.0 > 0.0
+end
+
 # Crossing direction follows the same ellipsoid and time-dependent frame as
 # the heat boundary. Radial inertial velocity can have the opposite sign at
 # mid-latitudes and must not decide an omitted simultaneous geodetic event.

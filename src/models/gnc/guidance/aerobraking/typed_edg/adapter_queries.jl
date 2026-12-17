@@ -95,6 +95,21 @@ function _state_values(state)
     base = (;pos, vel, mass)
     return hasproperty(state, :heat_loads) ? merge(base, (heat_loads=Tuple(Float64.(state.heat_loads)),)) : base
 end
+# Kernels read one spacecraft per call (`u.sc[i]`), so an argument handed to a
+# kernel projects each spacecraft on access instead of copying all of them up
+# front; that keeps a tick O(1) per call rather than O(N). The view reads the
+# live state, so like a prediction context it expires when the call returns: a
+# provider that kept it would otherwise read state the solver has since changed.
+struct _ProjectedStates{S} <: AbstractVector{Any}
+    states::S
+    active::Base.RefValue{Bool}
+end
+Base.size(v::_ProjectedStates) = (length(v.states),)
+function Base.getindex(v::_ProjectedStates, i::Int)
+    v.active[] || throw(ArgumentError("An EDG kernel observation cannot be used after its call returns."))
+    return _state_values(v.states[i])
+end
+_kernel_observation(u, active=Ref(true)) = hasproperty(u, :sc) ? (sc=_ProjectedStates(u.sc, active),) : _state_values(u)
 _observation_values(u) = hasproperty(u, :sc) ? (sc=Tuple(_state_values(sc) for sc in u.sc),) : _state_values(u)
 
 _prediction_query(p, ::Val{:planet}) = _planet_values(p.args.environment_model.planet)
@@ -139,7 +154,7 @@ _edg_targeting_control_clock(p::AbstractPredictionContext) = _context_query(p, V
 _edg_in_drag_passage(p::AbstractPredictionContext, env)::Bool =
     isfinite(env.altitude_m) && isfinite(entry_altitude_m(p)) && env.altitude_m <= entry_altitude_m(p)
 
-function _project_argument(x, contexts, clock=nothing)
+function _project_argument(x, contexts, views, clock=nothing)
     if x isa ODEParams || x isa _RunServices
         context = _borrow_context(x isa ODEParams ? x : getfield(x, :params), clock)
         push!(contexts, context)
@@ -149,7 +164,9 @@ function _project_argument(x, contexts, clock=nothing)
     elseif x isa AbstractPlanet
         return _planet_values(x)
     elseif hasproperty(x, :sc) || (hasproperty(x, :pos) && hasproperty(x, :vel))
-        return _observation_values(x)
+        active = Ref(true)
+        push!(views, active)
+        return _kernel_observation(x, active)
     elseif x isa AbstractArray && !(x isa StaticArray)
         # Legacy helper arguments are copied before crossing the package boundary.
         return copy(x)
@@ -167,13 +184,17 @@ end
 function _invoke_kernel(name::Symbol, args...; kwargs...)
     extension = require_provider()
     contexts = AbstractPredictionContext[]
+    views = Base.RefValue{Bool}[]
     clock = _call_clock(args)
     try
-        projected = map(x -> _project_argument(x, contexts, clock), args)
+        projected = map(x -> _project_argument(x, contexts, views, clock), args)
         return extension.call_kernel(name, projected...; kwargs...)
     finally
         for context in contexts
             getfield(context, :active)[] = false
+        end
+        for active in views
+            active[] = false
         end
     end
 end

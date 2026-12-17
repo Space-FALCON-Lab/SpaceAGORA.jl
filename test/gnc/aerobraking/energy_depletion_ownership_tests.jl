@@ -60,6 +60,20 @@ decision(x, t=0.0, i=1; links=x.control.aoa_effector.controlled_panel_links) =
     @test isempty(EDGOwnershipChecks.runtime_violations(A, P, gnc_modules))
     # The provider route accepts only the two decisions.
     @test_throws ArgumentError P._invoke_kernel(:_edg_base_alpha)
+    # A kernel observation reads live state lazily, so it expires with the call
+    # like a prediction context: _invoke_kernel flips every view it handed out.
+    u = (sc=[(pos=[1.0, 2.0, 3.0], vel=[4.0, 5.0, 6.0], mass=7.0)],)
+    contexts, views = P.AbstractPredictionContext[], Base.RefValue{Bool}[]
+    observation = P._project_argument(u, contexts, views)
+    @test observation.sc isa AbstractVector && length(observation.sc) == 1
+    @test observation.sc[1].pos == [1.0, 2.0, 3.0] && observation.sc[1].mass == 7.0
+    u.sc[1].pos[1] = 9.0
+    @test observation.sc[1].pos[1] == 9.0  # lazy: it reads the state at access
+    @test length(views) == 1 && isempty(contexts)
+    views[1][] = false
+    @test_throws ArgumentError observation.sc[1]
+    @test occursin("for active in views\n            active[] = false",
+        read(joinpath(pkgdir(S), "src/models/gnc/guidance/aerobraking/typed_edg/adapter_queries.jl"), String))
     @test !isdefined(A, :ControlHooks)
     @test !isdefined(A, :SolarPanelAngleOfAttackControlModel)
     @test !isdefined(A, :_apply_solar_panel_aoa!)

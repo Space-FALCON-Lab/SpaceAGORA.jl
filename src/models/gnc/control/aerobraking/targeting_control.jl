@@ -42,8 +42,13 @@ guidance-selected mode and drives the panel angle-of-attack effector under
 the configured heat and structural limits. Holds the shared
 [`AerobrakingEnergyDepletionConfig`](@ref) / [`AerobrakingEnergyDepletionState`](@ref)
 and a [`SolarPanelAngleOfAttackControlModel`](@ref).
+
+The type is mutable although nothing assigns its fields. The run reads control
+effectors out of a heterogeneous tuple by a run-time index every right-hand-side
+evaluation, and an immutable struct with reference fields is copied into a new heap
+object by each such read; a mutable one is read as a pointer.
 """
-struct AerobrakingEnergyDepletionControlModel <: AbstractControlEffectorModel
+mutable struct AerobrakingEnergyDepletionControlModel <: AbstractControlEffectorModel
     config::AerobrakingEnergyDepletionConfig
     state::AerobrakingEnergyDepletionState
     aoa_effector::SolarPanelAngleOfAttackControlModel

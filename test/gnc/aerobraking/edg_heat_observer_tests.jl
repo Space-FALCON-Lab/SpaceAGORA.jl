@@ -255,6 +255,7 @@ mutable struct ObserverWitness{P,F}
  derivative_changed::Bool
 end
 (w::ObserverWitness)(t)=w.trajectory(t)
+(w::ObserverWitness)(buffer,t)=copyto!(buffer,w.trajectory(t))
 CB.DiffEqBase.derivative_discontinuity!(w::ObserverWitness, value::Bool)=(w.derivative_changed=value)
 function witness(c,trajectory,raw)
  w=ObserverWitness(c.p,trajectory,trajectory(0.),0.,0.,false)
@@ -417,14 +418,14 @@ end
   pp=SimulationModel.Geodesy.geodetic_to_pp(deg2rad(lat),lon,alt,planet)
   c.u.sc[1].pos .=pp;c.u.sc[1].vel .=0.
   d=CH._edg_heat_boundary_distance(c.u,c.p,0.,1)
-  if CH._edg_clears_heat_boundary(c.u.sc[1].pos,env)
+  if CH._edg_clears_heat_boundary(c.u.sc[1].pos,c.p)
    cleared+=1
    @test d>0
   end
-  alt<=ei+0.5 && @test !CH._edg_clears_heat_boundary(c.u.sc[1].pos,env)
+  alt<=ei+0.5 && @test !CH._edg_clears_heat_boundary(c.u.sc[1].pos,c.p)
  end
  @test cleared>0
- @test !CH._edg_clears_heat_boundary([NaN,0.,0.],env)
+ @test !CH._edg_clears_heat_boundary([NaN,0.,0.],c.p)
 end
 
 @testset "Observer ignores a spacecraft that stays clear of EI" begin

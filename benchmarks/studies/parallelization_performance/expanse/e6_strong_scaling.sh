@@ -39,7 +39,7 @@ PROCS_HIGH="${PROCS_HIGH:-5}"
 WARMUP="${WARMUP:-1}"; TIMED_LOW="${TIMED_LOW:-2}"; TIMED_HIGH="${TIMED_HIGH:-3}"
 MODE="${MODE:-policy}"
 P=benchmarks/studies/parallelization_performance/expanse
-ENV_DIR="${ENV_DIR:-$P/env}"   # built by setup_env.sh
+ENV_DIR="${ENV_DIR:-data/mars_study_env}"   # built by the Mars study setup_env.sh (same pins); under data/ so expanse.sh sync never prunes it
 CSV_OUT="$OUT/e6_solves.csv"
 
 export SPACEAGORA_GRAM_WIND_MODE=nominal OPENBLAS_NUM_THREADS=1 SPACEAGORA_SAVE_BUNDLE=0

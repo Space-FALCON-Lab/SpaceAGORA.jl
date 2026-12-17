@@ -196,6 +196,8 @@ function _warm_gram_pool_model!(
         EnvironmentModels._gram_core_density_state(
             model.core, 1.0e5, 0.0, 0.0, 0.0, true, model.instance_lock, 200.0
         )
+        # The instance is not shared with other threads yet, so no lock is needed here.
+        model.first_update_pending[] = false
     catch
         # Non-fatal: see docstring.
     end

@@ -1407,23 +1407,48 @@ function _spin_barrier_tuner_reset!(t::SimulationModel.SpinBarrierTuner, enabled
     return nothing
 end
 
-# The arm the last auto solve in this process settled on. A solve is only about
-# a thousand RHS calls, so one that began on the off arm spent most of them
-# there; the next starts where the last ended, and the probe corrects it if the
-# workload changed. The first solve still starts off.
-const _SPIN_BARRIER_LAST_ARM = Ref(false)
+# What the last auto solve in this process settled on, carried to the next solve
+# of the same workload: its arm, and the reprobe schedule (period, calls) if it
+# ended between probes, else nothing. A solve is only about a thousand RHS
+# calls, so one that began on the off arm spent most of them there, and one that
+# probed the losing arm every solve paid ~1 s per solve where that arm is 15x
+# slower (4096 spacecraft). The challenger is instead probed every `period` RHS
+# calls of the process. A solve that ended mid-probe carries no schedule and
+# probes again from the start.
+#
+# The winner depends on the spacecraft count and the inner thread budget, and the
+# backoff grows to _SPIN_REPROBE_MAX calls, so a different `key` starts over
+# (off, probing), as the first solve does. The slot is written by every finishing
+# solve, so it is read and written whole under a lock.
+const _SPIN_BARRIER_CARRY = Ref{Union{Nothing, @NamedTuple{key::Tuple{Int, Int}, arm::Bool,
+    schedule::Union{Nothing, Tuple{Int, Int}}}}}(nothing)
+const _SPIN_BARRIER_CARRY_LOCK = ReentrantLock()
 
-function _spin_barrier_start_solve!(p, t::SimulationModel.SpinBarrierTuner, enabled::Bool)::Nothing
+_spin_barrier_workload_key(p)::Tuple{Int, Int} =
+    (length(p.args.dynamics_model.spacecraft),
+     SimulationModel.ParallelPolicy.effective_inner_thread_budget())
+
+function _spin_barrier_start_solve!(p, t::SimulationModel.SpinBarrierTuner, enabled::Bool,
+                                    key::Tuple{Int, Int})::Nothing
     _spin_barrier_tuner_reset!(t, enabled)
-    if enabled && _SPIN_BARRIER_LAST_ARM[]
-        t.incumbent = true
-        _spin_barrier_set_arm!(p, t, true)
+    carry = @lock _SPIN_BARRIER_CARRY_LOCK _SPIN_BARRIER_CARRY[]
+    if enabled && carry !== nothing && carry.key == key
+        if carry.arm
+            t.incumbent = true
+            _spin_barrier_set_arm!(p, t, true)
+        end
+        if carry.schedule !== nothing
+            t.probing = false
+            t.period, t.calls = carry.schedule
+        end
     end
     return nothing
 end
 
-function _spin_barrier_finish_solve!(t::SimulationModel.SpinBarrierTuner)::Nothing
-    t.enabled && (_SPIN_BARRIER_LAST_ARM[] = t.incumbent)
+function _spin_barrier_finish_solve!(t::SimulationModel.SpinBarrierTuner, key::Tuple{Int, Int})::Nothing
+    t.enabled || return nothing
+    carry = (; key, arm=t.incumbent, schedule=t.probing ? nothing : (t.period, t.calls))
+    @lock _SPIN_BARRIER_CARRY_LOCK (_SPIN_BARRIER_CARRY[] = carry)
     return nothing
 end
 

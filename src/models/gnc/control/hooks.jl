@@ -17,7 +17,6 @@ module ControlHooks
     using ..ActuatorMounting: mounted_actuators
     using ..CommandTypes: PropulsiveManeuverCommand, PropulsiveBurnPlan
     using ..GuidanceModels: RPOPlan, RPOPlanBuffer
-    using ..GravityEffectors: aerobraking_gravity_force_ii
     using ..AerodynamicEffectors: aerodynamic_coefficient_fM
     import ..GuidanceHooks: _accepted_campaign_request
     using ..GuidanceHooks: AerobrakingEnergyDepletionConfig, AerobrakingEnergyDepletionState, AerobrakingEnergyDepletionGuidanceModel

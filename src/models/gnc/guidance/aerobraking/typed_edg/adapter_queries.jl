@@ -126,8 +126,7 @@ _prediction_query(p, ::Val{:ephemeris_time}, t) = _edg_ephemeris_time(p, t)
 _prediction_query(p, ::Val{:frame}, t) = SMatrix{3,3,Float64}(_edg_planet_frame_lpi(p, t))
 _prediction_query(p, ::Val{:gravity}, r, v, mass, t) = _edg_prediction_gravity_query(p, r, v, mass, t)
 function _prediction_query(p, ::Val{:frame_state}, r, v, t)
-    env = p.args.environment_model
-    return r_intor_p!(r, v, env.planet, _edg_ephemeris_time(p, t), env.ephemerides_model)
+    return _edg_planet_fixed_state(p, r, v, t)
 end
 function _prediction_query(p, ::Val{:scale_height})
     density_model = p.args.environment_model.density_model
@@ -208,9 +207,7 @@ function _edg_prediction_gravity_query(
     t_abs::Float64,
 )
     planet = p.args.environment_model.planet
-    ephemerides_model = p.args.environment_model.ephemerides_model
-    et = _edg_ephemeris_time(p, t_abs)
-    pos_pp, _ = r_intor_p!(r, v, planet, et, ephemerides_model)
+    pos_pp, _ = _edg_planet_fixed_state(p, r, v, t_abs)
     dynamic_effectors = p.args.dynamics_model.dynamic_effectors
     use_j2 = any(nameof(typeof(effector)) == :InverseSquaredJ2GravityModel for effector in dynamic_effectors)
     acceleration_ii = if use_j2

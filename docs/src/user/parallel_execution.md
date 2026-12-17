@@ -171,23 +171,26 @@ dispatching, for example with `remotecall_wait` on the ids that
 
 ### GRAM atmosphere models in threaded campaigns
 
-By default SpaceAGORA serializes native GRAM calls through one process-wide
-lock, so threaded Monte Carlo samples that all query GRAM wait on that one lock
-however many threads are available. When every sample builds its own
-`GRAMAtmosphereModel` (or receives its own `deepcopy`), set:
+By default SpaceAGORA serializes native GRAM calls on each model instance
+only, so threaded Monte Carlo samples that build their own
+`GRAMAtmosphereModel` (or receive their own `deepcopy`) are not held behind one
+lock. This rests on the same premise as the isolated-pool batch path
+(`SPACEAGORA_GRAM_ISOLATED_POOL`): distinct GRAM model instances may run
+concurrently as long as each single instance is serialized. An instance's first
+update, which runs GRAM's one-time initialization, still takes the process-wide
+lock. To serialize every native call through that one lock instead, set:
 
 ```bash
-export SPACEAGORA_GRAM_LOCK_SCOPE=model
+export SPACEAGORA_GRAM_LOCK_SCOPE=global
 ```
 
-SpaceAGORA then serializes calls on each model instance against that instance
-only, so samples with separate instances are not held behind one lock. This
-rests on the same premise as the isolated-pool batch path
-(`SPACEAGORA_GRAM_ISOLATED_POOL`): distinct GRAM model instances may run
-concurrently as long as each single instance is serialized. Do not enable it
-when several threads share one model instance; the default `global` scope is
-always safe. Process-based campaigns (separate workers started with
-`addprocs`) do not need this setting, since each process has its own lock.
+With per-instance locks the campaign router no longer forces native GRAM
+campaigns onto processes when the library allows concurrent instances; it
+chooses between threads and processes like any other Monte Carlo workload.
+`SPACEAGORA_GRAM_LOCK_SCOPE=global` restores the process-only route.
+
+Process-based campaigns (separate workers started with
+`addprocs`) each have their own lock and are unaffected.
 
 ### Automatic native GRAM pooling and wind histories
 

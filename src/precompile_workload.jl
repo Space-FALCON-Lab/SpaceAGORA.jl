@@ -209,6 +209,8 @@ function _reset_process_local_state!()::Nothing
         empty!(SE._rhs_calib_solve_honoured)
     end
     SE._SINGLE_THREAD_NOTED[] = false
+    # The spin-barrier arm and reprobe schedule the workload's solve settled on.
+    @lock SE._SPIN_BARRIER_CARRY_LOCK (SE._SPIN_BARRIER_CARRY[] = nothing)
     SE._clear_ephemeris_reuse_cache!()
     # Keyed by the planet's `objectid`, which means nothing in another process.
     PE = SimulationModel.DynamicEffectors.PerturbationEffectors

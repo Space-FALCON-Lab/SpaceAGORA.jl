@@ -233,7 +233,7 @@ function _gram_track_cache_refresh!(
                 t_k = t + x * dt_segment
                 et_k = p.shared_buffers.et_start[] + t_k
                 pos_k = pos + vel * (t_k - t)
-                rp_k, _ = r_intor_p!(pos_k, vel, planet, et_k, ephemerides_model)
+                rp_k, _ = _planet_fixed_state_at_et(pos_k, vel, planet, ephemerides_model, p.shared_buffers, et_k)
                 alt_k, lat_k, lon_k = rtolatlong(rp_k, planet, ephemerides_model)
                 cache.times[k] = t_k
                 cache.alts[k] = alt_k

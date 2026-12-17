@@ -31,6 +31,23 @@ const _SPICE_POSITION_KM_TO_M = 1.0e3
 const _EARTH_HIGH_PREC_BODY_FIXED_FRAME = "ITRF93"
 const _EARTH_FALLBACK_BODY_FIXED_FRAME = "IAU_EARTH"
 
+# Process-wide counts of the SPICE calls made by `spice_position_j2000_m` and
+# `ephemerides_frame_lpi(::SpiceEphemeridesModel, ...)`, the two entry points
+# that run outside the ephemeris tables. Table builds use them too, so a run
+# resets the counts once its tables exist (`reset_direct_spice_call_counts!`),
+# and a read afterward counts what the solve itself sent to SPICE. Shared by
+# concurrent runs in one process, so use it as a single-run diagnostic.
+const _DIRECT_SPKPOS_CALLS = Base.Threads.Atomic{Int}(0)
+const _DIRECT_PXFORM_CALLS = Base.Threads.Atomic{Int}(0)
+
+direct_spice_call_counts() = (spkpos=_DIRECT_SPKPOS_CALLS[], pxform=_DIRECT_PXFORM_CALLS[])
+
+function reset_direct_spice_call_counts!()
+    Base.Threads.atomic_xchg!(_DIRECT_SPKPOS_CALLS, 0)
+    Base.Threads.atomic_xchg!(_DIRECT_PXFORM_CALLS, 0)
+    return nothing
+end
+
 @inline function _spice_position_j2000_m_unlocked(
     target::AbstractString,
     et::Float64,
@@ -45,6 +62,7 @@ end
     et::Float64,
     observer::AbstractString
 )::SVector{3, Float64}
+    Base.Threads.atomic_add!(_DIRECT_SPKPOS_CALLS, 1)
     return lock(tracked_lock(:spice_ephemeris)) do
         _spice_position_j2000_m_unlocked(target, et, observer)
     end
@@ -125,6 +143,7 @@ const _IAU_BODY_FIXED_FRAMES = Dict{String, String}(
 end
 
 function _spice_planet_frame_lpi(planet, et::Float64)::SMatrix{3, 3, Float64}
+    Base.Threads.atomic_add!(_DIRECT_PXFORM_CALLS, 1)
     return lock(tracked_lock(:spice_frame)) do
         if planet.name == "Earth"
             try

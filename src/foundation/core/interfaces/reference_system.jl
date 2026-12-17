@@ -64,7 +64,12 @@ end
     return planet.name == "Moon" ? "MOON_PA_DE421" : (planet.name == "Earth" ? _EARTH_HIGH_PREC_BODY_FIXED_FRAME : "IAU_" * uppercase(planet.name))
 end
 
+# Process-wide count of `sxform` calls; see `direct_spice_call_counts` in
+# EphemeridesModels for how it is read alongside the pxform and spkpos counts.
+const _DIRECT_SXFORM_CALLS = Base.Threads.Atomic{Int}(0)
+
 @inline function _body_fixed_state_xform(from_frame::String, to_frame::String, et::Float64)::SMatrix{6, 6, Float64}
+    Base.Threads.atomic_add!(_DIRECT_SXFORM_CALLS, 1)
     return lock(_spice_frame_lock()) do
         SMatrix{6, 6, Float64}(sxform(from_frame, to_frame, et))
     end

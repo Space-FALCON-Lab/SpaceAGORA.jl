@@ -135,10 +135,10 @@ end
 end
 
 # Altitude, latitude and longitude of spacecraft `i` over the planet at `et`.
-@inline function _planet_lla(u, i::Int, planet, et, ephemerides_model)
+@inline function _planet_lla(u, i::Int, planet, et, ephemerides_model, shared)
     pos = CallbackServices._state_position_ii(u, i)
     vel = CallbackServices._state_velocity_ii(u, i)
-    rp, _ = r_intor_p!(pos, vel, planet, et, ephemerides_model)
+    rp, _ = _planet_fixed_state_at_et(pos, vel, planet, ephemerides_model, shared, et)
     return rtolatlong(rp, planet, ephemerides_model)
 end
 
@@ -148,7 +148,7 @@ end
     ephemerides_model = integrator.p.args.environment_model.ephemerides_model
     altitudes = Vector{Float64}(undef, num_sats)
     @inbounds for i in 1:num_sats
-        altitudes[i] = _planet_lla(u, i, planet, et, ephemerides_model)[1]
+        altitudes[i] = _planet_lla(u, i, planet, et, ephemerides_model, integrator.p.shared_buffers)[1]
     end
     return altitudes
 end
@@ -159,7 +159,7 @@ end
     ephemerides_model = integrator.p.args.environment_model.ephemerides_model
     latitudes_deg = Vector{Float64}(undef, num_sats)
     @inbounds for i in 1:num_sats
-        latitudes_deg[i] = rad2deg(_planet_lla(u, i, planet, et, ephemerides_model)[2])
+        latitudes_deg[i] = rad2deg(_planet_lla(u, i, planet, et, ephemerides_model, integrator.p.shared_buffers)[2])
     end
     return latitudes_deg
 end
@@ -170,7 +170,7 @@ end
     ephemerides_model = integrator.p.args.environment_model.ephemerides_model
     longitudes_deg = Vector{Float64}(undef, num_sats)
     @inbounds for i in 1:num_sats
-        longitudes_deg[i] = rad2deg(_planet_lla(u, i, planet, et, ephemerides_model)[3])
+        longitudes_deg[i] = rad2deg(_planet_lla(u, i, planet, et, ephemerides_model, integrator.p.shared_buffers)[3])
     end
     return longitudes_deg
 end
@@ -276,7 +276,7 @@ end
 @inline function _save_sun_direction(u, t, integrator)
     environment = integrator.p.args.environment_model
     et = integrator.p.shared_buffers.et_start[] + Float64(t)
-    direction = ephemerides_sun_ii(environment.ephemerides_model, environment.planet, et)
+    direction = _sun_direction_at_et(environment.planet, environment.ephemerides_model, integrator.p.shared_buffers, et)
     return direction === nothing ? SVector{3, Float64}(NaN, NaN, NaN) : direction
 end
 

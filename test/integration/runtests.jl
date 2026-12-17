@@ -883,6 +883,7 @@ using ..SimulationModel
 using ..SimulationModel.Geodesy: geodetic_altitude, ellipsoid_surface_radius, radius_for_geodetic_altitude
 using ..SimulationModel.AbstractTypes: AbstractGuidanceModel
 using ..SimulationModel.EphemeridesModels: ephemerides_frame_lpi
+using ..SimulationModel.EphemerisTables: _planet_lpi_at_et
 using ComponentArrays
 using LinearAlgebra
 using StaticArrays

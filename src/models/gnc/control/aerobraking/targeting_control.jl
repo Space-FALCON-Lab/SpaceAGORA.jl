@@ -1,7 +1,8 @@
 using ..EDGAlgorithms
 using ..EDGServices: _edg_control_sat_state,
     _edg_control_pos_vel_mass,
-    _edg_ephemeris_time
+    _edg_ephemeris_time,
+    _edg_planet_fixed_state
 
 """
     SolarPanelAngleOfAttackControlModel(; controlled_panel_links=(2, 3))

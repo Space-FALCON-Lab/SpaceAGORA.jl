@@ -43,7 +43,7 @@ function _edg_heat_boundary_distance(u, p::ODEParams, t::Float64, i::Int)
     sc = _edg_control_sat_state(u, i)
     pos, vel, _ = _edg_control_pos_vel_mass(sc)
     env = p.args.environment_model
-    pos_pp, _ = r_intor_p!(pos, vel, env.planet, _edg_ephemeris_time(p, t), env.ephemerides_model)
+    pos_pp, _ = _edg_planet_fixed_state(p, pos, vel, t)
     return Float64(rtolatlong(pos_pp, env.planet)[1]) - 1e3 * Float64(env.EI)
 end
 
@@ -66,7 +66,7 @@ function _edg_heat_boundary_vertical_speed(u, p::ODEParams, t::Float64, i::Int)
     sc = _edg_control_sat_state(u, i)
     pos, vel, _ = _edg_control_pos_vel_mass(sc)
     env = p.args.environment_model
-    pos_pp, vel_pp = r_intor_p!(pos, vel, env.planet, _edg_ephemeris_time(p, t), env.ephemerides_model)
+    pos_pp, vel_pp = _edg_planet_fixed_state(p, pos, vel, t)
     down, _, _ = latlongtoNED(rtolatlong(pos_pp, env.planet))
     vertical_speed = -dot(down, vel_pp)
     # Rotation and transport cancellation leave machine-level residue for a

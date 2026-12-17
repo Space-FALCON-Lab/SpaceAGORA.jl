@@ -218,10 +218,11 @@ end
     x.u.sc[1].pos .= [3.0e6,1.0e6,1.2e6]
     r=SVector{3,Float64}(x.u.sc[1].pos);v=SVector{3,Float64}(x.u.sc[1].vel)
     env=P._edg_targeting_prediction_environment(x.p,r,v,7.)
-    @test length(x.events)==3
-    @test x.events[1:2]==[(:frame,12352.),(:frame,12352.)]
+    # One frame lookup serves the planet-fixed state and the returned frame.
+    @test length(x.events)==2
+    @test x.events[1]==(:frame,12352.)
     lla=S.FrameTransforms.rtolatlong(r,x.args.environment_model.planet)
-    @test x.events[3]==(:density,lla[1],lla[2],lla[3],7.,true)
+    @test x.events[2]==(:density,lla[1],lla[2],lla[3],7.,true)
     lat,lon=lla[2:3]
     east=SVector(-sin(lon),cos(lon),0.)
     north=SVector(-sin(lat)*cos(lon),-sin(lat)*sin(lon),cos(lat))

@@ -3,8 +3,9 @@
 module EDGServices
 using ..ConfigTypes: ODEParams
 using ..EnvironmentModels: getDensity, _environment_wind
-using ..EphemeridesModels: ephemerides_frame_lpi
-using ..FrameTransforms: r_intor_p!, rtolatlong, latlongtoNED, rvtoorbitalelement
+using ..EphemerisTables: _planet_lpi_at_et, _planet_fixed_state_at_et,
+    _planet_relative_state
+using ..FrameTransforms: rtolatlong, latlongtoNED, rvtoorbitalelement
 using LinearAlgebra, StaticArrays
 
 @inline function _edg_control_sat_state(u, spacecraft_index::Int)
@@ -23,8 +24,7 @@ function _edg_environment_state(p::ODEParams, u, t::Float64, spacecraft_index::I
     pos, vel, _ = _edg_control_pos_vel_mass(sc)
     args = p.args
     planet = args.environment_model.planet
-    et = _edg_ephemeris_time(p, t)
-    pos_pp, vel_pp = r_intor_p!(pos, vel, planet, et, args.environment_model.ephemerides_model)
+    pos_pp, vel_pp = _edg_planet_fixed_state(p, pos, vel, t)
     lla = rtolatlong(pos_pp, planet)
     rho, temperature, wind = getDensity(args.environment_model.density_model, lla[1], lla[2], lla[3], t, args.environment_model.wind, p)
     wind = _environment_wind(args.environment_model.wind, wind)
@@ -66,15 +66,21 @@ end
 function _edg_planet_frame_lpi(p::ODEParams, t_abs::Float64)
     planet = p.args.environment_model.planet
     ephemerides_model = p.args.environment_model.ephemerides_model
-    return ephemerides_frame_lpi(ephemerides_model, planet, _edg_ephemeris_time(p, t_abs))
+    return _planet_lpi_at_et(planet, ephemerides_model, p.shared_buffers, _edg_ephemeris_time(p, t_abs))
+end
+
+# Planet-fixed state of an inertial one, from the frame table the dynamics read
+# (see `_planet_fixed_state_at_et`), so a prediction and the right-hand side agree.
+function _edg_planet_fixed_state(p::ODEParams, r::SVector{3, Float64}, v::SVector{3, Float64}, t_abs::Float64)
+    environment = p.args.environment_model
+    return _planet_fixed_state_at_et(r, v, environment.planet, environment.ephemerides_model,
+        p.shared_buffers, _edg_ephemeris_time(p, t_abs))
 end
 
 function _edg_targeting_prediction_environment(p::ODEParams, r::SVector{3, Float64}, v::SVector{3, Float64}, t_abs::Float64)
     planet = p.args.environment_model.planet
-    ephemerides_model = p.args.environment_model.ephemerides_model
-    et = _edg_ephemeris_time(p, t_abs)
     l_pi = _edg_planet_frame_lpi(p, t_abs)
-    pos_pp, vel_pp = r_intor_p!(r, v, planet, et, ephemerides_model)
+    pos_pp, vel_pp = _planet_relative_state(r, v, planet, l_pi)
     lla = rtolatlong(pos_pp, planet)
     rho, temperature, wind = getDensity(
         p.args.environment_model.density_model,

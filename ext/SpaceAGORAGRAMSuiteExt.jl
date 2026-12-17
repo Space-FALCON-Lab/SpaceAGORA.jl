@@ -22,25 +22,64 @@ include(joinpath("SpaceAGORAGRAMSuiteExt", "gram_near_surface_atmosphere.jl"))
 # by call site rather than by density-model family.
 @inline _tl(site::Symbol) = RS.tracked_lock(site)
 
-# Lock used to serialize native GRAM calls for this model instance. With the
-# default global scope every call in the process contends on GRAM_LOCK; with
-# SPACEAGORA_GRAM_LOCK_SCOPE=model only calls on the same wrapper instance
-# serialize, so per-sample/per-worker model copies evaluate concurrently
-# (the same instance-isolation premise as the isolated-pool batch path).
+# Lock used to serialize native GRAM calls for this model instance. With
+# SPACEAGORA_GRAM_LOCK_SCOPE=global every call in the process contends on
+# GRAM_LOCK; with the default model scope only calls on the same wrapper
+# instance serialize, so per-sample/per-worker model copies evaluate
+# concurrently (the same instance-isolation premise as the isolated-pool batch
+# path).
 #
-# Return type is left unannotated because the two branches now differ: the
-# global branch hands back a tracked view of the shared lock, the per-model
-# branch the instance's own `ReentrantLock`. GRAMSuite's `lock_obj` keyword is
-# untyped and reaches it through `lock(f, l)`, so both work; the small Union
-# splits at the call site.
+# Until an instance has completed its first native update since construction or
+# reseed, its calls go through a `_FirstUpdateGate`: that update runs GRAM's
+# one-time initialization, which on Earth reaches CSPICE (see
+# `_gram_walk_sample`), and CSPICE is not thread-safe.
+#
+# The gate decides, and clears the flag, while holding the process-wide lock, so
+# on a model shared by several threads no caller can take the instance lock
+# while an earlier caller is still waiting for the process-wide one. It never
+# holds both locks: the ephemeris hook takes the global lock while an instance
+# lock is held, so a global -> instance order could deadlock. A gate obtained
+# before the flag was cleared and locked afterwards falls through to the scoped
+# lock.
+#
+# The scoped lock's type differs by branch: the global branch is a tracked view
+# of the shared lock, the per-model branch the instance's own `ReentrantLock`.
+# GRAMSuite's `lock_obj` keyword is untyped and reaches it through `lock(f, l)`,
+# so every kind works; the small Union splits at the call site.
 #
 # Per-model occupancy is deliberately NOT recorded: those calls do not contend
 # on the shared lock at all, which is the entire point of that mode, so their
 # absence from the shared counters is the correct reading. What is lost is the
 # per-instance duty cycle, which needs its own counters if that mode is ever
 # measured rather than merely offered.
+struct _FirstUpdateGate{M}
+    model::M
+    clears::Bool # whether the call guarded by this gate is a native update
+end
+
+@inline _gram_scoped_lock(model::EM.GRAMAtmosphereModel) =
+    (EM._gram_lock_scope() === :model && EM._gram_concurrent_instances_safe(model)) ? model.instance_lock : _tl(:gram_density)
+
+function Base.lock(f, gate::_FirstUpdateGate)
+    model = gate.model
+    ran, result = lock(_tl(:gram_setup)) do
+        model.first_update_pending[] || return (false, nothing)
+        value = f()
+        # Only after a normal return, so a failed first update keeps the guard.
+        gate.clears && (model.first_update_pending[] = false)
+        return (true, value)
+    end
+    return ran ? result : lock(f, _gram_scoped_lock(model))
+end
+
+# For calls that do not run a native update (winds, last state, reseed).
 @inline function _gram_call_lock(model::EM.GRAMAtmosphereModel)
-    return (EM._gram_lock_scope() === :model && EM._gram_concurrent_instances_safe(model)) ? model.instance_lock : _tl(:gram_density)
+    return model.first_update_pending[] ? _FirstUpdateGate(model, false) : _gram_scoped_lock(model)
+end
+
+# For the calls that run a native update, the only ones that may clear the flag.
+@inline function _gram_update_lock(model::EM.GRAMAtmosphereModel)
+    return model.first_update_pending[] ? _FirstUpdateGate(model, true) : _gram_scoped_lock(model)
 end
 
 function __init__()
@@ -505,6 +544,7 @@ function EM.reset_density_model_history!(model::EM.GRAMAtmosphereModel)::Bool
         set_seed! = Base.invokelatest(getfield, gram, :set_seed!)
         Base.invokelatest(set_seed!, core.gram_atmosphere, seed)
     end
+    model.first_update_pending[] = true
     return true
 end
 
@@ -733,7 +773,7 @@ end
     wind::Bool
 )::Tuple{Float64, Float64, SVector{3, Float64}}
     h_gram = max(h, -30.0)
-    return GRAMSuite.point_density_state(model.core, h_gram, lat, lon, el_time, wind; lock_obj=_gram_call_lock(model))
+    return GRAMSuite.point_density_state(model.core, h_gram, lat, lon, el_time, wind; lock_obj=_gram_update_lock(model))
 end
 
 # ---------------------------------------------------------------------------
@@ -784,10 +824,13 @@ function EM._gram_walk_sample(
     # process-wide lock even with SPACEAGORA_GRAM_LOCK_SCOPE=model, as the pool
     # and per-satellite warm-ups do. No throwaway query is added: the walk's random
     # stream is the same either way. Later updates use the model's own call lock.
-    lock_obj = first_update ? _tl(:gram_setup) : _gram_call_lock(model)
+    lock_obj = first_update ? _tl(:gram_setup) : _gram_update_lock(model)
     return GRAMSuite._with_gram_lock(lock_obj) do
         GRAMSuite._gram_density_state_native(model.core, max(h, -30.0), lat, lon, el_time, false)
-        _gram_density_state_tuple(model.core)
+        state = _gram_density_state_tuple(model.core)
+        # Inside the lock, so no caller can see the flag cleared before the update is done.
+        first_update && (model.first_update_pending[] = false)
+        return state
     end
 end
 
@@ -811,6 +854,7 @@ function EM._gram_walk_reseed!(model::EM.GRAMAtmosphereModel, seed::Int)::Nothin
         set_seed! = Base.invokelatest(getproperty, model.core.gram, Symbol("set_seed!"))
         Base.invokelatest(set_seed!, model.core.gram_atmosphere, seed)
     end
+    model.first_update_pending[] = true
     return nothing
 end
 
@@ -854,7 +898,7 @@ function EM.getDensity(
             lon,
             el_time,
             wind;
-            lock_obj=_gram_call_lock(model),
+            lock_obj=_gram_update_lock(model),
             vacuum_temperature=p.args.environment_model.planet.T_ref
         )
     end

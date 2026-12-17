@@ -139,6 +139,21 @@ ei_rotation_angle(a, b) = 2 * asin(min(1.0, norm(a * b' - I) / (2 * sqrt(2.0))))
             @test worst_angle < 1e-10
         end
     end
+
+    spice_available && @testset "direct SPICE calls are counted" begin
+        planet = SM_EI.Earth("", EI_SPICE_PATH)
+        EM_EI.reset_direct_spice_call_counts!()
+        @test EM_EI.direct_spice_call_counts() == (spkpos=0, pxform=0)
+        EM_EI.spice_position_j2000_m("sun", 7.0e8, "earth")
+        EM_EI.ephemerides_frame_lpi(SM_EI.SpiceEphemeridesModel(), planet, 7.0e8)
+        EM_EI.ephemerides_frame_lpi(SM_EI.SimpleEphemeridesModel(), planet, 7.0e8)   # no SPICE
+        @test EM_EI.direct_spice_call_counts() == (spkpos=1, pxform=1)
+        sxform_before = SM_EI.FrameTransforms._DIRECT_SXFORM_CALLS[]
+        SM_EI.FrameTransforms.r_intor_p!(SVector(7.0e6, 0.0, 0.0), SVector(0.0, 7.5e3, 0.0), planet, 7.0e8)
+        @test SM_EI.FrameTransforms._DIRECT_SXFORM_CALLS[] == sxform_before + 1
+        EM_EI.reset_direct_spice_call_counts!()
+        @test EM_EI.direct_spice_call_counts() == (spkpos=0, pxform=0)
+    end
 end
 
 end # module

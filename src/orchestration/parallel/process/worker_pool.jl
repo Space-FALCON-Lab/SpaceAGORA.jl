@@ -11,19 +11,23 @@ vendored kernels and a GRAM density model don't need any extra per-worker
 setup of their own. A campaign on a non-default kernel directory still needs
 to furnish those kernels on the pool's workers itself.
 
-Each worker is started with `--threads=1`: process workers do not share the
-coordinator's Julia thread pool, so inner thread-based parallelism inside a
-worker's own `run_simulation` call is unaffected by (and does not contend
-with) how many process workers are active.
+Each worker is started with `--threads=1` unless the pool was grown with
+`threads_per_worker > 1` (see [`ensure_process_workers!`](@ref)): process
+workers do not share the coordinator's Julia thread pool, so inner
+thread-based parallelism inside a worker's own `run_simulation` call is
+unaffected by (and does not contend with) how many process workers are
+active. `threads_per_worker` is one value for the whole pool; campaign
+dispatch runs that many samples at once on each worker.
 """
 mutable struct ProcessPool
     workers::Vector{Int}
     project_path::String
     lock::ReentrantLock
+    threads_per_worker::Int
 end
 
 ProcessPool(project_path::AbstractString) = ProcessPool(
-    Int[], String(project_path), ReentrantLock())
+    Int[], String(project_path), ReentrantLock(), 1)
 
 const _CAMPAIGN_PROCESS_POOL = ProcessPool(Base.active_project())
 
@@ -111,8 +115,9 @@ function _pool_worker_heap_size_hint(pool_size::Int)::Union{Nothing, String}
     return _format_heap_size_hint(_default_pool_worker_heap_hint_bytes(pool_size))
 end
 
-@inline function _process_worker_exeflags(project_path::AbstractString, pool_size::Int=1)::Cmd
-    flags = String["--threads=1", "--startup-file=no", "--project=$(project_path)"]
+@inline function _process_worker_exeflags(project_path::AbstractString, pool_size::Int=1,
+                                           threads::Int=1)::Cmd
+    flags = String["--threads=$(threads)", "--startup-file=no", "--project=$(project_path)"]
     hint = _pool_worker_heap_size_hint(pool_size)
     hint === nothing || push!(flags, "--heap-size-hint=$(hint)")
     return Cmd(flags)
@@ -131,9 +136,10 @@ function _process_worker_load_path()::String
     return join(["@"; rest], pathsep)
 end
 
-@inline function _spawn_process_workers(n::Int, project_path::AbstractString, pool_size::Int=n)::Vector{Int}
+@inline function _spawn_process_workers(n::Int, project_path::AbstractString, pool_size::Int=n,
+                                        threads::Int=1)::Vector{Int}
     return addprocs(n;
-        exeflags=_process_worker_exeflags(project_path, pool_size),
+        exeflags=_process_worker_exeflags(project_path, pool_size, threads),
         env=["JULIA_LOAD_PATH" => _process_worker_load_path()])
 end
 
@@ -335,10 +341,20 @@ real dispatch.
 const PROCESS_WARMUP = Base.ScopedValues.ScopedValue{Any}(nothing)
 
 """
-    ensure_process_workers!(pool::ProcessPool, n::Int; warmup_fn=nothing, warmup_concurrent=true) -> Vector{Int}
+    ensure_process_workers!(pool::ProcessPool, n::Int; threads_per_worker=nothing,
+                            warmup_fn=nothing, warmup_concurrent=true) -> Vector{Int}
 
 Grow `pool` to at least `n` bootstrapped workers (spawning new `addprocs`
 workers only for the shortfall) and return its current worker ids.
+
+`threads_per_worker` starts new workers with `--threads=T`, for a
+processes-by-threads hybrid: campaign dispatch then runs up to `T` samples at
+once on every worker, each on its own thread. `nothing` (the default) keeps
+the pool's current value, which is 1 for a pool that has never held workers,
+so existing callers (including the campaign router, which never passes it)
+are unchanged. A pool has one thread count: an explicit value different from
+that of a pool that already holds workers throws `ArgumentError`; call
+[`shutdown_process_pool!`](@ref) first to change it.
 
 New workers are started against `pool.project_path` and bootstrapped with
 `SpaceAGORA`/`GRAMSuite`/default SPICE kernels before being added to the pool,
@@ -369,16 +385,28 @@ dispatch. Everything `warmup_fn` references must already be resolvable on the
 worker (ordinary Distributed closure-shipping rule -- see the campaign
 dispatch closures this same pool already ships for real work).
 """
-function ensure_process_workers!(pool::ProcessPool, n::Int; warmup_fn=nothing,
+function ensure_process_workers!(pool::ProcessPool, n::Int;
+                                 threads_per_worker::Union{Nothing, Integer}=nothing,
+                                 warmup_fn=nothing,
                                  warmup_concurrent::Bool=true)::Vector{Int}
     desired = max(1, n)
+    threads_per_worker === nothing || threads_per_worker >= 1 || throw(ArgumentError(
+        "threads_per_worker must be at least 1; got $(threads_per_worker)."))
     lock(pool.lock) do
+        if threads_per_worker !== nothing && threads_per_worker != pool.threads_per_worker
+            isempty(pool.workers) || throw(ArgumentError(
+                "The pool already holds workers started with $(pool.threads_per_worker) " *
+                "thread(s); cannot add workers with $(threads_per_worker). " *
+                "Call shutdown_process_pool! first."))
+            pool.threads_per_worker = Int(threads_per_worker)
+        end
         shortfall = desired - length(pool.workers)
         if shortfall > 0
             # pool_size is `desired` (the pool's target total), not `shortfall`:
             # the heap-size-hint share is per member of the final pool, not per
             # newly spawned worker.
-            new_workers = _spawn_process_workers(shortfall, pool.project_path, desired)
+            new_workers = _spawn_process_workers(shortfall, pool.project_path, desired,
+                                                pool.threads_per_worker)
             # Join every bootstrap before releasing the lock, including when
             # one fails. asyncmap may throw while sibling tasks are still live.
             try

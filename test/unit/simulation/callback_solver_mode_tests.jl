@@ -13,6 +13,7 @@ using SpaceAGORA
 const SM = SpaceAGORA.SimulationModel
 const CB = SM.SimulationCallbacks
 const CH = SM.ControlHooks
+const DE = CB.DiffEqBase
 
 const PLANET = SM.make_no_gram_planet(:earth)
 const BACKBONE = SolverConfig(solver_mode=:gravity_backbone_split)
@@ -129,6 +130,30 @@ default_set(args, env_mode; kwargs...) = withenv(() -> callbacks(args; kwargs...
         @test by_config.solution.t == by_environment.solution.t
         @test by_config.solution.u == by_environment.solution.u
         @test isequal(by_config.table, by_environment.table)
+    end
+end
+
+@testset "_callback_set matches CallbackSet(callbacks...)" begin
+    noop(args...) = nothing
+    cont() = DE.ContinuousCallback((u, t, i) -> 1.0, noop)
+    vcont() = DE.VectorContinuousCallback((out, u, t, i) -> nothing, noop, 2)
+    disc() = DE.DiscreteCallback((u, t, i) -> true, noop)
+    function check(ndiscrete)
+        ds = [disc() for _ in 1:ndiscrete]
+        c1, c2 = cont(), vcont()
+        nested = DE.CallbackSet(c2, ds[end])
+        input = (c1, nothing, ds[1:end-1]..., nested)
+        expected = DE.CallbackSet(input...)
+        actual = CB._callback_set(input)
+        @test collect(actual.continuous_callbacks) == collect(expected.continuous_callbacks)
+        @test all(collect(actual.discrete_callbacks) .=== collect(expected.discrete_callbacks))
+        @test all(collect(actual.continuous_callbacks) .=== [c1, c2])
+        return expected, actual
+    end
+    # Below and beyond the solver's tuple limit: the same container types.
+    for ndiscrete in (3, 40)
+        expected, actual = check(ndiscrete)
+        @test typeof(actual) === typeof(expected)
     end
 end
 

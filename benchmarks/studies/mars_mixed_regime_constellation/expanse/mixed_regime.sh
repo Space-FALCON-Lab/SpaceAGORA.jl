@@ -3,7 +3,8 @@
 # full arc (one orbit plus the aerobrakers' phase spread) as one shared solve at 16
 # threads and as separate solves (one per spacecraft) on a process pool, REPS fresh
 # processes per mode. Share axis: 1, 8, 32 aerobrakers of 64 (the rest vacuum). Phased
-# axis: 4, 16, 64 aerobrakers, no vacuum. Run inside julia_job.slurm:
+# axis: 4, 16, 64 aerobrakers, no vacuum. Both modes save every spacecraft's final position
+# and velocity (shared_*/final_rep<r>.csv, separate_*/rep<r>/final_states.csv). Run inside julia_job.slurm:
 #
 #   EXPANSE_ACCOUNT=<account> ./expanse.sh run --bench --cpus 128 --mem 200G --time 06:00:00 \
 #       -- bash benchmarks/studies/mars_mixed_regime_constellation/expanse/mixed_regime.sh
@@ -42,7 +43,7 @@ for layout in $LAYOUTS; do
   a=${layout%:*}; v=${layout#*:}
   for r in $(seq 1 "$REPS"); do
     run jl -t "$SHARED_THREADS" $B/thread_scaling.jl --n-aero="$a" --n-vac="$v" --arc-s=full \
-        --outdir="$OUT/shared_${a}_${v}"
+        --save-final="$OUT/shared_${a}_${v}/final_rep$r.csv" --outdir="$OUT/shared_${a}_${v}"
     run jl -t 1 $B/run_campaign.jl --n-aero="$a" --n-vac="$v" --mode=separate --samples=0:0 \
         --workers="$WORKERS" --worker-threads="$WORKER_THREADS" --outdir="$OUT/separate_${a}_${v}/rep$r"
   done

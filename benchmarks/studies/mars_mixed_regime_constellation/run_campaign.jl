@@ -131,6 +131,11 @@ function main(opts)
         push!(rows, row; promote=true)
     end
     CSV.write(joinpath(outdir, "campaign_results.csv"), rows)
+    # Final position and velocity per spacecraft of every successful solve, for
+    # state-by-state comparison with a shared solve of the same constellation.
+    finals = [hcat(DataFrame(sample=fill(smp.value.sample, nrow(smp.value.final_states)), unit=fill(smp.value.unit, nrow(smp.value.final_states))),
+                   smp.value.final_states) for smp in result.samples if smp.success]
+    isempty(finals) || CSV.write(joinpath(outdir, "final_states.csv"), reduce(vcat, finals))
     summary = @sprintf("mode=%s samples=%d solves=%d workers=%d coordinator_threads=%d route=%s runner_threads=%d local_slots=%d failed=%d campaign_wall_s=%.1f",
         mode, length(samples), length(jobs), length(ids), Threads.nthreads(), result.route, result.threads, result.local_slots,
         length(result.failed), result.elapsed_s)

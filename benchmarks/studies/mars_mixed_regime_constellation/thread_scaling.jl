@@ -3,7 +3,7 @@
 #
 #   julia --project=<env> -t <threads> thread_scaling.jl --n-aero=N --n-vac=M
 #       [--arc-s=6000|full] [--sample=0] [--repeats=1] [--outdir=DIR]
-#       [--save-steps=PATH] [--profile=PATH]
+#       [--save-steps=PATH] [--save-final=PATH] [--profile=PATH]
 #
 # Two untimed warm-ups run first: the 4 + 4 constellation through one full orbit,
 # which compiles the code reached only inside an atmosphere pass, and a short
@@ -61,7 +61,7 @@ const POLICY_FIELDS = (:rhs_plan_source, :rhs_plan_mode, :rhs_plan_allotment, :r
 
 function parse_arguments(args)
     opts = Dict("n-aero" => "", "n-vac" => "", "arc-s" => "6000", "sample" => "0", "repeats" => "1",
-                "save-steps" => "", "profile" => "",
+                "save-steps" => "", "save-final" => "", "profile" => "",
                 "outdir" => joinpath(REPO_ROOT, "output", "mars_mixed_regime_thread_scaling"))
     for a in args
         m = match(r"^--([a-z-]+)=(.*)$", a)
@@ -125,6 +125,11 @@ function main(opts)
         path = joinpath(outdir, "thread_scaling.csv")
         CSV.write(path, row; append=true, writeheader=!isfile(path))
         println(row)
+        # --save-final=PATH: the last repeat's final position and velocity per spacecraft.
+        if repeat == parse(Int, opts["repeats"]) && !isempty(opts["save-final"])
+            mkpath(dirname(abspath(opts["save-final"])))
+            CSV.write(opts["save-final"], final_state_table(sol, info.members))
+        end
     end
     if !isempty(opts["save-steps"])
         # The timed solves keep only the final state, so the steps come from one more,

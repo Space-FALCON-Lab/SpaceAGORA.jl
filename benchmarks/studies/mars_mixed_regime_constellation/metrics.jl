@@ -81,6 +81,11 @@ end
 # position, velocity, attitude quaternion, body rates, mass, all Float64. Identical hashes
 # mean bit-identical final states. The wheel momentum is not in the solver state (it is a
 # field of the attitude controller), so it is not hashed.
+# Final position and velocity of every spacecraft of `sol`, one row each, numbered by
+# `members` (the scenario's spacecraft numbers), for comparing runs state by state.
+final_state_table(sol, members) = DataFrame(:spacecraft => members,
+    (Symbol(n, c) => [getproperty(s, n)[i] for s in sol.u[end].sc] for n in (:pos, :vel) for (i, c) in enumerate("xyz"))...)
+
 function final_state_sha256(sol)
     io = IOBuffer()
     for s in sol.u[end].sc

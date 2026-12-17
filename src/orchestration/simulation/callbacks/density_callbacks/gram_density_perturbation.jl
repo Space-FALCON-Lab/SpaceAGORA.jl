@@ -213,7 +213,7 @@ with 1.0), otherwise `rho * r` at or below the entry interface.
     elseif st.mode === :naive_rhs
         model = _density_model_for_sat(p, sat_idx)
         model isa EnvironmentModels.GRAMAtmosphereModel || return rho, T, wind
-        perturbed, mean, _, _ = EnvironmentModels._gram_last_density_state(model)
+        perturbed, mean, _, _ = Base.invokelatest(EnvironmentModels._gram_last_density_state, model)
         return rho * _gram_ratio(perturbed, mean), T, wind
     end
     return rho, T, wind
@@ -382,7 +382,7 @@ function get_gram_density_perturbation_callback(num_sats::Int, args::SimulationC
             if in_atm && !isempty(st.log_path)
                 model = _density_model_for_sat(p, i)
                 if model isa EnvironmentModels.GRAMAtmosphereModel
-                    perturbed, mean, sigma, relstep = EnvironmentModels._gram_last_density_state(model)
+                    perturbed, mean, sigma, relstep = Base.invokelatest(EnvironmentModels._gram_last_density_state, model)
                     _gram_perturbation_log!(st, 4, i, t, kin.alt, _gram_ratio(perturbed, mean), sigma, mean, relstep)
                 end
             end

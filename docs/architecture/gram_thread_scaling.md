@@ -112,10 +112,14 @@ Two other instance-isolation controls serve different callers:
 
 - `SPACEAGORA_GRAM_PER_SAT_INSTANCES` gives each spacecraft its own model for
   RHS sampling. Setup warms the fresh native instances one at a time.
-- `SPACEAGORA_GRAM_LOCK_SCOPE=model` makes scalar calls take the wrapper
-  instance's lock instead of the global one. A single shared model still
-  serializes on its one instance lock. The isolated pool supplies its own locks
-  and ignores this setting.
+- `SPACEAGORA_GRAM_LOCK_SCOPE` (default `model`; `global` opts out) makes
+  scalar calls take the wrapper instance's lock instead of the global one. A
+  single shared model still serializes on its one instance lock. The isolated
+  pool supplies its own locks and ignores this setting. An instance's first
+  native update after construction, cloning or reseeding takes the global lock
+  whatever the scope (`first_update_pending`): GRAM's one-time initialization
+  can reach CSPICE, which is not thread-safe. Warm-ups clear the flag; so does
+  the first completed scalar density call.
 
 Model-scoped scalar locks are not counted in the shared native-lock counters,
 so a small shared-lock total does not by itself show a speedup.
@@ -141,10 +145,10 @@ Arms for the per-stage benchmark gate (all with
 |---|---|
 | default | none (the trial chooses) |
 | serial | `SPACEAGORA_GRAM_ISOLATED_POOL=off` and `SPACEAGORA_GRAM_PROCESS_POOL=off` |
-| persat | `SPACEAGORA_GRAM_PER_SAT_INSTANCES=1`, `SPACEAGORA_GRAM_LOCK_SCOPE=model`, pools off as above |
+| persat | `SPACEAGORA_GRAM_PER_SAT_INSTANCES=1`, pools off as above |
 | prefill pool | `SPACEAGORA_GRAM_ISOLATED_POOL=on`, `SPACEAGORA_GRAM_PROCESS_POOL=off` |
 
-The per-satellite instances and `GRAM_LOCK_SCOPE` stay until the prefill pool
+The per-satellite instances stay until the prefill pool
 is shown to match persat on Mars at 64, 256 and 1024 spacecraft.
 
 ## Benchmark configuration and interpretation

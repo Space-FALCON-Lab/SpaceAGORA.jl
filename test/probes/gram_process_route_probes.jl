@@ -44,7 +44,10 @@ const ROUTE_ENV = ("SPACEAGORA_GRAM_PROCESS_POOL_WORKERS" => "2",
                    # Native GRAM freezes per step by default, which leaves the RHS
                    # prefill nothing to route; the freeze case sets it back on.
                    "SPACEAGORA_DENSITY_FREEZE_PER_STEP" => "off",
-                   "SPACEAGORA_OUTER_PARALLEL_ACTIVE" => nothing)
+                   "SPACEAGORA_OUTER_PARALLEL_ACTIVE" => nothing,
+                   # The counts below are of the process-wide GRAM lock, which
+                   # per-instance locking (the default) does not take.
+                   "SPACEAGORA_GRAM_LOCK_SCOPE" => "global")
 
 # Final state and the number of times the coordinator took the native GRAM lock.
 function solve(args; pool::Bool, rhs_mode::String, extra=())

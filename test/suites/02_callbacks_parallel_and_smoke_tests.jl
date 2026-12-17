@@ -2052,7 +2052,7 @@ end
     EMt = SimulationModel.EnvironmentModels
 
     withenv("SPACEAGORA_GRAM_LOCK_SCOPE" => nothing) do
-        @test EMt._gram_lock_scope() === :global
+        @test EMt._gram_lock_scope() === :model
     end
     withenv("SPACEAGORA_GRAM_LOCK_SCOPE" => "global") do
         @test EMt._gram_lock_scope() === :global
@@ -2074,6 +2074,8 @@ end
     @test m1.instance_lock !== m2.instance_lock
     @test m1.core === :dummy_core_a
     @test :instance_lock in propertynames(m1)
+    # A fresh instance has not yet taken GRAM's one-time initialization.
+    @test m1.first_update_pending[]
 end
 
 @testset "Adaptive Campaign Routing" begin

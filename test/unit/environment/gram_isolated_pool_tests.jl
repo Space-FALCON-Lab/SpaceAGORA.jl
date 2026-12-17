@@ -544,7 +544,10 @@ else
                 env = ("SPACEAGORA_DENSITY_FREEZE_PER_STEP" => "off",
                        "SPACEAGORA_GRAM_ISOLATED_POOL" => pool,
                        "SPACEAGORA_GRAM_PROCESS_POOL" => "off",
-                       "SPACEAGORA_GRAM_WIND_MODE" => "nominal")
+                       "SPACEAGORA_GRAM_WIND_MODE" => "nominal",
+                       # `calls` counts the process-wide GRAM lock, which
+                       # per-instance locking (the default) does not take.
+                       "SPACEAGORA_GRAM_LOCK_SCOPE" => "global")
                 # Four spacecraft are below the policy's width floor, which
                 # would decline the pool at run time: force the density surface on.
                 withenv(env...) do; SpaceAGORA.ParallelProfiles.with_forced_plan(; rhs_mode=rhs_mode, density=:on) do

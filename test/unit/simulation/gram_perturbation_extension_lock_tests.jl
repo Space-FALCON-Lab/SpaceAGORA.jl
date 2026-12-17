@@ -26,8 +26,10 @@ const LOCK_SCOPE = Ref(:model)
 _gram_lock_scope() = LOCK_SCOPE[]
 struct GRAMAtmosphereModel
     core::Any
-    instance_lock::ReentrantLock
+    instance_lock::Any
+    first_update_pending::Threads.Atomic{Bool}
 end
+GRAMAtmosphereModel(core, lock) = GRAMAtmosphereModel(core, lock, Threads.Atomic{Bool}(true))
 # `_gram_call_lock` keeps an unsafe model on the process-wide lock whatever the scope.
 const CONCURRENT_SAFE = Ref(true)
 _gram_concurrent_instances_safe(::Any) = CONCURRENT_SAFE[]
@@ -68,21 +70,24 @@ function stub_reseed!(a::StubAtmosphere, seed::Int)
     return nothing
 end
 
-module GRAMSuite
-using ..GramPerturbationExtensionLockTests: TrackedLock, EVENTS, LOCK_STACK, current_lock, lock_label
-function _with_gram_lock(f, lock_obj)
-    mutex = lock_obj isa TrackedLock ? lock_obj.mutex : lock_obj
-    lock(mutex) do
-        push!(EVENTS, (kind=:enter, lock=lock_label(lock_obj)))
-        push!(LOCK_STACK, lock_obj)
+# Both the process-wide and the instance lock are TrackedLocks here, so a
+# `_FirstUpdateGate` reaches them through `lock(f, ::TrackedLock)`.
+function Base.lock(f, l::TrackedLock)
+    lock(l.mutex) do
+        push!(EVENTS, (kind=:enter, lock=l.site))
+        push!(LOCK_STACK, l)
         try
             return f()
         finally
             pop!(LOCK_STACK)
-            push!(EVENTS, (kind=:exit, lock=lock_label(lock_obj)))
+            push!(EVENTS, (kind=:exit, lock=l.site))
         end
     end
 end
+
+module GRAMSuite
+using ..GramPerturbationExtensionLockTests: TrackedLock, EVENTS, LOCK_STACK, current_lock, lock_label
+_with_gram_lock(f, lock_obj) = lock(f, lock_obj)
 function _gram_density_state_native(core, h, lat, lon, t, wind)
     @assert current_lock() !== :unlocked
     a = core.gram_atmosphere
@@ -105,7 +110,7 @@ end
 
 const SOURCE = read(SOURCE_PATH, String)
 const EXTRACTED = [
-    extract_between(SOURCE, "@inline function _gram_call_lock(", "function __init__()"),
+    extract_between(SOURCE, "struct _FirstUpdateGate{", "function __init__()"),
     extract_between(SOURCE, "@inline function _gram_density_state_tuple(", "function EM._gram_walk_clone("),
     extract_between(SOURCE, "function EM._gram_walk_sample(", "function EM._gram_walk_reseed!("),
     extract_between(SOURCE, "function EM._gram_walk_reseed!(", "EM._gram_recipe_seed("),
@@ -119,7 +124,7 @@ function new_model(seed=11)
     atmos = StubAtmosphere(seed, 0, 0, nothing)
     gram = NamedTuple{(:get_density_state, Symbol("set_seed!"), :get_winds_state)}(
         (stub_density_state, stub_reseed!, stub_winds_state))
-    return EM.GRAMAtmosphereModel((gram=gram, gram_atmosphere=atmos), ReentrantLock())
+    return EM.GRAMAtmosphereModel((gram=gram, gram_atmosphere=atmos), TrackedLock(:model, ReentrantLock()))
 end
 
 function checked_sample(model; first_update=nothing)
@@ -178,11 +183,63 @@ end
     end
 end
 
+@testset "Extracted production GRAM call lock: first update takes the process-wide lock" begin
+    EM.LOCK_SCOPE[] = :model
+    EM.CONCURRENT_SAFE[] = true
+    walk!(m) = (empty!(EVENTS); EM._gram_walk_sample(m, -100.0, 0.2, -0.3, 12.0); EVENTS[1].lock)
+
+    # (a) A fresh instance owes its one-time initialization (CSPICE on Earth) to
+    # the global lock; later updates use the instance lock. `first_update` is
+    # not passed, so only the pending flag can pick the lock.
+    m = new_model()
+    @test m.first_update_pending[]
+    @test walk!(m) === :gram_setup
+    @test !m.first_update_pending[]
+    @test _gram_call_lock(m) === m.instance_lock
+    @test walk!(m) === :model
+    # Reseeding re-arms the guard; the reseed itself is not an update.
+    EM._gram_walk_reseed!(m, 5)
+    @test m.first_update_pending[]
+    @test walk!(m) === :gram_setup
+    @test walk!(m) === :model
+
+    # (b) A gate taken while the flag was set, locked after another thread
+    # cleared it, runs on the scoped lock and not under the global one.
+    m = new_model()
+    gate = _gram_update_lock(m)
+    @test gate isa _FirstUpdateGate
+    m.first_update_pending[] = false
+    empty!(EVENTS)
+    lock(() -> push!(EVENTS, (kind=:body, lock=current_lock())), gate)
+    @test [(e.kind, e.lock) for e in EVENTS] == [(:enter, :gram_setup), (:exit, :gram_setup),
+                                                 (:enter, :model), (:body, :model), (:exit, :model)]
+    # An unsafe instance falls back to the global scoped lock, still without nesting.
+    EM.CONCURRENT_SAFE[] = false
+    empty!(EVENTS)
+    lock(() -> push!(EVENTS, (kind=:body, lock=current_lock())), gate)
+    @test (:body, :gram_density) in [(e.kind, e.lock) for e in EVENTS]
+    EM.CONCURRENT_SAFE[] = true
+
+    # (c) A call that is not a native update goes through the gate without clearing the flag.
+    m = new_model()
+    empty!(EVENTS)
+    EM._gram_walk_wind_delta(m)
+    @test EVENTS[1].lock === :gram_setup
+    @test m.first_update_pending[]
+    EM._gram_walk_reseed!(m, 7)
+    @test m.first_update_pending[]
+    # A failed first update keeps the guard.
+    @test_throws ErrorException lock(() -> error("boom"), _gram_update_lock(m))
+    @test m.first_update_pending[]
+    @test isempty(LOCK_STACK)
+end
+
 @testset "Extracted production GRAM walk methods: wind displacement and unsafe-model lock" begin
     EM.LOCK_SCOPE[] = :model
     EM.CONCURRENT_SAFE[] = true
     empty!(EVENTS)
     m = new_model()
+    m.first_update_pending[] = false
     # perturbed minus mean, per component and with its sign; a non-finite part is zero
     @test EM._gram_walk_wind_delta(m) == SVector(2.5, -1.0, 0.0)
     @test getproperty.(EVENTS, :kind) == [:enter, :winds, :exit]

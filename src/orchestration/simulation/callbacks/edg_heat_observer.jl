@@ -308,5 +308,5 @@ function _edg_observe_heat_callbacks(callbacks::CallbackSet, num_sats::Int)
     discrete = map(cb -> wrap_callback(cb, false), callbacks.discrete_callbacks)
     observer = DiscreteCallback((u,t,i) -> true, observe_without_derivative_change!;
         initialize=initialize, save_positions=(false,false))
-    return CallbackSet(continuous..., observer, discrete...)
+    return _callback_set((continuous, observer, discrete))
 end

@@ -27,10 +27,12 @@ function (c::CampaignSolve)(job::Tuple{Int, Int})
     dir = joinpath(c.outdir, "results", "sample$(sample)_$(unit == 0 ? "constellation" : "sc$unit")_w$(Distributed.myid())")
     args, fields, info = build_scenario(; n_aerobrakers=c.n_aerobrakers, n_vacuum=c.n_vacuum, sample_index=sample, n_orbits=c.n_orbits, spacecraft=members,
         mission_time_s=c.smoke_s, diagnostics=false, results_directory=dir)
-    sol, wall_s = try
-        t0 = time_ns()
+    # GC is stop-the-world, so the process's GC time during the solve is the time
+    # this solve was paused, whichever thread collected.
+    sol, wall_s, gc_s = try
+        t0, gc0 = time_ns(), Base.gc_time_ns()
         s = SpaceAGORA.run_simulation(args; save_fields=fields, return_solution=true, save_trajectory=false)
-        (s, (time_ns() - t0) / 1e9)
+        (s, (time_ns() - t0) / 1e9, (Base.gc_time_ns() - gc0) / 1e9)
     finally
         # Unreferenced, the model's native atmosphere is collected by the
         # run_simulation calls that follow.
@@ -44,6 +46,6 @@ function (c::CampaignSolve)(job::Tuple{Int, Int})
         dE[k], min_alt_m[k] = m.dE, m.min_alt_m
     end
     rm(dir; recursive=true)
-    return (sample=sample, unit=unit, retcode=string(sol.retcode), sim_time_s=df.time[end], wall_s=wall_s,
+    return (sample=sample, unit=unit, retcode=string(sol.retcode), sim_time_s=df.time[end], wall_s=wall_s, gc_s=gc_s,
             dE=dE, min_alt_m=min_alt_m)
 end

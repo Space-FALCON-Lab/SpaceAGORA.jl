@@ -3198,8 +3198,10 @@ end
     end
 
     h_wheel_body = SVector{3, Float64}(0.0, 0.0, 0.0)
-    rw_h_body_scratch = MVector{3, Float64}(0.0, 0.0, 0.0)
     if rw_assembly !== nothing && rw_assembly.n_wheels > 0
+        # Made here, not before the branch: passed to `mul!` it is heap-allocated,
+        # and a spacecraft without wheels has no use for it.
+        rw_h_body_scratch = MVector{3, Float64}(0.0, 0.0, 0.0)
         # J_rw maps wheel momenta into the 3-axis body frame, so the product is
         # always length 3 regardless of wheel count. Build the SVector from that
         # result rather than from the wheel vector: the old

@@ -34,12 +34,25 @@ end
 # One pass of spacecraft k: the apoapsis before, the periapsis and the apoapsis
 # after (the arc starts and ends away from the pass, and a spacecraft that starts
 # at apoapsis has it at its first sample).
+# Sample indices of the periapsis and of the apoapses before and after it.
+function apsis_indices(alt, rn)
+    ip = argmin(alt)
+    return ip, argmax(rn[1:ip]), ip - 1 + argmax(rn[ip:end])
+end
+
+# The two pass metrics the campaign reads, from position, velocity and altitude
+# alone (the default save fields), so a campaign need not save the diagnostics.
+function energy_change(df, k, μ)
+    alt = col(df, k, "altitude")
+    ε, _, rn = energy_and_apoapsis(df, k, μ)
+    _, ib, ia = apsis_indices(alt, rn)
+    return (min_alt_m=minimum(alt), dE=ε[ia] - ε[ib])
+end
+
 function pass_metrics(df, k, planet, ei_m)
     t, alt = df.time, col(df, k, "altitude")
     ε, ra, rn = energy_and_apoapsis(df, k, planet.μ)
-    ip = argmin(alt)
-    ib = argmax(rn[1:ip])
-    ia = ip - 1 + argmax(rn[ip:end])
+    ip, ib, ia = apsis_indices(alt, rn)
     inside = alt .<= ei_m
     in_pass = findall(inside)
     # Contiguous segments above the interface: one means a single pass in the arc.

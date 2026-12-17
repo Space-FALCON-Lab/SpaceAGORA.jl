@@ -527,7 +527,7 @@ end
 
 """
     build_scenario(; n_aerobrakers=4, n_vacuum=4, sample_index=0, n_orbits=1, spacecraft=nothing,
-                     mission_time_s=nothing, results=true, results_directory) -> (args, save_fields, info)
+                     mission_time_s=nothing, results=true, diagnostics=true, results_directory) -> (args, save_fields, info)
 
 The mixed-regime constellation of `n_aerobrakers` aerobrakers and `n_vacuum` vacuum
 spacecraft, for sample `sample_index` (0 is undispersed; any other index seeds GRAM
@@ -539,10 +539,13 @@ from the same states and physics. `mission_time_s` overrides the arc, for short 
 
 `results=false` is for timing runs: no results table or CSV is recorded, so
 `save_fields` is `nothing`, and only the final state of the returned solution is read.
+`diagnostics=false` keeps only the default fields (position, velocity, altitude, ...),
+for runs that read nothing else: the heat, EDG and attitude fields cost a re-evaluation
+of the aerodynamics at every save.
 """
 function build_scenario(; n_aerobrakers::Integer=4, n_vacuum::Integer=4, sample_index::Integer=0,
         n_orbits::Real=1, spacecraft=nothing, mission_time_s::Union{Nothing, Real}=nothing,
-        results::Bool=true, results_directory::AbstractString)
+        results::Bool=true, diagnostics::Bool=true, results_directory::AbstractString)
     layout = Layout(n_aerobrakers, n_vacuum)
     members = collect(Int, something(spacecraft, 1:n_spacecraft(layout)))
     furnish_mars_satellite_kernel!()
@@ -560,7 +563,9 @@ function build_scenario(; n_aerobrakers::Integer=4, n_vacuum::Integer=4, sample_
     fields = nothing
     if results
         et0 = ephemerides_epoch_seconds(args.environment_model.ephemerides_model, INITIAL_TIME)
-        fields = vcat(default_save_fields(args), link_heat_save_fields(), edg_save_fields(), attitude_save_fields(et0))
+        fields = diagnostics ?
+            vcat(default_save_fields(args), link_heat_save_fields(), edg_save_fields(), attitude_save_fields(et0)) :
+            default_save_fields(args)
     end
     info = (members=members, aerobraker=[is_aerobraker(k, layout) for k in members], planet=planet,
             period_s=keplerian_period_s(planet), mission_time_s=duration, ei_m=1e3 * EI_KM,

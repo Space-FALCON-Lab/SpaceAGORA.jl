@@ -26,7 +26,7 @@ function (c::CampaignSolve)(job::Tuple{Int, Int})
     set_gram_environment!()
     dir = joinpath(c.outdir, "results", "sample$(sample)_$(unit == 0 ? "constellation" : "sc$unit")_w$(Distributed.myid())")
     args, fields, info = build_scenario(; n_aerobrakers=c.n_aerobrakers, n_vacuum=c.n_vacuum, sample_index=sample, n_orbits=c.n_orbits, spacecraft=members,
-        mission_time_s=c.smoke_s, results_directory=dir)
+        mission_time_s=c.smoke_s, diagnostics=false, results_directory=dir)
     sol, wall_s = try
         t0 = time_ns()
         s = SpaceAGORA.run_simulation(args; save_fields=fields, return_solution=true, save_trajectory=false)
@@ -40,7 +40,7 @@ function (c::CampaignSolve)(job::Tuple{Int, Int})
     dE = fill(NaN, n_total)
     min_alt_m = fill(NaN, n_total)
     for (j, k) in enumerate(members)
-        m = pass_metrics(df, j, info.planet, info.ei_m)
+        m = energy_change(df, j, info.planet.μ)
         dE[k], min_alt_m[k] = m.dE, m.min_alt_m
     end
     rm(dir; recursive=true)

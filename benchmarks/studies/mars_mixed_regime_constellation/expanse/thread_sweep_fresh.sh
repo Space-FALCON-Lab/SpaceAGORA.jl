@@ -20,7 +20,7 @@ POINTS="${POINTS:-32 64 128}"
 FRESH="${FRESH:-5}"
 S=benchmarks/studies/mars_mixed_regime_constellation/thread_scaling.jl
 
-ENV_DIR=benchmarks/studies/mars_mixed_regime_constellation/expanse/env   # built by setup_env.sh
+ENV_DIR=data/mars_study_env   # built by setup_env.sh; under data/ so expanse.sh sync never prunes it
 export SPACEAGORA_MARS_SATELLITE_SPK="${SPACEAGORA_MARS_SATELLITE_SPK:-$HOME/naif_kernels/mar099s.bsp}"
 export SPACEAGORA_GRAM_WIND_MODE=nominal OPENBLAS_NUM_THREADS=1
 say() { echo "[mars_threads_fresh $(date -Iseconds)] $*"; }

@@ -11,7 +11,7 @@
 # and precompiles everything the jobs load.
 set -eu
 cd "$(dirname "$0")/../../../.." || exit 1
-ENV_DIR=benchmarks/studies/mars_mixed_regime_constellation/expanse/env
+ENV_DIR=data/mars_study_env   # built by setup_env.sh; under data/ so expanse.sh sync never prunes it
 julia --project=. scripts/ensure_gram_native.jl
 julia --startup-file=no --project="$ENV_DIR" -e '
 using Pkg

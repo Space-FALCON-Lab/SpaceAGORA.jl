@@ -30,7 +30,7 @@ STRONG="${STRONG:-1}"
 STRONG_WORKERS="${STRONG_WORKERS:-4 8 16 32}"
 R=benchmarks/studies/mars_mixed_regime_constellation/run_campaign.jl
 
-ENV_DIR=benchmarks/studies/mars_mixed_regime_constellation/expanse/env   # built by setup_env.sh
+ENV_DIR=data/mars_study_env   # built by setup_env.sh; under data/ so expanse.sh sync never prunes it
 export SPACEAGORA_MARS_SATELLITE_SPK="${SPACEAGORA_MARS_SATELLITE_SPK:-$HOME/naif_kernels/mar099s.bsp}"
 export SPACEAGORA_GRAM_WIND_MODE=nominal SPACEAGORA_GRAM_LOCK_SCOPE=model OPENBLAS_NUM_THREADS=1
 export JULIA_WORKER_TIMEOUT=600

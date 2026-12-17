@@ -33,10 +33,11 @@ end
 Discrete quaternion attitude controller with magnetic momentum management, the
 structure of the small-satellite attitude flight software described by Fritz et al.
 (2015, eq. 16 and eq. 18-20), as a zero-order-hold control effector (it ticks at the control model's
-`control_rates`; the torque is held between ticks). When the effector's tick is gated
-(`control_gates`) and the controller was idle, its first tick after an interval longer than
-1.5 control periods adds no wheel momentum or integral increment for the interval, and the
-engine zeroes the held torques at the exit (`release_command!`); the integral state is kept.
+`control_rates`; the torque is held between ticks). A tick that follows an interval longer than
+1.5 control periods adds no wheel momentum or integral increment for the interval, whether or
+not the tick is gated. Such a gap is rare on an ungated grid; on a gated grid it is the first
+tick (`control_gates`) after the controller was idle. At a gated exit the engine zeroes the held
+torques (`release_command!`); the integral state is kept.
 
 With `coast_gains=(kw=..., kq=..., ki=...)` (the form and units of `kw`, `kq`, `ki`; an optional
 `k_mm` there replaces the unloading gain on the coast, since `k_mm dt` above 1 makes the unloading

@@ -100,7 +100,8 @@ end
     elseif !drag_state && !p.args.mission_configuration.keplerian
         return EnvironmentModels.density_polyfit(h, p)
     end
-    return EnvironmentModels._gram_core_density_state(
+    return Base.invokelatest(
+        EnvironmentModels._gram_core_density_state,
         model.core,
         # The same floor the locked scalar path applies before it calls GRAM
         # (`EM.getDensity(::GRAMAtmosphereModel, ...)` and `EM._gram_point_density`
@@ -155,7 +156,7 @@ function _ensure_gram_isolated_pool!(
         sizehint!(models, workers)
         sizehint!(locks, workers)
         build_started_ns = time_ns()
-        for model in EnvironmentModels._gram_pool_worker_models(template_model, workers)
+        for model in Base.invokelatest(EnvironmentModels._gram_pool_worker_models, template_model, workers)
             _warm_gram_pool_model!(model, template_model)
             push!(models, model)
             push!(locks, ReentrantLock())
@@ -193,8 +194,8 @@ function _warm_gram_pool_model!(
     template_model::EnvironmentModels.GRAMAtmosphereModel
 )
     try
-        EnvironmentModels._gram_core_density_state(
-            model.core, 1.0e5, 0.0, 0.0, 0.0, true, model.instance_lock, 200.0
+        Base.invokelatest(
+            EnvironmentModels._gram_core_density_state, model.core, 1.0e5, 0.0, 0.0, 0.0, true, model.instance_lock, 200.0
         )
         # The instance is not shared with other threads yet, so no lock is needed here.
         model.first_update_pending[] = false
@@ -280,7 +281,7 @@ call history, so pooled winds cannot reproduce the single locked instance's.
 )::Bool
     mode === :auto || return false
     wind || return false
-    return EnvironmentModels._gram_core_wind_is_history_dependent(density_model.core)
+    return Base.invokelatest(EnvironmentModels._gram_core_wind_is_history_dependent, density_model.core)::Bool
 end
 
 """

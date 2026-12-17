@@ -573,4 +573,21 @@ else
     end
 end
 
+# An extension method that replaces a method inference had already bound into
+# compiled callers invalidates those callers, and with them the package image's
+# precompiled runs (0.8 s -> 20.2 s to replay the precompile workload). The
+# extension implements hooks instead; SpaceAGORA owns these two functions' GRAM
+# methods.
+@testset "the GRAM extension adds no getDensity or deepcopy methods for the GRAM wrappers" begin
+    ext = Base.get_extension(SpaceAGORA, :SpaceAGORAGRAMSuiteExt)
+    if ext === nothing
+        @test_skip "needs the GRAMSuite extension loaded"
+    else
+        for T in (EM.GRAMAtmosphereModel, EM.GRAMAtmosphereModelSurrogate)
+            @test which(EM.getDensity, (T, Float64, Float64, Float64, Float64, Bool, Nothing)).module !== ext
+            @test which(Base.deepcopy_internal, (T, IdDict)).module !== ext
+        end
+    end
+end
+
 end # module

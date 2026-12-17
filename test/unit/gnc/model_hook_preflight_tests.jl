@@ -242,9 +242,11 @@ hp_declares(f, T) = which(f, Tuple{T}).sig !== Tuple{typeof(f), Any}
         for T in kicks
             @test hp_sampled(SpaceAGORA.gravity_backbone_kick_acceleration_ii, T)
         end
-        # The GRAM-backed density models get getDensity from the GRAMSuite extension.
+        # The grid and near-surface GRAM models get getDensity from the GRAMSuite
+        # extension. The two GRAM wrappers' getDensity is SpaceAGORA's own, and
+        # forwards to a hook the extension implements.
         em = HP_SM.EnvironmentModels
-        gram = (em.GRAMAtmosphereModel, em.GRAMAtmosphereModelSurrogate, em.GRAMGridAtmosphereModel, em.GRAMNearSurfaceAtmosphereModel)
+        gram = (em.GRAMGridAtmosphereModel, em.GRAMNearSurfaceAtmosphereModel)
         gram_loaded = Base.get_extension(SpaceAGORA, :SpaceAGORAGRAMSuiteExt) !== nothing
         densities = hp_package_types(SpaceAGORA.AbstractDensityModel)
         @test length(densities) >= 10

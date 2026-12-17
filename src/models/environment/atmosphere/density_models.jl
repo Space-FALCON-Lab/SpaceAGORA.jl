@@ -735,8 +735,9 @@ function getDensity(model::GRAMAtmosphereModelSurrogate, h::Float64, lat::Float6
 end
 
 # Same pattern for deepcopy: the extension must not add `Base.deepcopy_internal`
-# methods itself, which would invalidate every compiled generic deepcopy.
-_gram_deepcopy(model, stackdict::IdDict) = _gram_not_loaded_error("GRAM model deepcopy")
+# methods itself, which would invalidate every compiled generic deepcopy. Without
+# the extension a wrapper copies as any other struct does.
+_gram_deepcopy(model, stackdict::IdDict) = invoke(Base.deepcopy_internal, Tuple{Any, IdDict}, model, stackdict)
 Base.deepcopy_internal(model::GRAMAtmosphereModel, stackdict::IdDict) =
     Base.invokelatest(_gram_deepcopy, model, stackdict)
 Base.deepcopy_internal(model::GRAMAtmosphereModelSurrogate, stackdict::IdDict) =

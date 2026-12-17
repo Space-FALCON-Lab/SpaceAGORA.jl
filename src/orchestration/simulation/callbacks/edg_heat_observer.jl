@@ -20,7 +20,7 @@ end
 using ..SimulationModel.EDGServices: _edg_control_sat_state, _edg_control_pos_vel_mass
 
 # The inputs of the boundary side, read as `_edg_heat_boundary_distance` reads them.
-function _edg_pos_vel(u, idx)
+@inline function _edg_pos_vel(u, idx)
     pos, vel, _ = _edg_control_pos_vel_mass(_edg_control_sat_state(u, idx))
     return pos, vel
 end
@@ -61,6 +61,25 @@ function _edg_reconcile_observed_heat!(u, integrator, root_t, observed_t, idx, i
     return nothing
 end
 
+# The states at the `times` of one accepted step, the last being the step's end.
+# Dense output is interpolated into buffers that the observer keeps across steps:
+# an allocating evaluation per node per step is most of what the observer
+# allocates, and no node outlives the call. The observer holds the buffers as
+# `Any` so its closures do not carry the state type; they are asserted back here,
+# so the nodes have one concrete type for the code that reads them.
+function _interpolated_nodes!(held::Base.RefValue{Any}, integrator, times, now)
+    U = typeof(integrator.u)
+    buffers = held[]
+    if !(buffers isa Vector{U}) || length(buffers) != length(times) || size(buffers[1]) != size(integrator.u)
+        held[] = [similar(integrator.u) for _ in times]
+    end
+    buffers = held[]::Vector{U}
+    for (k, t) in enumerate(times)
+        t == now ? copyto!(buffers[k], integrator.u) : integrator(buffers[k], t)
+    end
+    return buffers
+end
+
 # Observe passage heat without adding a continuous root that can consume an
 # existing drag, termination, or user callback. The original callback set still
 # owns root location and simultaneous-effect priority.
@@ -73,6 +92,7 @@ function _edg_observe_heat_callbacks(callbacks::CallbackSet, num_sats::Int)
     # A declared event can be a left-representable root. Preserve its identity
     # across later effects at the exact same time and unchanged position only.
     declared_events = Any[nothing for _ in 1:num_sats]
+    node_buffers = Ref{Any}(nothing)
     function effect_side!(u, p, t, idx)
         u = state_view(u, p)
         event = declared_events[idx]
@@ -138,13 +158,17 @@ function _edg_observe_heat_callbacks(callbacks::CallbackSet, num_sats::Int)
         # One dense-output evaluation per node serves every spacecraft; the
         # interpolant is a pure function of the time, so this is value-identical
         # to evaluating it inside the spacecraft loop.
-        nodes = [t == now ? state_view(integrator) : integrator(t) for t in times]
-        env = integrator.p.args.environment_model
+        nodes = _interpolated_nodes!(node_buffers, integrator, times, now)
         node_views = [state_view(u, integrator.p) for u in nodes]
         for idx in 1:num_sats
             # A spacecraft clear of the boundary at every node has no sign
-            # change or zero to find, so the body below would do nothing.
-            all(u -> _edg_clears_heat_boundary(_edg_pos_vel(u, idx)[1], env), node_views) && continue
+            # change or zero to find, so the body below would do nothing. A loop,
+            # not `all` with a closure: the closure copies `env` to the heap.
+            clear = true
+            for u in node_views
+                _edg_clears_heat_boundary(_edg_pos_vel(u, idx)[1], integrator.p) || (clear = false; break)
+            end
+            clear && continue
             left = first(times)
             left_u = first(nodes)
             # Already processed effects are reconciled by their wrappers.

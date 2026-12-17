@@ -4,12 +4,11 @@
 #   julia --project=<env> -t <threads> thread_scaling.jl --n-aero=N --n-vac=M
 #       [--arc-s=6000] [--sample=0] [--repeats=1] [--outdir=DIR]
 #
-# An untimed warm-up solve of the same constellation (WARMUP_ARC_S) runs first, so
-# the compilation that depends on the spacecraft count is not in the timed solve.
-# The warm-up is a vacuum coast: code reached only inside an atmosphere pass can
-# still compile during the timed solve, so compare a row against a later repeat:
-# --repeats=N times the solve N times in the same process, one row each,
-# numbered in the repeat column.
+# Two untimed warm-ups run first: the 4 + 4 constellation through one full orbit,
+# which compiles the code reached only inside an atmosphere pass, and a short
+# vacuum coast of the measured constellation (WARMUP_ARC_S), which compiles what
+# depends on its spacecraft count. --repeats=N times the solve N times in the same
+# process, one row each, numbered in the repeat column.
 # Then the real solve is timed and one row is appended to <outdir>/thread_scaling.csv:
 # the size, thread count, arc, wall time, retcode, the integrator's step counts and
 # the engine's own parallel decision (its policy telemetry snapshot, which
@@ -88,6 +87,9 @@ function main(opts)
         return result, wall_s, info
     end
 
+    pass_args, _, _ = build_scenario(; n_aerobrakers=4, n_vacuum=4, sample_index=sample, results=false,
+        results_directory=joinpath(outdir, "unused"))
+    SpaceAGORA.run_simulation(pass_args; return_solution=true, save_trajectory=false, return_solver_metadata=true)
     solve(WARMUP_ARC_S)
     for repeat in 1:parse(Int, opts["repeats"])
         result, wall_s, info = solve(arc_s)

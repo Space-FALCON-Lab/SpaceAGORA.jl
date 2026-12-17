@@ -3,7 +3,7 @@
 #
 #   julia --project=<env> -t <threads> run_campaign.jl [--samples=1:16] [--orbits=1]
 #       [--n-aero=4] [--n-vac=4] [--mode=constellation|separate] [--workers=0]
-#       [--smoke=SECONDS] [--outdir=DIR] [--no-warmup]
+#       [--smoke=SECONDS] [--outdir=DIR] [--no-warmup] [--route=auto|threads]
 #
 # constellation: one solve of the n-aero + n-vac spacecraft (8 by default) per
 # sample. separate: each spacecraft of each sample as its own one-spacecraft solve,
@@ -13,6 +13,10 @@
 # planner; the planner then chooses threads or the process pool itself. The route
 # it chose, the coordinator's thread count and the total wall time print at the
 # end and go to campaign_summary.txt. One row per solve goes to campaign_results.csv.
+# --route=threads declares GRAM free of the global lock (gram_lock_bound=false;
+# needs SPACEAGORA_GRAM_LOCK_SCOPE=model) so the planner may run samples on
+# threads, and fails the run if it did not; auto keeps the conservative
+# declaration, which sends native GRAM to the process pool.
 # Each worker and the coordinator run one short untimed solve first (--no-warmup
 # skips it), so compilation is not in the timed campaign.
 using SpaceAGORA
@@ -33,13 +37,15 @@ SpaceAGORA.EDGServices.require_provider()
 function parse_arguments(args)
     opts = Dict("samples" => "1:16", "orbits" => "1", "mode" => "constellation", "workers" => "0",
                 "smoke" => "", "n-aero" => "4", "n-vac" => "4", "outdir" => joinpath(REPO_ROOT, "output", "mars_mixed_regime_constellation_campaign"),
-                "no-warmup" => "false")
+                "no-warmup" => "false", "route" => "auto")
     for a in args
         m = match(r"^--([a-z-]+)(?:=(.*))?$", a)
         (m === nothing || !haskey(opts, m[1])) && error("Unknown argument $a")
         opts[m[1]] = m[2] === nothing ? "true" : m[2]
     end
     opts["mode"] in ("constellation", "separate") || error("--mode must be constellation or separate")
+    opts["route"] in ("auto", "threads") || error("--route must be auto or threads")
+    opts["route"] == "threads" && parse(Int, opts["workers"]) > 0 && error("--route=threads takes no --workers")
     return opts
 end
 
@@ -100,7 +106,7 @@ function main(opts)
     _, _, info = MarsMixedConstellation.build_scenario(; n_aerobrakers=n_aero, n_vacuum=n_vac, n_orbits=parse(Float64, opts["orbits"]), spacecraft=[1],
         mission_time_s=smoke, results_directory=joinpath(outdir, "probe"))
     features = SpaceAGORA.SimulationCampaigns.campaign_route_features(samples=length(jobs), n_sats=mode === :constellation ? n_total : 1,
-        density_family="gram_point", mission_time_s=info.mission_time_s)
+        density_family="gram_point", mission_time_s=info.mission_time_s, gram_lock_bound=opts["route"] != "threads")
     result = SpaceAGORA.run_monte_carlo(solve, jobs; route_features=features)
 
     rows = DataFrame()
@@ -128,6 +134,7 @@ function main(opts)
     write(joinpath(outdir, "campaign_summary.txt"), summary * "\n")
     # A campaign sized for process workers that ran in one process is not the
     # measurement asked for; fail so a batch job does not report it as one.
+    opts["route"] == "threads" && result.route !== :threads && error("Asked for the threads route but the campaign ran on route $(result.route).")
     workers >= 1 && result.route !== :process && error("Asked for $workers process workers but the campaign ran on route $(result.route).")
     return nothing
 end

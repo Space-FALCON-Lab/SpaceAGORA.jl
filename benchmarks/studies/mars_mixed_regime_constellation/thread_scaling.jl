@@ -2,7 +2,7 @@
 # Julia thread count the process was started with, for thread-scaling measurements.
 #
 #   julia --project=<env> -t <threads> thread_scaling.jl --n-aero=N --n-vac=M
-#       [--arc-s=6000] [--sample=0] [--repeats=1] [--outdir=DIR]
+#       [--arc-s=6000|full] [--sample=0] [--repeats=1] [--outdir=DIR]
 #       [--save-steps=PATH] [--profile=PATH]
 #
 # Two untimed warm-ups run first: the 4 + 4 constellation through one full orbit,
@@ -83,7 +83,9 @@ end
 
 function main(opts)
     n_aero, n_vac = parse(Int, opts["n-aero"]), parse(Int, opts["n-vac"])
-    arc_s, sample = parse(Float64, opts["arc-s"]), parse(Int, opts["sample"])
+    # full: the scenario's own arc (one orbit plus the aerobrakers' phase spread).
+    arc_s = opts["arc-s"] == "full" ? nothing : parse(Float64, opts["arc-s"])
+    sample = parse(Int, opts["sample"])
     outdir = abspath(opts["outdir"])
     mkpath(outdir)
     set_gram_environment!()
@@ -111,7 +113,7 @@ function main(opts)
         aero = findall(info.aerobraker)
         vac = findall(.!info.aerobraker)
         nonfinite = count(i -> !all(isfinite, sol.u[end].sc[i].pos), eachindex(info.members))
-        row = DataFrame(n_aero=n_aero, n_vac=n_vac, threads=Threads.nthreads(), arc_s=arc_s, repeat=repeat, wall_s=wall_s,
+        row = DataFrame(n_aero=n_aero, n_vac=n_vac, threads=Threads.nthreads(), arc_s=sol.t[end], repeat=repeat, wall_s=wall_s,
             retcode=result.retcode, solver_mode=result.solver_mode,
             nf=stat(:nf), naccept=stat(:naccept), nreject=stat(:nreject),
             n_nonfinite_final=nonfinite, final_state_sha256=final_state_sha256(sol), warmup_wall_s=warmup_wall_s,

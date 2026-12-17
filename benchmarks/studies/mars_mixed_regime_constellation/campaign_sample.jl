@@ -47,5 +47,6 @@ function (c::CampaignSolve)(job::Tuple{Int, Int})
     end
     rm(dir; recursive=true)
     return (sample=sample, unit=unit, retcode=string(sol.retcode), sim_time_s=df.time[end], wall_s=wall_s, gc_s=gc_s,
-            dE=dE, min_alt_m=min_alt_m, final_state_sha256=final_state_sha256(sol))
+            dE=dE, min_alt_m=min_alt_m, final_state_sha256=final_state_sha256(sol),
+            naccept=sol.stats.naccept, nf=sol.stats.nf, nreject=sol.stats.nreject)
 end

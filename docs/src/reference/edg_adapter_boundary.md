@@ -55,9 +55,12 @@ a boundary change, in `docs/contributing/companion_boundaries.md` in the
 
 SpaceAGORA calls them with the run's mutable EDG state first, which the companion
 updates, then the immutable configuration, the controlled panel links (control
-only), a copied observation `u`, a borrowed prediction context `p`, the elapsed
+only), an observation `u`, a borrowed prediction context `p`, the elapsed
 time `t` in seconds and the spacecraft's position in the run,
-`spacecraft_index`, from 1. `CONSUMED_SERVICES` lists the types and queries
+`spacecraft_index`, from 1. For a multi-spacecraft run, `u.sc` is an
+`AbstractVector` (not a `Tuple`) that copies one spacecraft's values when it is
+indexed; like `p`, it is valid only during the call, and indexing it afterwards
+throws. `CONSUMED_SERVICES` lists the types and queries
 SpaceAGORA supplies to the companion under this contract: the configuration,
 state and command types, the queries in the table below, and the few helpers the
 kernels use (`_edg_control_sat_state`, `_edg_control_pos_vel_mass`,

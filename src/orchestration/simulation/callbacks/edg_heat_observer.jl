@@ -80,6 +80,15 @@ function _interpolated_nodes!(held::Base.RefValue{Any}, integrator, times, now)
     return buffers
 end
 
+# Copy of `u` in a buffer kept in `held` (a `Ref{Any}`, so the observer's closures
+# do not carry the state type), asserted back to its concrete type here.
+function _copy_into!(held::Base.RefValue{Any}, u)
+    U = typeof(u)
+    buffer = held[]
+    (buffer isa U && size(buffer) == size(u)) || (held[] = similar(u))
+    return copyto!(held[]::U, u)
+end
+
 # Observe passage heat without adding a continuous root that can consume an
 # existing drag, termination, or user callback. The original callback set still
 # owns root location and simultaneous-effect priority.
@@ -93,6 +102,12 @@ function _edg_observe_heat_callbacks(callbacks::CallbackSet, num_sats::Int)
     # across later effects at the exact same time and unchanged position only.
     declared_events = Any[nothing for _ in 1:num_sats]
     node_buffers = Ref{Any}(nothing)
+    # What an effect's wrapper keeps from before the effect, shared by all the
+    # wrappers (a run's effects do not overlap); an effect that runs another
+    # wrapped effect gets fresh copies, since `busy` is set.
+    snapshot_buffer = Ref{Any}(nothing)
+    sides_buffer = Vector{Union{Nothing,Bool}}(nothing, num_sats)
+    busy = Ref(false)
     function effect_side!(u, p, t, idx)
         u = state_view(u, p)
         event = declared_events[idx]
@@ -224,8 +239,8 @@ function _edg_observe_heat_callbacks(callbacks::CallbackSet, num_sats::Int)
     # pre-effect state; the pre-effect side is computed from it only for a
     # spacecraft the effect changed. Spacecraft with a pending declared event
     # take the original path through `before_sides`, evaluated before the effect.
-    function pre_effect_sides(integrator)
-        sides = Vector{Union{Nothing,Bool}}(nothing, num_sats)
+    function pre_effect_sides(integrator, sides)
+        fill!(sides, nothing)
         u = state_view(integrator)
         for idx in 1:num_sats
             declared_events[idx] === nothing && continue
@@ -270,12 +285,19 @@ function _edg_observe_heat_callbacks(callbacks::CallbackSet, num_sats::Int)
                     position=copy(CallbackServices._state_position_ii(state_view(integrator), marker.spacecraft_index)),
                     inside=tagged_side)
             end
-            before_sides = pre_effect_sides(integrator)
-            snapshot = copy(integrator.u)
+            reuse = !busy[]
+            before_sides = pre_effect_sides(integrator,
+                reuse ? sides_buffer : Vector{Union{Nothing,Bool}}(nothing, num_sats))
+            snapshot = reuse ? _copy_into!(snapshot_buffer, integrator.u) : copy(integrator.u)
             t_before = integrator.t
-            result = effect!(integrator, args...)
-            observe_mutated_side!(integrator, before_sides, snapshot, t_before)
-            return result
+            busy[] = true
+            try
+                result = effect!(integrator, args...)
+                observe_mutated_side!(integrator, before_sides, snapshot, t_before)
+                return result
+            finally
+                reuse && (busy[] = false)
+            end
         end
     end
     function wrap_initialize(callback, first_callback)

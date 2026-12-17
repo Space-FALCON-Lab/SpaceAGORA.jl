@@ -82,7 +82,7 @@ end
 # The observer interpolates the dense output of every accepted step. It used to
 # allocate those states and a closure over the environment model each time.
 @testset "The EDG heat observer's cost per accepted step" begin
-    function solve_with(observer)
+    function solve_with(observer; every_step=false)
         c = _edg_test_context(heat_load_limit_j_cm2=30.0)
         c.u.sc[1].pos .= [c.args.environment_model.planet.Rp_e + 140000.0, 0, 0]
         c.u.sc[1].vel .= [1000.0, 0, 0]
@@ -93,7 +93,10 @@ end
             du.sc[1].pos .= u.sc[1].vel
             du.sc[1].heat_loads .= [0.0, 1.0, 2.0]
         end
-        raw = SE.DiffEqBase.CallbackSet(CB.get_drag_state_callback(1))
+        # An effect on every step, as a periodic GNC model has, is wrapped by the observer.
+        every = SE.DiffEqBase.DiscreteCallback((u, t, i) -> true, i -> nothing; save_positions=(false, false))
+        raw = every_step ? SE.DiffEqBase.CallbackSet(CB.get_drag_state_callback(1), every) :
+            SE.DiffEqBase.CallbackSet(CB.get_drag_state_callback(1))
         callback = observer ? CB._edg_observe_heat_callbacks(raw, 1) : raw
         return solve(ODEProblem(rhs!, copy(c.u), (0.0, 40.0), c.p), Tsit5(); callback, dtmax=0.17, reltol=1e-10, abstol=1e-10)
     end
@@ -103,6 +106,13 @@ end
     steps = length(solve_with(true).t)
     @info "heat observer bytes per accepted step" bytes = (with - without) / steps
     @test (with - without) / steps < 600
+
+    solve_with(true; every_step=true); solve_with(false; every_step=true)
+    with = @allocated solve_with(true; every_step=true)
+    without = @allocated solve_with(false; every_step=true)
+    steps = length(solve_with(true; every_step=true).t)
+    @info "heat observer bytes per accepted step with an effect on every step" bytes = (with - without) / steps
+    @test (with - without) / steps < 450
 end
 
 end

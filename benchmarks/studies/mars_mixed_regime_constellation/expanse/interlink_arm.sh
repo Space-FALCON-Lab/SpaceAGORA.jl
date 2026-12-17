@@ -3,8 +3,8 @@
 # companion trailing it by 50 km (16 spacecraft), fly the full arc, REPS fresh processes
 # per arm: one shared solve at 16 threads with the laser links on, one with them off, and
 # the links-off spacecraft as separate solves on a WORKERSxWORKER_THREADS process pool.
-# The shared solves save their final states, so compare_final_states.jl can give the
-# links' effect on each spacecraft. Run inside julia_job.slurm:
+# Both modes save their final states; compare_final_states.jl gives the links' effect on
+# each spacecraft and the shared-versus-separate difference with the links off. Run inside julia_job.slurm:
 #
 #   EXPANSE_ACCOUNT=<account> ./expanse.sh run --bench --cpus 128 --mem 200G --time TIME_PLACEHOLDER \
 #       -- bash benchmarks/studies/mars_mixed_regime_constellation/expanse/interlink_arm.sh
@@ -20,7 +20,7 @@ SHARED_THREADS="${SHARED_THREADS:-16}"
 WORKERS="${WORKERS:-16}"; WORKER_THREADS="${WORKER_THREADS:-4}"
 B=benchmarks/studies/mars_mixed_regime_constellation
 
-ENV_DIR=$B/expanse/env   # built by setup_env.sh
+ENV_DIR=data/mars_study_env   # built by setup_env.sh; under data/ so expanse.sh sync never prunes it
 export SPACEAGORA_MARS_SATELLITE_SPK="${SPACEAGORA_MARS_SATELLITE_SPK:-$HOME/naif_kernels/mar099s.bsp}"
 export SPACEAGORA_GRAM_WIND_MODE=nominal SPACEAGORA_GRAM_LOCK_SCOPE=model OPENBLAS_NUM_THREADS=1
 export JULIA_WORKER_TIMEOUT=600
@@ -38,7 +38,8 @@ for r in $(seq 1 "$REPS"); do
   run jl -t 1 $B/run_campaign.jl --n-aero="$AERO" --n-vac=0 --companions="$COMPANIONS" --links=off --mode=separate \
       --samples=0:0 --workers="$WORKERS" --worker-threads="$WORKER_THREADS" --outdir="$OUT/separate/rep$r"
 done
-run jl $B/compare_final_states.jl "$OUT/links_on/rep1/final.csv" "$OUT/links_off/rep1/final.csv"
+say "links on vs off (the links' effect)"; run jl $B/compare_final_states.jl "$OUT/links_on/rep1/final.csv" "$OUT/links_off/rep1/final.csv"
+say "links off: shared vs separate"; run jl $B/compare_final_states.jl "$OUT/links_off/rep1/final.csv" "$OUT/separate/rep1/final_states.csv"
 strays=$(ps -u "$(id -un)" -o pid=,comm=,args= | awk '$2 == "julia" && / --worker/ {print $1}')
 if [ "$DRY" != 1 ] && [ -n "$strays" ]; then say "stray workers after the drivers ended: $strays"; kill $strays; fi
 say "done"

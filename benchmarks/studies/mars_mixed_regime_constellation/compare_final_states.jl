@@ -7,7 +7,7 @@ using DataFrames
 using LinearAlgebra
 
 length(ARGS) == 2 || error("usage: compare_final_states.jl A.csv B.csv")
-a, b = CSV.read.(ARGS, DataFrame)
+a, b = sort.(CSV.read.(ARGS, DataFrame), :spacecraft)   # separate-mode files list solves in finish order
 nrow(a) == nrow(b) || error("the runs have $(nrow(a)) and $(nrow(b)) spacecraft")
 norms(names) = [norm(Vector(a[i, names]) - Vector(b[i, names])) for i in 1:nrow(a)]
 dpos, dvel = norms([:posx, :posy, :posz]), norms([:velx, :vely, :velz])
@@ -15,3 +15,4 @@ println("spacecraft  dpos_m  dvel_mps")
 for i in 1:nrow(a)
     println(a.spacecraft[i], "  ", dpos[i], "  ", dvel[i])
 end
+println("max  ", maximum(dpos), "  ", maximum(dvel))

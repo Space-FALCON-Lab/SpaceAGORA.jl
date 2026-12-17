@@ -3,6 +3,7 @@
 using CSV
 using DataFrames
 using LinearAlgebra
+using SHA
 using Statistics
 
 
@@ -75,3 +76,18 @@ function pass_metrics(df, k, planet, ei_m)
         pass_start=isempty(in_pass) ? NaN : t[first(in_pass)], pass_end=isempty(in_pass) ? NaN : t[last(in_pass)])
 end
 
+
+# SHA-256 (hex) over the bytes of every spacecraft's final state, in spacecraft order:
+# position, velocity, attitude quaternion, body rates, mass, all Float64. Identical hashes
+# mean bit-identical final states. The wheel momentum is not in the solver state (it is a
+# field of the attitude controller), so it is not hashed.
+function final_state_sha256(sol)
+    io = IOBuffer()
+    for s in sol.u[end].sc
+        for field in (s.pos, s.vel, s.q, s.ω)
+            write(io, reinterpret(UInt8, collect(Float64, field)))
+        end
+        write(io, Float64(s.mass))
+    end
+    return bytes2hex(sha256(take!(io)))
+end

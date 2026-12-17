@@ -120,12 +120,12 @@ function main(opts)
             (sample=v.sample, unit=v.unit == 0 ? "constellation" : "sc$(v.unit)", retcode=v.retcode,
              sim_time_s=v.sim_time_s, wall_s=v.wall_s,
              (Symbol("dE_sc$k") => v.dE[k] for k in 1:n_total)...,
-             (Symbol("min_alt_m_sc$k") => v.min_alt_m[k] for k in 1:n_total)..., gc_s=v.gc_s)
+             (Symbol("min_alt_m_sc$k") => v.min_alt_m[k] for k in 1:n_total)..., gc_s=v.gc_s, final_state_sha256=v.final_state_sha256)
         else
             (sample=job[1], unit=job[2] == 0 ? "constellation" : "sc$(job[2])", retcode="FAILED: " * first(sprint(showerror, smp.error), 200),
              sim_time_s=NaN, wall_s=NaN,
              (Symbol("dE_sc$k") => NaN for k in 1:n_total)...,
-             (Symbol("min_alt_m_sc$k") => NaN for k in 1:n_total)..., gc_s=NaN)
+             (Symbol("min_alt_m_sc$k") => NaN for k in 1:n_total)..., gc_s=NaN, final_state_sha256="")
         end
         push!(rows, row; promote=true)
     end

@@ -14,7 +14,8 @@
 # the engine's own parallel decision (its policy telemetry snapshot, which
 # run_simulation returns with `return_solver_metadata=true`). No results table or
 # CSV of the run itself is written (`results=false`); the final state is checked
-# instead.
+# instead, and its SHA-256 is recorded (final_state_sha256), so runs at different
+# thread counts can be compared bit for bit. warmup_wall_s is the time of both warm-ups.
 #
 # Default arc, 6000 s (ASSUMED): an orbit takes about 3 h and aerobraker 1 starts at
 # apoapsis, so its periapsis pass is near 5400 s. 6000 s therefore contains every
@@ -40,6 +41,7 @@ end
 SpaceAGORA.EDGServices.require_provider()
 
 include(joinpath(@__DIR__, "scenario.jl"))
+include(joinpath(@__DIR__, "metrics.jl"))
 using .MarsMixedConstellation: build_scenario, set_gram_environment!
 
 const WARMUP_ARC_S = 60.0   # ASSUMED: short; no aerobraker reaches its pass in it
@@ -87,10 +89,12 @@ function main(opts)
         return result, wall_s, info
     end
 
-    pass_args, _, _ = build_scenario(; n_aerobrakers=4, n_vacuum=4, sample_index=sample, results=false,
-        results_directory=joinpath(outdir, "unused"))
-    SpaceAGORA.run_simulation(pass_args; return_solution=true, save_trajectory=false, return_solver_metadata=true)
-    solve(WARMUP_ARC_S)
+    warmup_wall_s = @elapsed begin
+        pass_args, _, _ = build_scenario(; n_aerobrakers=4, n_vacuum=4, sample_index=sample, results=false,
+            results_directory=joinpath(outdir, "unused"))
+        SpaceAGORA.run_simulation(pass_args; return_solution=true, save_trajectory=false, return_solver_metadata=true)
+        solve(WARMUP_ARC_S)
+    end
     for repeat in 1:parse(Int, opts["repeats"])
         result, wall_s, info = solve(arc_s)
 
@@ -103,7 +107,7 @@ function main(opts)
         row = DataFrame(n_aero=n_aero, n_vac=n_vac, threads=Threads.nthreads(), arc_s=arc_s, repeat=repeat, wall_s=wall_s,
             retcode=result.retcode, solver_mode=result.solver_mode,
             nf=stat(:nf), naccept=stat(:naccept), nreject=stat(:nreject),
-            n_nonfinite_final=nonfinite,
+            n_nonfinite_final=nonfinite, final_state_sha256=final_state_sha256(sol), warmup_wall_s=warmup_wall_s,
             final_energy_aero_mean_jkg=mean_final_energy(sol, aero, μ),
             final_energy_vac_mean_jkg=mean_final_energy(sol, vac, μ))
         for name in POLICY_FIELDS

@@ -45,7 +45,7 @@
 #       into the run's own SimulationSettings.results_directory
 #   SPACEAGORA_GRAM_DENSITY_PERTURBATION_PASS_RESEED  0 (default) | 1
 #       Reseed each walk instance at every atmospheric entry (both modes) with
-#       _gram_pass_seed(recipe seed, pass index). GRAM draws fresh random numbers
+#       _gram_pass_seed(recipe seed, pass index, spacecraft index). GRAM draws fresh random numbers
 #       on EVERY query (minRelativeStepSize = 0), so without this one extra or
 #       missing draw anywhere -- a different accepted-step count (A) or one knot
 #       more in a predicted pass (B) -- shifts the random stream of every later
@@ -54,6 +54,15 @@
 #       correlation between passes is exp(-displacement / scale) over hours and
 #       thousands of km against GRAM's <= 600 km horizontal and 8 km vertical
 #       scales, i.e. already ~0.
+#
+# Per-spacecraft seeds: spacecraft share one density model, so their walk
+# clones all start from the same recipe seed. Independent spacecraft must not
+# share a random stream (it would correlate density errors between spacecraft
+# flying through different places at different times), so every seed derived
+# from the recipe seed also depends on the spacecraft index: the clone of
+# spacecraft i > 1 is reseeded at initialization, and each pass reseed uses
+# _gram_pass_seed(base, pass, i). Spacecraft 1 keeps the recipe seed and the
+# pass-only seeds it always had. This applies in both modes, reseeding or not.
 #
 # Checkpointed runs: the engine solves one run as consecutive segments, each a
 # new solve that reinitializes the callbacks (execution.jl's checkpoint loop,
@@ -116,8 +125,11 @@ end
     ParallelPolicy.parse_bool_env("SPACEAGORA_GRAM_DENSITY_PERTURBATION_PASS_RESEED", false)
 
 # Deterministic per-pass seed inside GRAM's documented seed range (1 .. 2^24-1).
-@inline _gram_pass_seed(base::Int, pass::Int)::Int =
-    1 + Int(mod(Int128(base) * 1_000_003 + Int128(pass) * 7_919, 16_777_215))
+# Spacecraft 1 keeps the pass-only formula, so single-spacecraft runs and
+# spacecraft 1 of any run are unchanged; spacecraft i > 1 are offset by
+# (i - 1) * 104_729 (a prime) so that they do not repeat spacecraft 1's stream.
+@inline _gram_pass_seed(base::Int, pass::Int, sat::Int=1)::Int =
+    1 + Int(mod(Int128(base) * 1_000_003 + Int128(pass) * 7_919 + Int128(sat - 1) * 104_729, 16_777_215))
 
 @inline function _gram_density_perturbation_pass_max_s()::Float64
     v = _parse_float_env("SPACEAGORA_GRAM_DENSITY_PERTURBATION_PASS_MAX_S", 7200.0)
@@ -334,7 +346,7 @@ function get_gram_density_perturbation_callback(num_sats::Int, args::SimulationC
         entered = in_atm && !st.in_atm_prev[i]
         entered && (st.pass_count[i] += 1)
         if entered && st.reseed && (st.mode === :step || st.mode === :pass)
-            EnvironmentModels._gram_walk_reseed!(st.walk_models[i], _gram_pass_seed(st.base_seeds[i], st.pass_count[i]))
+            EnvironmentModels._gram_walk_reseed!(st.walk_models[i], _gram_pass_seed(st.base_seeds[i], st.pass_count[i], i))
             st.walk_fresh[i] = true
         end
         if st.mode === :step
@@ -421,6 +433,10 @@ function get_gram_density_perturbation_callback(num_sats::Int, args::SimulationC
                 ))
                 st.walk_models[i] = EnvironmentModels._gram_walk_clone(model)
                 st.base_seeds[i] = EnvironmentModels._gram_recipe_seed(model)
+                if i > 1
+                    EnvironmentModels._gram_walk_reseed!(st.walk_models[i], _gram_pass_seed(st.base_seeds[i], 0, i))
+                    st.walk_fresh[i] = true
+                end
             end
         end
         st.owner = p

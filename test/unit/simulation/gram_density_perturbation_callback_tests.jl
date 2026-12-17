@@ -129,6 +129,16 @@ end
     @test CB._gram_pass_seed(1001, 3) != CB._gram_pass_seed(1001, 4)
     @test CB._gram_pass_seed(1001, 3) != CB._gram_pass_seed(1002, 3)
 
+    # Spacecraft sharing one model (one base seed) draw distinct streams, and
+    # spacecraft 1 keeps the value of the pass-only formula.
+    @test CB._gram_pass_seed(1001, 3, 2) != CB._gram_pass_seed(1001, 3, 1)
+    @test length(unique(CB._gram_pass_seed(1001, 3, sat) for sat in 1:16)) == 16
+    @test CB._gram_pass_seed(1001, 3, 2) == CB._gram_pass_seed(1001, 3, 2)
+    @test CB._gram_pass_seed(1001, 3, 1) == CB._gram_pass_seed(1001, 3)
+    # Hardcoded from the pre-per-spacecraft formula,
+    # 1 + mod(1001 * 1_000_003 + 3 * 7_919, 16_777_215).
+    @test CB._gram_pass_seed(1001, 3) == 11171076
+
     @test CB._gram_ratio(3.0, 2.0) == 1.5
     @test CB._gram_ratio(3.0, 0.0) == 1.0
     @test CB._gram_ratio(NaN, 2.0) == 1.0
@@ -249,7 +259,7 @@ end
         p.shared_buffers.density_sample_t .= 0.0
         cb.affect!(integrator)
         @test st.pass_count == [1, 1]
-        @test [w.seed for w in st.walk_models] == [CB._gram_pass_seed(1000 + i, 1) for i in 1:N_SATS]
+        @test [w.seed for w in st.walk_models] == [CB._gram_pass_seed(1000 + i, 1, i) for i in 1:N_SATS]
         @test st.held_r ≈ [1.1, 1.1]
         @test st.walk_calls == [1, 1]
         @test all(isnan, p.shared_buffers.density_sample_t)      # staged samples invalidated
@@ -275,7 +285,7 @@ end
         st.ei_m = 1000e3
         cb.affect!(integrator)
         @test st.pass_count == [2, 2]
-        @test [w.seed for w in st.walk_models] == [CB._gram_pass_seed(1000 + i, 2) for i in 1:N_SATS]
+        @test [w.seed for w in st.walk_models] == [CB._gram_pass_seed(1000 + i, 2, i) for i in 1:N_SATS]
         @test count(==(1), st.log_kind) == 6
 
         cb.finalize(cb, u, 3.0, integrator)
@@ -335,7 +345,7 @@ end
         @test st.pass_r[1] ≈ [1.0 + 0.1k for k in 1:6]
         @test st.walk_calls == [6, 6]
         @test all(a -> 0.0 < a < 1000e3, st.pass_alt[1])
-        @test [w.seed for w in st.walk_models] == [CB._gram_pass_seed(1000 + i, 1) for i in 1:N_SATS]
+        @test [w.seed for w in st.walk_models] == [CB._gram_pass_seed(1000 + i, 1, i) for i in 1:N_SATS]
         @test CB._gram_pass_factor(st, 1, t0 + 2.5) ≈ 1.35
         @test CB._apply_gram_density_perturbation(p, 1, t0 + 2.5, 100e3, 2.0, 200.0, SVector(0.0, 0.0, 0.0))[1] ≈ 2.7
         @test count(==(2), st.log_kind) == 12
@@ -418,7 +428,7 @@ const CONTINUED_FIELDS = (:pass_count, :walk_calls, :held_r, :pass_active, :pass
               [(w.seed, w.calls, w.first_updates) for w in b.st.walk_models]
         @test b.st.pass_count == [3, 3]
         @test [w.seed for w in b.st.walk_models] ==
-              (reseed ? [CB._gram_pass_seed(1000 + i, 3) for i in 1:N_SATS] : zeros(Int, N_SATS))
+              (reseed ? [CB._gram_pass_seed(1000 + i, 3, i) for i in 1:N_SATS] : zeros(Int, N_SATS))
         wind = SVector(0.0, 0.0, 0.0)
         for t in (8.0, 8.5, 9.0)
             @test CB._apply_gram_density_perturbation(b.p, 1, t, 100e3, 1.0, 200.0, wind) ==

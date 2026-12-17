@@ -15,7 +15,10 @@
 # Plain test weights: mean of runs 38745286380, 38742391283 and 38728376617
 # (2026-10-15). Coverage test weights: mean of the coverage-quality-gate logs
 # of runs 49949449316, 49944308888, 49916147810, 49916004425, 49914701998,
-# 49907829509 and 49896466596 (2026-12-16). A unit file's time includes the
+# 49907829509 and 49896466596 (2026-12-16). Both articulation_tests.jl weights
+# are those means scaled by 0.309, the local wall-time ratio of that file after
+# and before its control tick went from 0.1 s to 1 s (167.5 s / 541.8 s); refresh
+# them from CI logs once measured. A unit file's time includes the
 # Julia start-up of its shard's unit process when it was the first one there.
 # In the plain runs, suite:00 was measured as the energy depletion guidance
 # block every shard then ran before its items.
@@ -237,7 +240,7 @@ default_weight = { other = 1.2 }
 "unit:vehicle/rpo_stl_decoder_boundary_tests.jl" = 0.04
 "unit:vehicle/spacecraft_selection_tests.jl" = 0.05
 "unit:visualization/arm_tests.jl" = 1.04
-"unit:visualization/articulation_tests.jl" = 18.63
+"unit:visualization/articulation_tests.jl" = 5.76
 "unit:visualization/atmosphere_tests.jl" = 0.06
 "unit:visualization/demo_options_tests.jl" = 0.01
 "unit:visualization/ensemble_tests.jl" = 0.81
@@ -534,7 +537,7 @@ grid = 1.00
 "unit:vehicle/thruster_firing_checkpoint_tests.jl" = 0.68
 "unit:vehicle/thruster_gimbal_tests.jl" = 0.39
 "unit:visualization/arm_tests.jl" = 21.55
-"unit:visualization/articulation_tests.jl" = 38.40
+"unit:visualization/articulation_tests.jl" = 11.87
 "unit:visualization/atmosphere_tests.jl" = 0.08
 "unit:visualization/demo_options_tests.jl" = 0.01
 "unit:visualization/ensemble_tests.jl" = 21.27

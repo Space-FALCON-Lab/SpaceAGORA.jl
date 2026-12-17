@@ -17,6 +17,9 @@ const SV = SM.SceneVisualization
 # before periapsis so one drag pass fits in a 2400 s run. The control model
 # articulates panel links 2 and 3 through `rotate_link`, which is exactly the
 # in-place `Link` mutation the `link_pose` save field exists to capture.
+# Control ticks every 1 s rather than the example's 0.1 s. The EDG work done
+# on each tick set this file's runtime: at 0.1 s it was one 30-60 min item
+# under CI coverage. A 1 s tick still slews both panels through the pass.
 function _aerobraking_control_config(; results_directory::String, mission_time::Float64=2400.0, data_rate::Float64=2.0)
     planet = make_no_gram_planet(:mars)
     ra = 28_559.615e3
@@ -74,7 +77,7 @@ function _aerobraking_control_config(; results_directory::String, mission_time::
             data_rate=data_rate
         ),
         guidance_model=SM.GuidanceModel(guidance_effectors=(SM.AerobrakingEnergyDepletionGuidanceModel(config, state),), guidance_rates=[3.0]),
-        control_model=SM.ControlModel(control_effectors=(SM.AerobrakingEnergyDepletionControlModel(config, state),), control_rates=[0.1]),
+        control_model=SM.ControlModel(control_effectors=(SM.AerobrakingEnergyDepletionControlModel(config, state),), control_rates=[1.0]),
     )
 end
 

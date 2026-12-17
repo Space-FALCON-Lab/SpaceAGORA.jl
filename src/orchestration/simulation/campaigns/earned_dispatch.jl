@@ -224,7 +224,9 @@ function _earned_join!(d::_EarnedDispatch, f, workers::Int, features::OuterRoute
         # The remainder at decision time is stale by the start's duration.
         active = ids[1:min(workers, length(ids), Base.n_avail(d.jobs))]
         runner = _make_dispatch_runner(f)
-        caching_pool = CachingPool(copy(active))
+        slots = pool.threads_per_worker
+        remote = slots > 1 ? _spawn_on_worker(runner) : runner
+        caching_pool = CachingPool(repeat(active, slots))
         d.caching_pool = caching_pool
         d.workers = active
         d.allowed_locals[] = min(d.locals, ParallelProfiles.mixed_local_slots(features, tuning, length(active)))
@@ -232,9 +234,9 @@ function _earned_join!(d::_EarnedDispatch, f, workers::Int, features::OuterRoute
         _dispatch_trace_enabled() && println(
             "[earned] pool joined workers=$(length(active)) locals=$(d.allowed_locals[]) " *
             "startup=$(round(_seconds_since(t0); digits=2))s remaining=$(Base.n_avail(d.jobs))")
-        d.live_feeders[] = length(active)
-        for (ordinal, _) in enumerate(active)
-            run = (index, seed) -> remotecall_fetch(runner, caching_pool, index, seed)
+        d.live_feeders[] = length(active) * slots
+        for (ordinal, _) in enumerate(active), _ in 1:slots
+            run = (index, seed) -> remotecall_fetch(remote, caching_pool, index, seed)
             push!(d.pool_tasks, Base.Threads.@spawn _earned_consume!(d, run, :worker, ordinal, fail_fast, step; fallback=runner))
         end
     end

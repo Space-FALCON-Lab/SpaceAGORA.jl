@@ -99,4 +99,47 @@ end
             @test isempty(pool.workers)
         end
     end
+    @testset "threads_per_worker: hybrid workers run samples concurrently" begin
+        SCamp = SpaceAGORA.SimulationCampaigns
+        spec = SCamp.MonteCarloSpec(seeds=1:8, threads=1)
+        # Pure Julia and cheap; the sleep makes overlap measurable.
+        f = seed -> (seed^2, myid(), Threads.threadid(), time(), (sleep(0.3); time()))
+        run(pool) = SCamp._run_monte_carlo_process(
+            f, collect(spec.seeds), spec, pool.workers; slots_per_worker=pool.threads_per_worker)
+
+        single = ProcessPool(_WP_REPO_ROOT)
+        hybrid = ProcessPool(_WP_REPO_ROOT)
+        try
+            ensure_process_workers!(single, 1)
+            ensure_process_workers!(hybrid, 1; threads_per_worker=2)
+            @test single.threads_per_worker == 1
+            @test remotecall_fetch(() -> Threads.nthreads(), single.workers[1]) == 1
+            @test remotecall_fetch(() -> Threads.nthreads(), hybrid.workers[1]) == 2
+
+            # A later default call keeps the pool's thread count; an explicit
+            # different one is refused.
+            @test ensure_process_workers!(hybrid, 1) == hybrid.workers
+            @test_throws ArgumentError ensure_process_workers!(hybrid, 2; threads_per_worker=3)
+            @test_throws ArgumentError ensure_process_workers!(ProcessPool(_WP_REPO_ROOT), 1; threads_per_worker=0)
+
+            run(single); run(hybrid)   # compile outside the timed comparison
+            serial = run(single)
+            threaded = run(hybrid)
+            @test [x.index for x in threaded] == 1:8
+            @test [x.value[1] for x in threaded] == [x.value[1] for x in serial] == (1:8) .^ 2
+            @test all(x -> x.success, threaded)
+
+            # Samples on the one hybrid worker overlapped on different threads.
+            @test length(unique(x.value[3] for x in threaded)) == 2
+            spans = [(x.value[4], x.value[5]) for x in threaded]
+            @test any(i -> any(j -> i != j && spans[i][1] < spans[j][2] && spans[j][1] < spans[i][2],
+                               eachindex(spans)), eachindex(spans))
+            # Without extra threads the worker runs its samples one at a time.
+            sspans = sort!([(x.value[4], x.value[5]) for x in serial])
+            @test all(k -> sspans[k][2] <= sspans[k + 1][1], 1:7)
+        finally
+            shutdown_process_pool!(single)
+            shutdown_process_pool!(hybrid)
+        end
+    end
 end

@@ -283,6 +283,7 @@ function _run_campaign_with_route_env(f, spec::MonteCarloSpec, plan;
         # process's pool, declared once around the whole dispatch -- never per
         # task, since ENV is process-global and the tasks run concurrently.
         local_slots = hasproperty(plan, :local_slots) ? Int(plan.local_slots) : 0
+        slots = pool.threads_per_worker
         trace = _dispatch_trace_enabled()
         # Consumer bookkeeping for the trace. The caller's sinks win when it
         # has its own; otherwise the trace allocates them, so
@@ -299,11 +300,13 @@ function _run_campaign_with_route_env(f, spec::MonteCarloSpec, plan;
         samples = if local_slots > 0
             with_outer_split_share(split_share(local_slots)) do
                 _run_monte_carlo_mixed(f, spec.seeds, spec, active_workers, local_slots;
+                                       slots_per_worker=slots,
                                        class_sink=classes, take_sink=takes,
                                        ordinal_sink=ordinals)
             end
         else
-            _run_monte_carlo_process(f, spec.seeds, spec, active_workers; class_sink=classes,
+            _run_monte_carlo_process(f, spec.seeds, spec, active_workers; slots_per_worker=slots,
+                                     class_sink=classes,
                                      take_sink=takes, ordinal_sink=ordinals)
         end
         elapsed_s = (time_ns() - start_ns) / 1.0e9

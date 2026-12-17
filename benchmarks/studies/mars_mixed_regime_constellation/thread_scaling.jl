@@ -3,6 +3,7 @@
 #
 #   julia --project=<env> -t <threads> thread_scaling.jl --n-aero=N --n-vac=M
 #       [--arc-s=6000] [--sample=0] [--repeats=1] [--outdir=DIR]
+#       [--save-steps=PATH] [--profile=PATH]
 #
 # Two untimed warm-ups run first: the 4 + 4 constellation through one full orbit,
 # which compiles the code reached only inside an atmosphere pass, and a short
@@ -16,6 +17,10 @@
 # CSV of the run itself is written (`results=false`); the final state is checked
 # instead, and its SHA-256 is recorded (final_state_sha256), so runs at different
 # thread counts can be compared bit for bit. warmup_wall_s is the time of both warm-ups.
+# --save-steps=PATH writes the (t, dt) of every accepted step of one more, untimed solve
+# after the repeats (the timed solves keep no trajectory).
+# --profile=PATH runs one more solve after the timed repeats under the sampling
+# profiler and writes its flat report (most-sampled lines first) there.
 #
 # Default arc, 6000 s (ASSUMED): an orbit takes about 3 h and aerobraker 1 starts at
 # apoapsis, so its periapsis pass is near 5400 s. 6000 s therefore contains every
@@ -29,6 +34,7 @@ using SpaceAGORAEDG
 using CSV
 using DataFrames
 using LinearAlgebra
+using Profile
 using Statistics
 
 const REPO_ROOT = normpath(joinpath(@__DIR__, "..", "..", ".."))
@@ -55,6 +61,7 @@ const POLICY_FIELDS = (:rhs_plan_source, :rhs_plan_mode, :rhs_plan_allotment, :r
 
 function parse_arguments(args)
     opts = Dict("n-aero" => "", "n-vac" => "", "arc-s" => "6000", "sample" => "0", "repeats" => "1",
+                "save-steps" => "", "profile" => "",
                 "outdir" => joinpath(REPO_ROOT, "output", "mars_mixed_regime_thread_scaling"))
     for a in args
         m = match(r"^--([a-z-]+)=(.*)$", a)
@@ -81,10 +88,10 @@ function main(opts)
     mkpath(outdir)
     set_gram_environment!()
 
-    solve(mission_time_s) = begin
+    solve(mission_time_s; save_trajectory=false) = begin
         args, _, info = build_scenario(; n_aerobrakers=n_aero, n_vacuum=n_vac, sample_index=sample,
             mission_time_s=mission_time_s, results=false, results_directory=joinpath(outdir, "unused"))
-        wall_s = @elapsed result = SpaceAGORA.run_simulation(args; return_solution=true, save_trajectory=false,
+        wall_s = @elapsed result = SpaceAGORA.run_simulation(args; return_solution=true, save_trajectory,
             return_solver_metadata=true)
         return result, wall_s, info
     end
@@ -116,6 +123,21 @@ function main(opts)
         path = joinpath(outdir, "thread_scaling.csv")
         CSV.write(path, row; append=true, writeheader=!isfile(path))
         println(row)
+    end
+    if !isempty(opts["save-steps"])
+        # The timed solves keep only the final state, so the steps come from one more,
+        # untimed solve of the same arc that keeps every accepted step.
+        t = solve(arc_s; save_trajectory=true)[1].solution.t
+        mkpath(dirname(abspath(opts["save-steps"])))
+        CSV.write(opts["save-steps"], DataFrame(t=t[2:end], dt=diff(t)))
+    end
+    if !isempty(opts["profile"])
+        Profile.clear()
+        Profile.@profile solve(arc_s)
+        mkpath(dirname(abspath(opts["profile"])))
+        open(opts["profile"], "w") do io
+            Profile.print(io; format=:flat, sortedby=:count, mincount=50)
+        end
     end
     return nothing
 end

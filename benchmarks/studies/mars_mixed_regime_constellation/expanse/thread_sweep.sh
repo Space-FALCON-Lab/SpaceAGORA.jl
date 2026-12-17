@@ -8,12 +8,20 @@
 #       -- bash benchmarks/studies/mars_mixed_regime_constellation/expanse/thread_sweep.sh
 #   DRY=1 bash .../thread_sweep.sh
 #
+# Extras: the accepted-step series (t, dt) of one extra untimed solve is written at the point
+# STEPS_AT (default 128) to $OUT/steps_t<STEPS_AT>.csv. PROFILE=1 adds one profiled solve
+# at 16 and at 128 threads (profile_t<N>.txt in $OUT), off by default.
+#
 # Sizing (each number's source is logs/2026-12-15_mars-mixed-regime-constellation.md):
 # 128 + 896 over 300 s took 243.12 s forced serial and 160.17 s auto at 8 threads
 # (sf3, mmc-diag128b), so serial at 1200 s is ~972 s (derived, 4 x 243.12). trx50 32 + 992
 # at 1200 s (pre-#664 build) took 258.65-389.20 s at 16-128 threads. Upper bound: the four
 # points <= 8 threads at the serial time, 16 once and 32/64/128 twice at 389.20 s, plus
-# ~3 min of warm-ups per point: ~2.4 h. --time 03:00:00 (ASSUMED margin).
+# ~3 min of warm-ups per point: ~2.4 h. --time 03:00:00 (ASSUMED margin). PROFILE=1 adds
+# one more solve at 16 and at 128 threads, at most 2 x 389.20 s = ~13 min (ASSUMED: the
+# profiler's sampling overhead is not measured); it fits the same --time. The step
+# series costs one more untimed solve at STEPS_AT (at most 389.20 s, ASSUMED: the longest
+# measured solve).
 set -u
 cd "$(dirname "$0")/../../../.." || exit 1
 DRY="${DRY:-0}"
@@ -24,6 +32,8 @@ ARC_S="${ARC_S:-1200}"
 POINTS="${POINTS:-1 2 4 8 16 32 64 128}"
 HIGH_FROM="${HIGH_FROM:-32}"
 HIGH_REPEATS="${HIGH_REPEATS:-2}"
+STEPS_AT="${STEPS_AT:-128}"
+PROFILE="${PROFILE:-0}"
 S=benchmarks/studies/mars_mixed_regime_constellation/thread_scaling.jl
 
 ENV_DIR=benchmarks/studies/mars_mixed_regime_constellation/expanse/env   # built by setup_env.sh
@@ -32,12 +42,15 @@ export SPACEAGORA_GRAM_WIND_MODE=nominal OPENBLAS_NUM_THREADS=1
 say() { echo "[mars_threads $(date -Iseconds)] $*"; }
 run() { say "+ $*"; [ "$DRY" = 1 ] && return 0; "$@"; }
 
-say "job=$JOB host=$(hostname) commit=${GIT_COMMIT:-unknown} case=${N_AERO}+${N_VAC} arc=$ARC_S points=[$POINTS] high_from=$HIGH_FROM high_repeats=$HIGH_REPEATS"
+say "job=$JOB host=$(hostname) commit=${GIT_COMMIT:-unknown} case=${N_AERO}+${N_VAC} arc=$ARC_S points=[$POINTS] high_from=$HIGH_FROM high_repeats=$HIGH_REPEATS steps_at=$STEPS_AT profile=$PROFILE"
 mkdir -p "$OUT"
 for t in $POINTS; do
   reps=1; [ "$t" -ge "$HIGH_FROM" ] && reps=$HIGH_REPEATS
   export SPACEAGORA_RHS_CALIBRATION_PATH="$OUT/calib_t${t}.toml"
+  extra=()
+  [ "$t" = "$STEPS_AT" ] && extra+=(--save-steps="$OUT/steps_t${t}.csv")
+  [ "$PROFILE" = 1 ] && { [ "$t" = 16 ] || [ "$t" = 128 ]; } && extra+=(--profile="$OUT/profile_t${t}.txt")
   run julia --startup-file=no --project="$ENV_DIR" -t "$t" "$S" --n-aero="$N_AERO" --n-vac="$N_VAC" \
-      --arc-s="$ARC_S" --sample=0 --repeats="$reps" --outdir="$OUT"
+      --arc-s="$ARC_S" --sample=0 --repeats="$reps" --outdir="$OUT" ${extra[@]+"${extra[@]}"}
 done
 say "done"

@@ -90,22 +90,32 @@ const HAND_PLACED_COUNT = 4                   # most of one kind that keeps the 
     Layout(n_aero, n_vac)
 
 Composition of a constellation: spacecraft `1:n_aero` are aerobrakers and the next
-`n_vac` vacuum spacecraft.
+`n_vac` vacuum spacecraft, then `n_comp` companions: companion j trails
+aerobraker j on its orbit and has its physical model (`initial_condition`).
+Appending them leaves the numbering of the other spacecraft unchanged.
 """
 struct Layout
     n_aero::Int
     n_vac::Int
-    function Layout(n_aero::Integer, n_vac::Integer)
+    n_comp::Int
+    function Layout(n_aero::Integer, n_vac::Integer, n_comp::Integer=0)
         n_aero >= 1 || throw(ArgumentError("n_aerobrakers must be at least 1 (the arc length is set by the aerobrakers); got $n_aero"))
         n_vac >= 0 || throw(ArgumentError("n_vacuum must be non-negative; got $n_vac"))
-        return new(n_aero, n_vac)
+        0 <= n_comp <= n_aero || throw(ArgumentError("companions must be between 0 and n_aerobrakers ($n_aero); got $n_comp"))
+        return new(n_aero, n_vac, n_comp)
     end
 end
 
 const DEFAULT_LAYOUT = Layout(4, 4)
-n_spacecraft(layout::Layout) = layout.n_aero + layout.n_vac
+n_spacecraft(layout::Layout) = layout.n_aero + layout.n_vac + layout.n_comp
 
-is_aerobraker(k::Integer, layout::Layout) = k <= layout.n_aero
+is_companion(k::Integer, layout::Layout) = k > layout.n_aero + layout.n_vac
+
+# The spacecraft whose orbit, dispersion draws and center of pressure spacecraft k
+# uses: itself, or for companion j the aerobraker j.
+host(k::Integer, layout::Layout) = is_companion(k, layout) ? k - layout.n_aero - layout.n_vac : k
+
+is_aerobraker(k::Integer, layout::Layout) = host(k, layout) <= layout.n_aero
 
 # Mean anomaly [deg] of aerobraker k at the start. With up to 4 aerobrakers: the
 # original 30 degree stagger from apoapsis. With more, evenly spaced over the whole
@@ -154,6 +164,37 @@ function nominal_orbit(planet, k::Integer, layout::Layout)
     is_aerobraker(k, layout) || return vacuum_orbit(planet, k - layout.n_aero, layout.n_vac)
     return (rp_alt=AEROBRAKER_PERIAPSIS_ALT_M, ra=APOAPSIS_RADIUS_M, i=93.6, ω=0.0,
             Ω=aerobraker_raan_deg(k, layout.n_aero), M=aerobraker_mean_anomaly_deg(k, layout.n_aero))
+end
+
+# Companions trail their aerobraker by this along-track distance (ASSUMED), well
+# inside the 200 km range of the interlink.
+const COMPANION_TRAIL_M = 50e3
+# Laser link of an aerobraker-companion pair. 1 kW (ASSUMED): a small spacecraft's
+# bus can supply about that for a laser terminal; the example's 10 kW
+# (examples/targeted_40sat_sma_interlinks.jl) is for a larger bus. The magnification 100
+# is that example's default (ASSUMED). The force is magnification * power / c, 0.33 mN
+# at 1 kW, so about 7e-7 m/s^2 on the 461 kg spacecraft.
+const LINK_POWER_W = 1_000.0
+const LINK_MAGNIFICATION = 100.0
+const LINK_RANGE_M = 200e3
+
+# Mean anomaly [deg] `COMPANION_TRAIL_M` of along-track distance behind the point of the
+# orbit (ra, rp, M) [m, m, deg]. At the starting radius r0 that distance spans the
+# angle `COMPANION_TRAIL_M / r0` at the planet's center, a drop in true anomaly of that
+# size; the mean anomaly follows from Kepler's equation (the mean anomaly is not an
+# angle at the planet's center, so subtracting the angle from it directly would be
+# wrong off apoapsis).
+function trailing_mean_anomaly_deg(ra::Real, rp::Real, M_deg::Real)
+    a, e = (ra + rp) / 2, (ra - rp) / (ra + rp)
+    M = deg2rad(M_deg)
+    E = M
+    for _ in 1:50
+        E -= (E - e * sin(E) - M) / (1 - e * cos(E))
+    end
+    r0 = a * (1 - e * cos(E))
+    ν = 2 * atan(sqrt(1 + e) * sin(E / 2), sqrt(1 - e) * cos(E / 2)) - COMPANION_TRAIL_M / r0
+    E_c = 2 * atan(sqrt(1 - e) * sin(ν / 2), sqrt(1 + e) * cos(ν / 2))
+    return mod(rad2deg(E_c - e * sin(E_c)), 360.0)
 end
 
 # One-sigma scatter of a sample's initial conditions (ASSUMED): periapsis altitude
@@ -283,7 +324,7 @@ const TARGET_Q_LB = SVector{4, Float64}(0.0, 0.0, 0.0, 1.0)   # body = LVLH
 # draws of a larger constellation equal those of a smaller one.
 function sample_draws(sample_index::Integer, layout::Layout)
     rng = MersenneTwister(20261215 + 1009 * Int(sample_index))
-    n = n_spacecraft(layout)
+    n = layout.n_aero + layout.n_vac   # not the companions, so they leave the others' draws unchanged
     orbit = [(randn(rng), randn(rng), randn(rng)) for _ in 1:n]
     cop_angle = [2pi * rand(rng) for _ in 1:n]
     return (orbit=orbit, cop_angle=cop_angle)
@@ -291,12 +332,15 @@ end
 
 # Initial condition of spacecraft k for a sample, attitude aligned with the target.
 function initial_condition(planet, k::Integer, sample_index::Integer, layout::Layout)
-    orbit = nominal_orbit(planet, k, layout)
-    σ = dispersion_sigma(k, layout)
-    z = sample_index == 0 ? (0.0, 0.0, 0.0) : sample_draws(sample_index, layout).orbit[k]
+    h = host(k, layout)
+    orbit = nominal_orbit(planet, h, layout)
+    σ = dispersion_sigma(h, layout)
+    z = sample_index == 0 ? (0.0, 0.0, 0.0) : sample_draws(sample_index, layout).orbit[h]
     rp = planet.Rp_e + orbit.rp_alt + z[1] * σ.rp_alt
     ra = orbit.ra + z[2] * σ.ra
-    elements = (ra=ra, rp=rp, i=orbit.i, ω=orbit.ω, Ω=orbit.Ω, M=orbit.M + z[3] * σ.M)
+    M = orbit.M + z[3] * σ.M
+    is_companion(k, layout) && (M = trailing_mean_anomaly_deg(ra, rp, M))
+    elements = (ra=ra, rp=rp, i=orbit.i, ω=orbit.ω, Ω=orbit.Ω, M=M)
     unoriented = InitialCondition(; elements...)
     r, v = SpaceAGORA.orbital_elements_to_cartesian(unoriented, planet)
     q, ω_body = lvlh_attitude(SVector{3, Float64}(r), SVector{3, Float64}(v))
@@ -313,7 +357,7 @@ end
 # and the builder has no support for it.
 const COP_OFFSET_M = 0.10
 function cop_offset(k::Integer, sample_index::Integer, layout::Layout)
-    φ = sample_index == 0 ? pi / 4 : sample_draws(sample_index, layout).cop_angle[k]
+    φ = sample_index == 0 ? pi / 4 : sample_draws(sample_index, layout).cop_angle[host(k, layout)]
     return SVector{3, Float64}(0.0, COP_OFFSET_M * cos(φ), COP_OFFSET_M * sin(φ))
 end
 
@@ -329,7 +373,7 @@ function build_spacecraft(planet, k::Integer, sample_index::Integer, layout::Lay
         ic=initial_condition(planet, k, sample_index, layout),
         reflection_coefficient=0.9,
         prop_mass=50.0,
-        id=is_aerobraker(k, layout) ? 100 + k : 100 * (layout.n_aero ÷ 100 + 2) + (k - layout.n_aero),
+        id=is_companion(k, layout) ? 1000 + host(k, layout) : is_aerobraker(k, layout) ? 100 + k : 100 * (layout.n_aero ÷ 100 + 2) + (k - layout.n_aero),
     )
     add_srp_facets!(sc)
     sc.inertia_tensor = composite_inertia(sc)
@@ -470,7 +514,8 @@ end
 # ---- configuration -------------------------------------------------------
 
 function _configuration(; planet, spacecraft, effectors, density_model, orientation_sim::Bool,
-        control_effectors, mission_time_s::Float64, results_directory::String, results::Bool=true)
+        control_effectors, mission_time_s::Float64, results_directory::String, results::Bool=true,
+        interlink_options=(;))
     environment = EnvironmentModel(
         planet=planet, EI=EI_KM, density_model=density_model, ephemerides_model=SpiceEphemeridesModel(),
         thermal_model=MaxwellianHeat(thermal_accomodation_factor=1.0, planet=planet),
@@ -493,7 +538,29 @@ function _configuration(; planet, spacecraft, effectors, density_model, orientat
         initial_time=INITIAL_TIME,
         integration_tolerances=IntegrationTolerances(reltol_orbit=1e-8, abstol_orbit=1e-8, dt_max_orbit=20.0,
             reltol_atmosphere=1e-8, abstol_atmosphere=1e-8, dt_max_atmosphere=0.2),
-        solver_config=SolverConfig(maxiters=50_000_000))
+        solver_config=SolverConfig(maxiters=50_000_000);
+        interlink_options...)
+end
+
+# Laser links between each companion and its aerobraker, between the positions the
+# two have in `members` (a pair with a missing end is skipped), as the
+# `SimulationConfiguration` keywords `interlink_model` and `scheduling_policy_model`
+# (none when there is no pair). The scheduler may activate a link only where it
+# raises the semimajor axis of the aerobraker, which the companion behind it
+# pushes forward.
+function companion_links(craft, members, layout::Layout)
+    model = InterlinkModel()
+    link = LaserMomentumLink(power_w=LINK_POWER_W, magnification=LINK_MAGNIFICATION, range_m=LINK_RANGE_M)
+    targets = Int[]
+    for k in members
+        is_companion(k, layout) || continue
+        a, c = findfirst(==(host(k, layout)), members), findfirst(==(k), members)
+        a === nothing && continue
+        register_link!(model, craft, (a, 1), (c, 1), link)
+        push!(targets, a)
+    end
+    isempty(targets) && return (;)
+    return (interlink_model=model, scheduling_policy_model=SemimajorAxisRatePolicy(targets=targets))
 end
 
 # Guidance and control shared by every spacecraft of the run.
@@ -527,14 +594,17 @@ end
 
 """
     build_scenario(; n_aerobrakers=4, n_vacuum=4, sample_index=0, n_orbits=1, spacecraft=nothing,
-                     mission_time_s=nothing, results=true, diagnostics=true, results_directory) -> (args, save_fields, info)
+                     companions=0, links=false, mission_time_s=nothing, results=true, diagnostics=true, results_directory) -> (args, save_fields, info)
 
 The mixed-regime constellation of `n_aerobrakers` aerobrakers and `n_vacuum` vacuum
 spacecraft, for sample `sample_index` (0 is undispersed; any other index seeds GRAM
 and disperses the initial conditions), flown for `n_orbits` periods of aerobraker 1's
 orbit plus the phase the last aerobraker starts ahead (90 degrees in the original
 4 + 4 scenario) and 300 s of margin, so every aerobraker flies apoapsis, pass and
-next apoapsis. `spacecraft` selects members by number (default all); a subset starts
+next apoapsis. `companions=N` appends a companion to each of the first N aerobrakers (numbers after
+the vacuum spacecraft): it trails its aerobraker by `COMPANION_TRAIL_M` on the same
+orbit with the same physical model. `links=true` joins each such pair by a laser momentum
+link (`companion_links`). `spacecraft` selects members by number (default all); a subset starts
 from the same states and physics. `mission_time_s` overrides the arc, for short checks.
 
 `results=false` is for timing runs: no results table or CSV is recorded, so
@@ -544,9 +614,9 @@ for runs that read nothing else: the heat, EDG and attitude fields cost a re-eva
 of the aerodynamics at every save.
 """
 function build_scenario(; n_aerobrakers::Integer=4, n_vacuum::Integer=4, sample_index::Integer=0,
-        n_orbits::Real=1, spacecraft=nothing, mission_time_s::Union{Nothing, Real}=nothing,
+        n_orbits::Real=1, companions::Integer=0, links::Bool=false, spacecraft=nothing, mission_time_s::Union{Nothing, Real}=nothing,
         results::Bool=true, diagnostics::Bool=true, results_directory::AbstractString)
-    layout = Layout(n_aerobrakers, n_vacuum)
+    layout = Layout(n_aerobrakers, n_vacuum, companions)
     members = collect(Int, something(spacecraft, 1:n_spacecraft(layout)))
     furnish_mars_satellite_kernel!()
     planet = Mars("", SPICE_PATH)
@@ -559,7 +629,8 @@ function build_scenario(; n_aerobrakers::Integer=4, n_vacuum::Integer=4, sample_
         planet=planet, spacecraft=craft, effectors=dynamic_effectors(planet),
         density_model=gram_atmosphere_model(gram_seed(sample_index)), orientation_sim=true,
         control_effectors=(guidance=guidance, control=(edg_control, attitude...)),
-        mission_time_s=duration, results_directory=String(results_directory), results=results)
+        mission_time_s=duration, results_directory=String(results_directory), results=results,
+        interlink_options=links ? companion_links(craft, members, layout) : (;))
     fields = nothing
     if results
         et0 = ephemerides_epoch_seconds(args.environment_model.ephemerides_model, INITIAL_TIME)

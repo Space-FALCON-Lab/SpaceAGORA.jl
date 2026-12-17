@@ -4,6 +4,7 @@
 #   julia --project=<env> -t <threads> thread_scaling.jl --n-aero=N --n-vac=M
 #       [--arc-s=6000|full] [--sample=0] [--repeats=1] [--outdir=DIR]
 #       [--save-steps=PATH] [--save-final=PATH] [--profile=PATH]
+#       [--companions=0] [--links=on|off]
 #
 # Two untimed warm-ups run first: the 4 + 4 constellation through one full orbit,
 # which compiles the code reached only inside an atmosphere pass, and a short
@@ -19,6 +20,10 @@
 # thread counts can be compared bit for bit. warmup_wall_s is the time of both warm-ups.
 # --save-steps=PATH writes the (t, dt) of every accepted step of one more, untimed solve
 # after the repeats (the timed solves keep no trajectory).
+# --companions=N adds a companion trailing each of the first N aerobrakers and
+# --links=on joins each pair by a laser link; the size columns count the aerobrakers
+# and vacuum spacecraft only. --save-final=PATH writes the position and velocity of
+# every spacecraft at the end of the last timed solve (compare_final_states.jl).
 # --profile=PATH runs one more solve after the timed repeats under the sampling
 # profiler and writes its flat report (most-sampled lines first) there.
 #
@@ -61,7 +66,7 @@ const POLICY_FIELDS = (:rhs_plan_source, :rhs_plan_mode, :rhs_plan_allotment, :r
 
 function parse_arguments(args)
     opts = Dict("n-aero" => "", "n-vac" => "", "arc-s" => "6000", "sample" => "0", "repeats" => "1",
-                "save-steps" => "", "save-final" => "", "profile" => "",
+                "save-steps" => "", "save-final" => "", "profile" => "", "companions" => "0", "links" => "off",
                 "outdir" => joinpath(REPO_ROOT, "output", "mars_mixed_regime_thread_scaling"))
     for a in args
         m = match(r"^--([a-z-]+)=(.*)$", a)
@@ -69,6 +74,7 @@ function parse_arguments(args)
         opts[m[1]] = m[2]
     end
     (isempty(opts["n-aero"]) || isempty(opts["n-vac"])) && error("--n-aero and --n-vac are required")
+    opts["links"] in ("on", "off") || error("--links must be on or off")
     return opts
 end
 
@@ -86,20 +92,21 @@ function main(opts)
     # full: the scenario's own arc (one orbit plus the aerobrakers' phase spread).
     arc_s = opts["arc-s"] == "full" ? nothing : parse(Float64, opts["arc-s"])
     sample = parse(Int, opts["sample"])
+    companions, links = parse(Int, opts["companions"]), opts["links"] == "on"
     outdir = abspath(opts["outdir"])
     mkpath(outdir)
     set_gram_environment!()
 
     solve(mission_time_s; save_trajectory=false) = begin
         args, _, info = build_scenario(; n_aerobrakers=n_aero, n_vacuum=n_vac, sample_index=sample,
-            mission_time_s=mission_time_s, results=false, results_directory=joinpath(outdir, "unused"))
+            companions=companions, links=links, mission_time_s=mission_time_s, results=false, results_directory=joinpath(outdir, "unused"))
         wall_s = @elapsed result = SpaceAGORA.run_simulation(args; return_solution=true, save_trajectory,
             return_solver_metadata=true)
         return result, wall_s, info
     end
 
     warmup_wall_s = @elapsed begin
-        pass_args, _, _ = build_scenario(; n_aerobrakers=4, n_vacuum=4, sample_index=sample, results=false,
+        pass_args, _, _ = build_scenario(; n_aerobrakers=4, n_vacuum=4, companions=min(companions, 4), links=links, sample_index=sample, results=false,
             results_directory=joinpath(outdir, "unused"))
         SpaceAGORA.run_simulation(pass_args; return_solution=true, save_trajectory=false, return_solver_metadata=true)
         solve(WARMUP_ARC_S)
@@ -116,7 +123,7 @@ function main(opts)
         row = DataFrame(n_aero=n_aero, n_vac=n_vac, threads=Threads.nthreads(), arc_s=sol.t[end], repeat=repeat, wall_s=wall_s,
             retcode=result.retcode, solver_mode=result.solver_mode,
             nf=stat(:nf), naccept=stat(:naccept), nreject=stat(:nreject),
-            n_nonfinite_final=nonfinite, final_state_sha256=final_state_sha256(sol), warmup_wall_s=warmup_wall_s,
+            n_nonfinite_final=nonfinite, companions=companions, links=opts["links"], final_state_sha256=final_state_sha256(sol), warmup_wall_s=warmup_wall_s,
             final_energy_aero_mean_jkg=mean_final_energy(sol, aero, μ),
             final_energy_vac_mean_jkg=mean_final_energy(sol, vac, μ))
         for name in POLICY_FIELDS

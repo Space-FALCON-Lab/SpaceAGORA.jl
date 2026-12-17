@@ -11,6 +11,8 @@ import Distributed
 struct CampaignSolve
     n_aerobrakers::Int
     n_vacuum::Int
+    companions::Int
+    links::Bool
     n_orbits::Float64
     smoke_s::Union{Nothing, Float64}   # shortens the arc, for smoke tests
     outdir::String
@@ -21,11 +23,11 @@ end
 # the solve did not fly). The solve's results table is deleted once summarized.
 function (c::CampaignSolve)(job::Tuple{Int, Int})
     sample, unit = job
-    n_total = c.n_aerobrakers + c.n_vacuum
+    n_total = c.n_aerobrakers + c.n_vacuum + c.companions
     members = unit == 0 ? collect(1:n_total) : [unit]
     set_gram_environment!()
     dir = joinpath(c.outdir, "results", "sample$(sample)_$(unit == 0 ? "constellation" : "sc$unit")_w$(Distributed.myid())")
-    args, fields, info = build_scenario(; n_aerobrakers=c.n_aerobrakers, n_vacuum=c.n_vacuum, sample_index=sample, n_orbits=c.n_orbits, spacecraft=members,
+    args, fields, info = build_scenario(; n_aerobrakers=c.n_aerobrakers, n_vacuum=c.n_vacuum, companions=c.companions, links=c.links, sample_index=sample, n_orbits=c.n_orbits, spacecraft=members,
         mission_time_s=c.smoke_s, diagnostics=false, results_directory=dir)
     # GC is stop-the-world, so the process's GC time during the solve is the time
     # this solve was paused, whichever thread collected.

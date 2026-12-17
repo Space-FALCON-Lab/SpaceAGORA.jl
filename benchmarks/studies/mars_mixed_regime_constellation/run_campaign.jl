@@ -2,14 +2,16 @@
 # run_monte_carlo.
 #
 #   julia --project=<env> -t <threads> run_campaign.jl [--samples=1:16] [--orbits=1]
-#       [--n-aero=4] [--n-vac=4] [--mode=constellation|separate] [--workers=0]
+#       [--n-aero=4] [--n-vac=4] [--companions=0] [--links=on|off] [--mode=constellation|separate] [--workers=0]
 #       [--smoke=SECONDS] [--outdir=DIR] [--no-warmup] [--route=auto|threads]
 #       [--worker-threads=1]
 #
 # constellation: one solve of the n-aero + n-vac spacecraft (8 by default) per
 # sample. separate: each spacecraft of each sample as its own one-spacecraft solve,
-# n-aero + n-vac solves per sample (same initial conditions, GRAM seed and
-# physics, per check (e) of run_pilot.jl). --workers=W starts W process workers
+# n-aero + n-vac + companions solves per sample (same initial conditions, GRAM seed and
+# physics, per check (e) of run_pilot.jl). --companions=N adds a companion trailing
+# each of the first N aerobrakers; --links=on joins each pair by a laser link
+# (constellation mode only: a separate solve has no partner). --workers=W starts W process workers
 # (--threads=1 each, as SpaceAGORA's pool does) and declares the workload to the
 # planner; the planner then chooses threads or the process pool itself. The route
 # it chose, the coordinator's thread count and the total wall time print at the
@@ -39,7 +41,7 @@ SpaceAGORA.EDGServices.require_provider()
 
 function parse_arguments(args)
     opts = Dict("samples" => "1:16", "orbits" => "1", "mode" => "constellation", "workers" => "0",
-                "smoke" => "", "n-aero" => "4", "n-vac" => "4", "outdir" => joinpath(REPO_ROOT, "output", "mars_mixed_regime_constellation_campaign"),
+                "smoke" => "", "n-aero" => "4", "n-vac" => "4", "companions" => "0", "links" => "off", "outdir" => joinpath(REPO_ROOT, "output", "mars_mixed_regime_constellation_campaign"),
                 "no-warmup" => "false", "route" => "auto", "worker-threads" => "1")
     for a in args
         m = match(r"^--([a-z-]+)(?:=(.*))?$", a)
@@ -47,6 +49,8 @@ function parse_arguments(args)
         opts[m[1]] = m[2] === nothing ? "true" : m[2]
     end
     opts["mode"] in ("constellation", "separate") || error("--mode must be constellation or separate")
+    opts["links"] in ("on", "off") || error("--links must be on or off")
+    opts["links"] == "on" && opts["mode"] == "separate" && error("--links=on needs --mode=constellation")
     opts["route"] in ("auto", "threads") || error("--route must be auto or threads")
     opts["route"] == "threads" && parse(Int, opts["workers"]) > 0 && error("--route=threads takes no --workers")
     return opts
@@ -86,17 +90,18 @@ function main(opts)
     outdir = abspath(opts["outdir"])
     smoke = isempty(opts["smoke"]) ? nothing : parse(Float64, opts["smoke"])
     n_aero, n_vac = parse(Int, opts["n-aero"]), parse(Int, opts["n-vac"])
-    n_total = n_aero + n_vac
+    companions, links = parse(Int, opts["companions"]), opts["links"] == "on"
+    n_total = n_aero + n_vac + companions
     mkpath(outdir)
 
     # The workers inherit the coordinator's environment when they start.
     MarsMixedConstellation.set_gram_environment!()
     ids = workers >= 1 ? prepare_workers!(workers, parse(Int, opts["worker-threads"])) : Int[]
-    solve = CampaignSolve(n_aero, n_vac, parse(Float64, opts["orbits"]), smoke, outdir)
+    solve = CampaignSolve(n_aero, n_vac, companions, links, parse(Float64, opts["orbits"]), smoke, outdir)
     jobs = mode === :constellation ? [(s, 0) for s in samples] : [(s, k) for s in samples for k in 1:n_total]
 
     if opts["no-warmup"] != "true"
-        warm = CampaignSolve(n_aero, n_vac, 1.0, 120.0, joinpath(outdir, "warmup"))
+        warm = CampaignSolve(n_aero, n_vac, companions, links, 1.0, 120.0, joinpath(outdir, "warmup"))
         warm_job = (0, mode === :constellation ? 0 : 1)
         @sync begin
             for w in ids
@@ -106,7 +111,7 @@ function main(opts)
         end
     end
 
-    _, _, info = MarsMixedConstellation.build_scenario(; n_aerobrakers=n_aero, n_vacuum=n_vac, n_orbits=parse(Float64, opts["orbits"]), spacecraft=[1],
+    _, _, info = MarsMixedConstellation.build_scenario(; n_aerobrakers=n_aero, n_vacuum=n_vac, companions=companions, n_orbits=parse(Float64, opts["orbits"]), spacecraft=[1],
         mission_time_s=smoke, results_directory=joinpath(outdir, "probe"))
     features = SpaceAGORA.SimulationCampaigns.campaign_route_features(samples=length(jobs), n_sats=mode === :constellation ? n_total : 1,
         density_family="gram_point", mission_time_s=info.mission_time_s, gram_lock_bound=opts["route"] != "threads")

@@ -5,7 +5,7 @@ module PerturbationEffectors
     using ..DynamicEffectors: facet_wrench_sum
     import ...EffectorSampling: link_wrench_capable, link_wrench
     using ...Planets: Earth, Mars, Venus, Moon, Titan, EARTH_MU_M3S2
-    using ...EphemeridesModels: spice_position_j2000_m, ephemerides_frame_lpi
+    using ...EphemeridesModels: spice_position_j2000_m, ephemerides_frame_lpi, ephemerides_sun_ii
     using ...ParallelPolicy
     using ....RuntimeServices: SPICE_LOCK
     using ...SimulationModel: SRPSunEphemerisCache, NBodyEphemerisCache, PlanetFrameEphemerisCache, SpiceRhsMemo

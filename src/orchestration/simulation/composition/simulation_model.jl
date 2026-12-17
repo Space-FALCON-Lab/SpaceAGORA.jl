@@ -206,6 +206,7 @@ include(joinpath(@__DIR__, "..", "..", "..", "models", "dynamics", "effectors", 
 @reexport using .DynamicEffectors
 include(joinpath(@__DIR__, "..", "..", "parallel", "routing", "effector_routing.jl"))
 include(joinpath(@__DIR__, "..", "..", "..", "models", "environment", "gravity", "gravity_effectors.jl"))
+include(joinpath(@__DIR__, "..", "..", "..", "models", "environment", "ephemerides", "ephemeris_tables.jl"))
 include(joinpath(@__DIR__, "..", "..", "..", "models", "environment", "aerodynamics", "aerodynamic_effectors.jl"))
 
 # Machine constants, contention inputs and robust timing for the parallel

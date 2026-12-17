@@ -2037,6 +2037,20 @@ end
     return nothing
 end
 
+# SPICE calls that bypass the ephemeris tables, counted process-wide: the
+# tables answer the RHS, and anything that reaches spkpos, pxform or sxform
+# directly (a callback, a guidance query, a table-miss fallback) is counted here.
+_direct_spice_call_counts() = (;
+    SimulationModel.EphemeridesModels.direct_spice_call_counts()...,
+    sxform=SimulationModel.FrameTransforms._DIRECT_SXFORM_CALLS[],
+)
+
+function _reset_direct_spice_call_counts!()
+    SimulationModel.EphemeridesModels.reset_direct_spice_call_counts!()
+    Base.Threads.atomic_xchg!(SimulationModel.FrameTransforms._DIRECT_SXFORM_CALLS, 0)
+    return nothing
+end
+
 @inline function _reset_spice_rhs_memo!(p)
     memo = p.shared_buffers.spice_rhs_memo
     lock(memo.lock) do
@@ -2055,7 +2069,11 @@ end
     srp_build = counters.srp_spkpos_cache_build_calls[]
     planet_runtime = counters.planet_pxform_runtime_calls[]
     planet_build = counters.planet_pxform_cache_build_calls[]
+    direct = _direct_spice_call_counts()
     return (
+        direct_spkpos_calls=direct.spkpos,
+        direct_pxform_calls=direct.pxform,
+        direct_sxform_calls=direct.sxform,
         nbody_spkpos_runtime_calls=nbody_runtime,
         nbody_spkpos_cache_build_calls=nbody_build,
         nbody_spkpos_total_calls=(nbody_runtime + nbody_build),
@@ -2958,6 +2976,8 @@ function _prepare_run_ephemerides!(args, p)
     _initialize_nbody_ephemeris_cache!(p, et_start, mission_end)
     _initialize_srp_sun_ephemeris_cache!(p, et_start, mission_end)
     _initialize_planet_frame_ephemeris_cache!(p, et_start, mission_end)
+    # The table builds above call SPICE directly; count only what the solve does.
+    _reset_direct_spice_call_counts!()
     return mission_end
 end
 

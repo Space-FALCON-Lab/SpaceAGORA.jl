@@ -371,8 +371,8 @@ function descent_environment(model::ApolloDescentGuidanceModel, u, p::ODEParams,
     planet = p.args.environment_model.planet
     ephem = p.args.environment_model.ephemerides_model
     et = _descent_ephemeris_time(p, t)
-    r_p, v_p = r_intor_p!(pos, vel, planet, et, ephem)
-    l_pi = ephemerides_frame_lpi(ephem, planet, et)
+    l_pi = _planet_lpi_at_et(planet, ephem, p.shared_buffers, et)
+    r_p, v_p = _planet_relative_state(pos, vel, planet, l_pi)
     i in model.spacecraft_indices || throw(ArgumentError("spacecraft index $i is not selected for descent"))
     frame = model.state.site_frame[i]
     if frame === nothing

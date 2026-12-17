@@ -3,7 +3,8 @@
 # compiled once there and never inlined, for the reason given at its definition;
 # `_planet_lpi_at` is kept `@noinline` as well, since the serial route and the
 # flat route's pre-fill reach it from different sites.
-using ..DynamicEffectors.PerturbationEffectors: _planet_lpi_from_cache, _planet_lpi_at_et
+using ..DynamicEffectors.PerturbationEffectors: _planet_lpi_from_cache, _planet_lpi_at_et, _planet_relative_state,
+    _planet_fixed_state_at_et, _sun_direction_at_et
 
 @noinline function _planet_lpi_at(p, t::Float64)::SMatrix{3, 3, Float64}
     return _planet_lpi_at_et(
@@ -21,21 +22,6 @@ end
 # where a station end reads the planet's current `L_PI`.
 @inline _station_planet_frame(p, t) =
     has_ground_stations(p.args.interlink_model) && isfinite(t) ? _planet_lpi_at(p, Float64(t)) : nothing
-
-@noinline function _planet_relative_state(
-    pos_ii::SVector{3, Float64},
-    vel_ii::SVector{3, Float64},
-    planet,
-    l_pi::SMatrix{3, 3, Float64}
-)::Tuple{SVector{3, Float64}, SVector{3, Float64}}
-    pos_pp = SVector{3, Float64}(l_pi * pos_ii)
-    # planet.ω is the spin vector in the planet-fixed frame (pole = +z there), so
-    # the transport term must be evaluated AFTER rotating into that frame; taking
-    # the cross product in J2000 axes points the co-rotation velocity along the
-    # J2000 pole instead of the body pole (~250 m/s misdirected at Mars periapsis).
-    vel_pp = SVector{3, Float64}(l_pi * vel_ii - cross(planet.ω, pos_pp))
-    return pos_pp, vel_pp
-end
 
 function update_planet_frame_callback()
     condition(u, t, integrator) = true

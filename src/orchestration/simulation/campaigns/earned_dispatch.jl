@@ -354,9 +354,12 @@ function _run_campaign_earned(f, seeds::Vector, features::OuterRouteFeatures,
         features; tuning=tuning, machine_class=ParallelProfiles._machine_parallel_class(),
         threads_available=nthreads > 1, parallel_enabled=true)
     if _starts_on_warm_pool(route, pool_cap, _pool_startup_estimate(campaign_process_pool(), pool_cap))
-        plan = (route=:process, threads=pool_cap, inner_thread_budget=max(1, fld(nthreads, pool_cap)),
+        # The static runner reads `threads` as concurrent samples and converts
+        # back to workers itself.
+        concurrent = min(pool_cap * slots_per_worker, n)
+        plan = (route=:process, threads=concurrent, inner_thread_budget=max(1, fld(nthreads, pool_cap)),
                 local_slots=0, gc_first=true)
-        return _run_campaign_with_route_env(f, MonteCarloSpec(seeds=seeds, threads=pool_cap, fail_fast=fail_fast), plan)
+        return _run_campaign_with_route_env(f, MonteCarloSpec(seeds=seeds, threads=concurrent, fail_fast=fail_fast), plan)
     end
     return with_outer_split_share(split_share(locals)) do
         _dispatch_earned(f, seeds, locals, pool_cap, features, tuning;

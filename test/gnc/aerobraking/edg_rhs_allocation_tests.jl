@@ -1,0 +1,62 @@
+# What one derivative evaluation allocates in a run with the EDG control model and
+# a bound attitude controller per spacecraft. A campaign runs this evaluation on
+# many threads at once, and heap allocation in it becomes stop-the-world garbage
+# collection. The control effectors form a heterogeneous tuple that the evaluation
+# indexes at run time, so a controller type whose values are copied out of a
+# tuple (an immutable struct with reference fields) allocates on every read.
+module EDGRhsAllocationTests
+using Test, StaticArrays, SpaceAGORA
+const SM = SpaceAGORA.SimulationModel
+const SE = SpaceAGORA.SimulationEngine
+const CH = SM.ControlHooks
+
+function configuration(n; mission_time)
+    planet = SM.make_no_gram_planet(:earth)
+    sats = map(1:n) do id
+        sc = SM.make_three_body_spacecraft(bus_dims=(2.0, 2.0, 2.0), panel_dims=(0.02, 2.0, 1.0), bus_mass=500.0,
+            panel_mass_each=10.0, panel_offset_y=2.0, id=id,
+            ic=SM.InitialCondition(ra=planet.Rp_e + 120e3, rp=planet.Rp_e + 120e3, i=0.0, ω=0.0, Ω=0.0, ν=10.0id))
+        pid = CH.QuaternionPIDAttitudeControlModel(inertia=SMatrix{3, 3, Float64, 9}(sc.root.inertia),
+            kw=fill(-4.0, 3), kq=fill(-1.0, 3), ki=zeros(3))
+        sc.control = SM.ControlModel((pid,), [1.0])
+        sc
+    end
+    edg = SM.AerobrakingEnergyDepletionConfig(guidance_modes=(:max_energy_depletion,), max_energy_submodes=(:heat_rate, :structural_load),
+        controlled_panel_links=(2, 3), heat_rate_limit_w_cm2=0.15, structural_load_limit_pa=0.5, min_alpha_rad=1e-4, max_alpha_rad=pi / 2)
+    state = SM.AerobrakingEnergyDepletionState(num_sats=n)
+    return SM.SimulationConfiguration(
+        simulation_settings=SM.SimulationSettings(results=false, verbose=false, generate_plots=false),
+        mission_configuration=SM.MissionConfiguration(mission_type=SM.MissionTime, mission_time=mission_time, keplerian=false,
+            orientation_sim=true, num_steps_to_save=25),
+        environment_model=SM.EnvironmentModel(planet=planet, EI=160.0, density_model=SM.ExponentialAtmosphereModel(1e-8, 120e3, 20e3; temperature_k=200.0),
+            ephemerides_model=SM.SimpleEphemeridesModel(), wind=false, topography=false,
+            thermal_model=SM.MaxwellianHeat(thermal_accomodation_factor=1.0, planet=planet)),
+        dynamics_model=SM.DynamicsModel(SM.SpacecraftModel[sats...], (SM.InverseSquaredGravityModel(), SM.AerodynamicCoefficientfM())),
+        guidance_model=SM.GuidanceModel((SM.AerobrakingEnergyDepletionGuidanceModel(edg, state),), [1 / 3]),
+        control_model=SM.ControlModel((SM.AerobrakingEnergyDepletionControlModel(edg, state),), [1 / 3]),
+        initial_time=SM.InitialTime(year=2024, month=1, day=1), solver_config=SM.SolverConfig(solver_mode=:tsit5))
+end
+
+# The integrator at the end of a short run, taken from a callback.
+function integrator_after_run(args)
+    held = Ref{Any}(nothing)
+    probe = SE.DiffEqBase.DiscreteCallback((u, t, i) -> (held[] = i; false), i -> nothing; save_positions=(false, false))
+    run_simulation(args; extra_callbacks=(probe,))
+    return held[]
+end
+
+@testset "One derivative evaluation with mixed controllers" begin
+    integrator = integrator_after_run(configuration(4; mission_time=2.0))
+    u, p, t = integrator.u, integrator.p, Float64(integrator.t)
+    du = similar(u)
+    SE.spacecraft_dynamics!(du, u, p, t)
+    bytes = @allocated SE.spacecraft_dynamics!(du, u, p, t)
+    @info "derivative evaluation, 4 spacecraft, EDG model and 4 attitude controllers" bytes
+    # Left: the type-erased call that applies the controllers (a boxed state view and
+    # result, the wheel-torque accumulator), the parallel policy's decision record,
+    # and the orientation rate vector. Each is a few hundred bytes per evaluation;
+    # without this change the EDG model alone was 2 KB.
+    @test bytes <= 1200
+end
+
+end

@@ -10,11 +10,11 @@
 #   t64_s0         -t 64 on socket 0, memory on socket 0 (cores 0-63, nodes 0-3)
 #   t64_s0_remote  -t 64 on socket 0, memory on socket 1 (every access crosses the link)
 #   t64_split      -t 64 as 32 + 32 (cores 0-31 and 64-95), memory local to each core
-#   t96_split      -t 96 as 48 + 48 (cores 0-47 and 64-111), memory local to each core
+#   t65_span       -t 65 on cores 0-64: all of socket 0 plus core 64 on socket 1, local memory
 #   t128           -t 128, whole node (the E6 point)
 # t64_s0 vs t64_split isolates the cost of spanning sockets at equal width; t64_s0 vs
-# t64_s0_remote bounds the cost of remote memory alone; t96_split says whether the third
-# 32 cores pay for themselves once two sockets are in play.
+# t64_s0_remote bounds the cost of remote memory alone; t65_span differs from t64_s0 by one
+# thread on the other socket, so it isolates the cost of the run spanning two sockets.
 #
 # Each process also records the node's /sys numastat counters before and after it
 # (numa_hit, numa_miss, other_node summed over nodes) as a cheap remote-access measure;
@@ -76,7 +76,7 @@ for r in $(seq 1 "$ROUNDS"); do
   point t64_s0 64 numactl --physcpubind=0-63 --membind=0-3
   point t64_s0_remote 64 numactl --physcpubind=0-63 --membind=4-7
   point t64_split 64 numactl --physcpubind=0-31,64-95 --localalloc
-  point t96_split 96 numactl --physcpubind=0-47,64-111 --localalloc
+  point t65_span 65 numactl --physcpubind=0-64 --localalloc
   point t128 128
 done
 say "done; $FAILS failed points; rows in $CSV_OUT"

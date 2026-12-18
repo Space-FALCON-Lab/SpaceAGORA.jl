@@ -129,13 +129,13 @@ end
     available = _default_thread_pool_size()
     physical > 0 && (available = min(available, max(physical, auto_thread_min_budget())))
     if budget <= 0
-        # An automatic width starts on one socket: a region spanning sockets
-        # sends its barrier and shared state across the socket link, which made
-        # one solve slower on 128 threads than on 64 (measurements in
-        # docs/contributing/parallel_internals.md). The solve's width tuner
-        # widens it where more sockets measure faster. Campaigns still use the
-        # other sockets through the outer process split; an explicit budget is
-        # the caller's call and keeps the node cap.
+        # An automatic width starts on one socket: on a 2 x 64-core node a
+        # 128-wide region was no faster per RHS call than a 64-wide one, and the
+        # whole solve was slower and less predictable (measurements and what is
+        # known of the cause in docs/contributing/parallel_internals.md). The
+        # solve's width tuner widens it where more sockets measure faster.
+        # Campaigns still use the other sockets through the outer process split;
+        # an explicit budget is the caller's call and keeps the node cap.
         if sockets > 0 && forced === nothing && (split === nothing || split.inner_thread_budget === nothing)
             socket = ParallelProfiles.machine_topology().physical_cores_per_socket
             socket > 0 && (available = min(available, max(sockets * socket, auto_thread_min_budget())))

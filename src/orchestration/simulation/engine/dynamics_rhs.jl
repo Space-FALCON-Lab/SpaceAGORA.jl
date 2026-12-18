@@ -1562,11 +1562,11 @@ _spin_barrier_observe!(p, t::SimulationModel.SpinBarrierTuner, elapsed_ns::Int64
 # ── Inner width, auto ───────────────────────────────────────────────────────
 #
 # On a multi-socket machine an automatic width starts on one socket's physical
-# cores (effective_inner_thread_budget): a region spanning sockets pays the
-# socket link for its barrier and shared state, which wins for light solves
-# (4096 spacecraft in vacuum, numbers in docs/contributing/parallel_internals.md).
+# cores (effective_inner_thread_budget): a solve spanning both sockets of a
+# 2 x 64-core node was slower for a light RHS (4096 spacecraft in vacuum; numbers
+# and what is known of the cause in docs/contributing/parallel_internals.md).
 # A heavier RHS (interlinks, attitude controllers, atmosphere, aero) does more
-# work per region and may gain more from further sockets than the link costs, so
+# work per region and may gain more from further sockets than spanning costs, so
 # the solve times neighboring widths in place with the machinery of the spin
 # barrier above. The widths are the rungs 1, 2, 4, ... sockets and the full node
 # (ParallelPolicy.automatic_inner_rungs). A probe compares the incumbent rung

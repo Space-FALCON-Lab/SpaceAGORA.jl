@@ -438,4 +438,38 @@ end
 end
 
 
+# Counts the frame lookups every boundary-side evaluation makes.
+struct CountingEphemerides{M} <: SpaceAGORA.SimulationModel.AbstractEphemeridesModel
+ inner::M
+ frame_lookups::Base.RefValue{Int}
+end
+const _EM=SimulationModel
+_EM.ephemerides_requires_spice(m::CountingEphemerides)=_EM.ephemerides_requires_spice(m.inner)
+_EM.ephemerides_cache_key(m::CountingEphemerides)=_EM.ephemerides_cache_key(m.inner)
+_EM.ephemerides_epoch_seconds(m::CountingEphemerides,t)=_EM.ephemerides_epoch_seconds(m.inner,t)
+_EM.ephemerides_sun_ii(m::CountingEphemerides,planet,et)=_EM.ephemerides_sun_ii(m.inner,planet,et)
+function _EM.ephemerides_frame_lpi(m::CountingEphemerides,planet,et)
+ m.frame_lookups[]+=1
+ return _EM.ephemerides_frame_lpi(m.inner,planet,et)
+end
+
+@testset "Initial sides are evaluated once per state, not once per initializer" begin
+ lookups=Ref(0)
+ solve_with(n)=begin
+  c=_edg_test_context(heat_load_limit_j_cm2=30.,ephemerides_model=CountingEphemerides(_EM.SimpleEphemeridesModel(),lookups))
+  c.u.sc[1].pos .= [c.args.environment_model.planet.Rp_e+140000.,0,0]
+  c.u.sc[1].vel .= [1000.,0,0]
+  c.u.sc[1].heat_loads .= 0.
+  CH._edg_initialize_heat_accounting!(c.args,c.u,0.)
+  cbs=[DiscreteCallback((u,t,i)->false,i->nothing;initialize=(cb,u,t,i)->nothing) for _ in 1:n]
+  lookups[]=0
+  solve(ODEProblem(linear_rhs!,copy(c.u),(0.,0.),c.p),Tsit5();callback=_edg_observe_heat_callbacks(CallbackSet(cbs...),1))
+  @test c.state.heat_boundary_inside[1]===true
+  lookups[]
+ end
+ one=solve_with(1)
+ @test one>0
+ @test solve_with(8)==one
+end
+
 end

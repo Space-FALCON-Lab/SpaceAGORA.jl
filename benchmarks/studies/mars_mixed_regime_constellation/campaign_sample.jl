@@ -47,7 +47,14 @@ function (c::CampaignSolve)(job::Tuple{Int, Int})
         m = energy_change(df, j, info.planet.μ)
         dE[k], min_alt_m[k] = m.dE, m.min_alt_m
     end
-    rm(dir; recursive=true)
+    # Best effort: on Expanse's NFS home the delete can fail with ENOTEMPTY while a
+    # just-closed file is still being released (E2 job 56567767 lost 1,965 of 2,048
+    # finished samples to it), and a leftover directory must not drop the sample.
+    try
+        rm(dir; recursive=true)
+    catch err
+        @warn "Could not remove $dir; the sample is kept" exception=err
+    end
     return (sample=sample, unit=unit, retcode=string(sol.retcode), sim_time_s=df.time[end], wall_s=wall_s, gc_s=gc_s,
             dE=dE, min_alt_m=min_alt_m, final_state_sha256=final_state_sha256(sol),
             naccept=sol.stats.naccept, nf=sol.stats.nf, nreject=sol.stats.nreject,

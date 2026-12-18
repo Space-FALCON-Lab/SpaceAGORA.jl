@@ -83,6 +83,26 @@ end
     return Float64(el_time[idx])
 end
 
+# The states native GRAM does not answer: vacuum above 2000 km, and the analytic
+# polyfit between the entry interface and 2000 km on a non-keplerian run. Returns
+# `nothing` when the query belongs to native GRAM. Every route that serves GRAM
+# densities (the in-process scalar path, the isolated pool, the process service)
+# must apply this same rule, or the density a spacecraft sees depends on which
+# route happened to serve it.
+@inline function _gram_local_density_state(
+    h::Float64,
+    p,
+)::Union{Nothing, Tuple{Float64, Float64, SVector{3, Float64}}}
+    EI = p.args.environment_model.EI * 1e3
+    drag_state = h - EI <= 0.0
+    if h > 2000.0e3
+        return 0.0, p.args.environment_model.planet.T_ref, SVector{3, Float64}(0.0, 0.0, 0.0)
+    elseif !drag_state && !p.args.mission_configuration.keplerian
+        return EnvironmentModels.density_polyfit(h, p)
+    end
+    return nothing
+end
+
 @inline function _gram_isolated_pool_density_state(
     model::EnvironmentModels.GRAMAtmosphereModel,
     h::Float64,
@@ -93,13 +113,8 @@ end
     p,
     model_lock::ReentrantLock
 )::Tuple{Float64, Float64, SVector{3, Float64}}
-    EI = p.args.environment_model.EI * 1e3
-    drag_state = h - EI <= 0.0
-    if h > 2000.0e3
-        return 0.0, p.args.environment_model.planet.T_ref, SVector{3, Float64}(0.0, 0.0, 0.0)
-    elseif !drag_state && !p.args.mission_configuration.keplerian
-        return EnvironmentModels.density_polyfit(h, p)
-    end
+    local_state = _gram_local_density_state(h, p)
+    local_state === nothing || return local_state
     return Base.invokelatest(
         EnvironmentModels._gram_core_density_state,
         model.core,

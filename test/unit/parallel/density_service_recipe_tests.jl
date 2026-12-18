@@ -261,7 +261,7 @@ batch(kwargs; hs=[11.0, 12.0, 13.0]) = PP.density_batch_remote(
                     model = EM.GRAMAtmosphereModel(nothing, ReentrantLock(), bad)
                     rho, temp = fill(-1.0, 4), fill(-2.0, 4)
                     winds = fill(SVector(-3.0, -3.0, -3.0), 4)
-                    p = (args=(environment_model=(planet=(T_ref=200.0,),),),)
+                    p = (args=(environment_model=(planet=(T_ref=200.0,), EI=1.0e9), mission_configuration=(keplerian=false,)),)
                     @test_logs (:warn, r"Density service worker failed on a batch") begin
                         @test !CB._gram_process_pool_batch_eval!(rho, temp, winds, model,
                             hs, zeros(4), zeros(4), 0.0, true, p)
@@ -305,7 +305,7 @@ batch(kwargs; hs=[11.0, 12.0, 13.0]) = PP.density_batch_remote(
             hs = [11.0, 12.0, 13.0, 14.0]
             rho, temp = fill(-1.0, 4), fill(-2.0, 4)
             winds = fill(SVector(-3.0, -3.0, -3.0), 4)
-            p = (args=(environment_model=(planet=(T_ref=200.0,),),),)
+            p = (args=(environment_model=(planet=(T_ref=200.0,), EI=1.0e9), mission_configuration=(keplerian=false,)),)
             batch_eval(model) = CB._gram_process_pool_batch_eval!(rho, temp, winds, model,
                 hs, zeros(4), zeros(4), 0.0, true, p)
             pool = PP.density_process_pool()
@@ -652,7 +652,7 @@ end
     @testset "batch evaluator passes the requested wind flag through" begin
         with_fixture() do ctx
             model = EM.GRAMAtmosphereModel(NominalWindCore(), ReentrantLock(), recipe(seed=53))
-            p = (args=(environment_model=(planet=(T_ref=200.0,),),),)
+            p = (args=(environment_model=(planet=(T_ref=200.0,), EI=1.0e9), mission_configuration=(keplerian=false,)),)
             with_local_density_pool("auto") do
                 # Under auto the batch path serves only a pool its earned start
                 # has brought up; stand in for that start.
@@ -673,6 +673,36 @@ end
                     @test winds == [SVector(0.5, 0.7, 5.0), SVector(0.6, 0.8, 6.0)]
                 end
             end
+        end
+    end
+end
+
+@testset "batch evaluator applies the in-process vacuum and polyfit rule" begin
+    with_fixture() do ctx
+        model = EM.GRAMAtmosphereModel(NominalWindCore(), ReentrantLock(), recipe(seed=61))
+        p = fill_params(model; wind=false)
+        # Below the entry interface, above it (polyfit), above 2000 km (vacuum),
+        # and a second native point below -30 m (floored before it is sent).
+        hs = [150.0e3, 900.0e3, 2500.0e3, -100.0]
+        n = length(hs)
+        with_local_density_pool("on") do
+            rho, temp = fill(-1.0, n), fill(-2.0, n)
+            winds = fill(FILL_SENTINEL_WIND, n)
+            @test CB._gram_process_pool_batch_eval!(rho, temp, winds, model,
+                hs, fill(0.1, n), fill(0.2, n), [1.0, 2.0, 3.0, 4.0], false, p)
+            T_ref = p.args.environment_model.planet.T_ref
+            # Only the native-GRAM points reach the service, at their floored heights.
+            @test last.(ctx.events) == [150.0e3, -30.0]
+            @test (rho[1], temp[1], winds[1]) == (61.0, T_ref + 150.0e3, SVector(0.1, 0.2, 1.0))
+            @test (rho[4], temp[4], winds[4]) == (61.0, T_ref - 30.0, SVector(0.1, 0.2, 4.0))
+            @test (rho[2], temp[2], winds[2]) == EM.density_polyfit(hs[2], p)
+            @test (rho[3], temp[3], winds[3]) == (0.0, T_ref, FILL_ZERO_WIND)
+
+            # Nothing native to ask: answered locally, no dispatch.
+            empty!(ctx.events)
+            @test CB._gram_process_pool_batch_eval!(rho, temp, winds, model,
+                hs[2:3], [0.1, 0.1], [0.2, 0.2], 0.0, false, p)
+            @test isempty(ctx.events)
         end
     end
 end

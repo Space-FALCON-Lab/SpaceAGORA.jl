@@ -232,7 +232,11 @@ oversubscribing it. The split is a scoped value, not an environment variable: on
 the samples of that campaign see it. The inner budget is also never wider than the
 machine's physical cores, whatever `-t` or the exported budget says: on an SMT
 machine a region wider than the cores runs sibling threads on one core, and its
-barrier waits for the slower sibling. A nested adaptive campaign (a campaign
+barrier waits for the slower sibling. An automatic width (no forced plan, no
+split share, `SPACEAGORA_INNER_THREAD_BUDGET` unset) is further capped at the
+physical cores of one socket: one solve on a 2 x 64-core node took a median
+2.83 s at 128 threads against 1.66 s at 64. An explicit budget is capped only
+at the node's physical cores. A nested adaptive campaign (a campaign
 running inside another campaign's worker, or under a forced `outer_active=true`) yields to the enclosing split: it runs serially.
 
 The spherical-harmonics gravity SIMD batch runs on every right-hand-side

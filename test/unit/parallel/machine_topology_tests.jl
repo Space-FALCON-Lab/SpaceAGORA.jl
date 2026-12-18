@@ -44,6 +44,17 @@ const CPU_THREADS_COUNT_EVERY_CORE = Sys.islinux()
         @test q == -1.0 || q > 0.0
     end
 
+    @testset "cores per socket" begin
+        two_sockets = [(c, c < 64 ? 0 : 1, c % 64) for c in 0:127]
+        @test MT._package_core_counts(two_sockets) == (2, 64)
+        # Affinity covering 48 cores of each socket.
+        @test MT._package_core_counts([t for t in two_sockets if t[3] < 48]) == (2, 48)
+        @test MT._package_core_counts([(c, 0, c) for c in 0:7]) == (1, 8)
+        # SMT siblings share a core id.
+        @test MT._package_core_counts([(0, 0, 0), (12, 0, 0), (1, 0, 1), (13, 0, 1)]) == (1, 2)
+        @test MT._package_core_counts(Tuple{Int,Int,Int}[]) == (0, 0)
+    end
+
     @testset "snapshot is internally consistent" begin
         t = MT.refresh_machine_topology!()
         @test t.cpu_threads >= 1
@@ -56,6 +67,8 @@ const CPU_THREADS_COUNT_EVERY_CORE = Sys.islinux()
             @test_skip t.smt_ratio >= 1.0
         end
         @test t.affinity_cores == -1 || 1 <= t.affinity_cores <= t.physical_cores
+        @test 1 <= t.sockets
+        @test 1 <= t.physical_cores_per_socket <= t.physical_cores
         @test t.source in (:physical, :affinity, :quota, :override)
         @test MT.usable_core_budget() == t.usable_cores
     end

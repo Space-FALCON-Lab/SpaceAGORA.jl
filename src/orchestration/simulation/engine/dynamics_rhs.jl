@@ -1604,31 +1604,37 @@ end
     return false
 end
 
-# NBody batch pre-pass: third-body positions are read from the SpiceRhsMemo (or
-# the pre-warmed NBodyEphemerisCache) exactly once, then the force is accumulated
-# for all active satellites with a tight scalar loop.  No allocations.
+# The batchable kernels fill the slots of spacecraft `lo:hi` only, from a
+# context computed once per RHS call on one thread (`_batchable_context`): the
+# lookups that read shared, mutable ephemeris state (the SpiceRhsMemo, the
+# counters) stay out of the workers, which then read nothing but their own
+# spacecraft's inputs. A kernel writes only `slots[:, eff_idx, sat_idx]` for its
+# own spacecraft, so which worker runs a range cannot change a result.
+
+# NBody: third-body positions are read from the SpiceRhsMemo (or the pre-warmed
+# NBodyEphemerisCache) exactly once, as a tuple whose length is in its type so
+# the per-spacecraft force call is statically dispatched and allocation-free.
+@inline function _batchable_context(effector::SimulationModel.NBodyGravityModel, p, t::Float64)
+    isempty(effector.body_names) && return nothing
+    et = p.shared_buffers.et_start[] + t
+    return _PERTURBATION_EFFECTORS._nbody_positions_at_et(
+        effector.body_names, effector.primary_body_name, p.shared_buffers, et)
+end
+
 function _accumulate_nbody_flat_batch!(
     slots::Array{Float64, 3},
     eff_idx::Int,
     effector::SimulationModel.NBodyGravityModel,
+    body_positions,
     pos_buffers::Vector{SVector{3, Float64}},
     mass_buffers::Vector{Float64},
     active_flags,
     p,
-    t::Float64,
-    num_sats::Int,
+    lo::Int,
+    hi::Int,
 )::Nothing
-    n_bodies = length(effector.body_names)
-    n_bodies == 0 && return nothing
-
-    # Gather third-body positions once (O(n_bodies), not O(n_bodies x n_sats)),
-    # as a tuple whose length is in its type so the per-spacecraft force call
-    # below is statically dispatched and allocation-free.
-    et = p.shared_buffers.et_start[] + t
-    body_positions = _PERTURBATION_EFFECTORS._nbody_positions_at_et(
-        effector.body_names, effector.primary_body_name, p.shared_buffers, et)
-
-    @inbounds for sat_idx in 1:num_sats
+    body_positions === nothing && return nothing
+    @inbounds for sat_idx in lo:hi
         active_flags[sat_idx] || continue
         force = _PERTURBATION_EFFECTORS._nbody_force_ii(effector, pos_buffers[sat_idx], mass_buffers[sat_idx], body_positions)
         slots[1, eff_idx, sat_idx] = force[1]
@@ -1638,45 +1644,43 @@ function _accumulate_nbody_flat_batch!(
     return nothing
 end
 
-# SRP batch pre-pass: sun position is read once (from ephemeris cache or memo),
-# then SRP acceleration is accumulated for all active satellites.
-function _accumulate_srp_flat_batch!(
-    slots::Array{Float64, 3},
-    eff_idx::Int,
-    effector::SimulationModel.SolarRadiationPressureModel,
-    pos_buffers::Vector{SVector{3, Float64}},
-    mass_buffers::Vector{Float64},
-    active_flags,
-    p,
-    t::Float64,
-    num_sats::Int,
-)::Nothing
+# SRP: the sun position is read once (from the ephemeris cache or the memo).
+@inline function _batchable_context(effector::SimulationModel.SolarRadiationPressureModel, p, t::Float64)
     effector.A == 0.0 && return nothing
-
     et = p.shared_buffers.et_start[] + t
     primary_body_name = SimulationModel.DynamicEffectors._spice_query_name(p.args.environment_model.planet.name)
     memo_enabled = p.shared_buffers.spice_rhs_memo_enabled[]
     memo         = p.shared_buffers.spice_rhs_memo
     counter      = p.shared_buffers.spice_runtime_counters.srp_spkpos_runtime_calls
 
-    sun_pos = if effector.direct || effector.albedo
+    if effector.direct || effector.albedo
         srp_cache = p.shared_buffers.srp_sun_ephemeris_cache[]
         if srp_cache isa SimulationModel.SRPSunEphemerisCache
             pos = SimulationModel.DynamicEffectors._srp_sun_position_from_cache_j2000_m(srp_cache, et)
-            pos !== nothing ? pos : _PERTURBATION_EFFECTORS._srp_sun_position_from_spice_j2000_m(et, primary_body_name, memo_enabled, memo, counter)
-        else
-            _PERTURBATION_EFFECTORS._srp_sun_position_from_spice_j2000_m(et, primary_body_name, memo_enabled, memo, counter)
+            return pos !== nothing ? pos : _PERTURBATION_EFFECTORS._srp_sun_position_from_spice_j2000_m(et, primary_body_name, memo_enabled, memo, counter)
         end
-    else
-        SVector{3, Float64}(0.0, 0.0, 0.0)
+        return _PERTURBATION_EFFECTORS._srp_sun_position_from_spice_j2000_m(et, primary_body_name, memo_enabled, memo, counter)
     end
+    return SVector{3, Float64}(0.0, 0.0, 0.0)
+end
 
+function _accumulate_srp_flat_batch!(
+    slots::Array{Float64, 3},
+    eff_idx::Int,
+    effector::SimulationModel.SolarRadiationPressureModel,
+    sun_pos,
+    pos_buffers::Vector{SVector{3, Float64}},
+    mass_buffers::Vector{Float64},
+    active_flags,
+    p,
+    lo::Int,
+    hi::Int,
+)::Nothing
+    sun_pos === nothing && return nothing
     planet = p.args.environment_model.planet
-    @inbounds for sat_idx in 1:num_sats
+    @inbounds for sat_idx in lo:hi
         active_flags[sat_idx] || continue
-        pos_ii = pos_buffers[sat_idx]
-        mass   = mass_buffers[sat_idx]
-        force = _PERTURBATION_EFFECTORS._srp_force_ii(effector, planet, pos_ii, sun_pos, mass)
+        force = _PERTURBATION_EFFECTORS._srp_force_ii(effector, planet, pos_buffers[sat_idx], sun_pos, mass_buffers[sat_idx])
         slots[1, eff_idx, sat_idx] = force[1]
         slots[2, eff_idx, sat_idx] = force[2]
         slots[3, eff_idx, sat_idx] = force[3]
@@ -1685,29 +1689,30 @@ function _accumulate_srp_flat_batch!(
     return nothing
 end
 
-# Inverse-square gravity batch pre-pass: no shared ephemeris lookup to hoist (the
-# primary is at the frame origin), so the win here is purely eliminating
-# per-satellite Polyester/flat-queue dispatch for a kernel whose body is a few
-# FLOPs — too cheap to ever amortise task-spawn overhead. Delegates to the same
-# `_inverse_squared_gravity_accel` helper the model's `wrench` uses, so
-# results are bit-identical to the per-satellite path.
+# Inverse-square gravity: no shared ephemeris lookup to hoist (the primary is at
+# the frame origin), so the win here is purely eliminating per-satellite
+# Polyester/flat-queue dispatch for a kernel whose body is a few FLOPs -- too
+# cheap to ever amortise task-spawn overhead. Delegates to the same
+# `_inverse_squared_force_ii` helper the model's `wrench` uses, so results are
+# bit-identical to the per-satellite path.
+@inline _batchable_context(::SimulationModel.InverseSquaredGravityModel, p, t::Float64) = nothing
+
 function _accumulate_invsq_flat_batch!(
     slots::Array{Float64, 3},
     eff_idx::Int,
     effector::SimulationModel.InverseSquaredGravityModel,
+    ::Nothing,
     pos_buffers::Vector{SVector{3, Float64}},
     mass_buffers::Vector{Float64},
     active_flags,
     p,
-    t::Float64,
-    num_sats::Int,
+    lo::Int,
+    hi::Int,
 )::Nothing
     planet = p.args.environment_model.planet
-    @inbounds for sat_idx in 1:num_sats
+    @inbounds for sat_idx in lo:hi
         active_flags[sat_idx] || continue
-        pos_ii = pos_buffers[sat_idx]
-        mass   = mass_buffers[sat_idx]
-        force = _GRAVITY_EFFECTORS._inverse_squared_force_ii(pos_ii, mass, planet)
+        force = _GRAVITY_EFFECTORS._inverse_squared_force_ii(pos_buffers[sat_idx], mass_buffers[sat_idx], planet)
         slots[1, eff_idx, sat_idx] = force[1]
         slots[2, eff_idx, sat_idx] = force[2]
         slots[3, eff_idx, sat_idx] = force[3]
@@ -1716,29 +1721,28 @@ function _accumulate_invsq_flat_batch!(
     return nothing
 end
 
-# Inverse-square + J2 gravity batch pre-pass: J2 needs the position in the
-# planet-fixed frame, so l_pi (inertial->planet rotation) is computed once per
-# RHS call — analogous to the harmonics pre-pass computing lpi once instead of
-# per satellite — then the per-satellite loop is a tight, allocation-free scalar
-# sweep with no further shared lookups.
+# Inverse-square + J2 gravity: J2 needs the position in the planet-fixed frame,
+# so l_pi (inertial->planet rotation) is computed once per RHS call -- analogous
+# to the harmonics pre-pass computing lpi once instead of per satellite -- and
+# the per-satellite loop is then a tight, allocation-free scalar sweep.
+@inline _batchable_context(::SimulationModel.InverseSquaredJ2GravityModel, p, t::Float64) = _planet_lpi_at_engine(p, t)
+
 function _accumulate_invsq_j2_flat_batch!(
     slots::Array{Float64, 3},
     eff_idx::Int,
     effector::SimulationModel.InverseSquaredJ2GravityModel,
+    l_pi,
     pos_buffers::Vector{SVector{3, Float64}},
     mass_buffers::Vector{Float64},
     active_flags,
     p,
-    t::Float64,
-    num_sats::Int,
+    lo::Int,
+    hi::Int,
 )::Nothing
     planet = p.args.environment_model.planet
-    l_pi = _planet_lpi_at_engine(p, t)
-    @inbounds for sat_idx in 1:num_sats
+    @inbounds for sat_idx in lo:hi
         active_flags[sat_idx] || continue
-        pos_ii = pos_buffers[sat_idx]
-        mass   = mass_buffers[sat_idx]
-        force = _GRAVITY_EFFECTORS._inverse_squared_j2_force_ii(pos_ii, mass, l_pi, planet)
+        force = _GRAVITY_EFFECTORS._inverse_squared_j2_force_ii(pos_buffers[sat_idx], mass_buffers[sat_idx], l_pi, planet)
         slots[1, eff_idx, sat_idx] = force[1]
         slots[2, eff_idx, sat_idx] = force[2]
         slots[3, eff_idx, sat_idx] = force[3]
@@ -1752,23 +1756,58 @@ end
     slots::Array{Float64, 3},
     eff_idx::Int,
     effector,
+    context,
     pos_buffers::Vector{SVector{3, Float64}},
     mass_buffers::Vector{Float64},
     active_flags,
     p,
-    t::Float64,
-    num_sats::Int,
+    lo::Int,
+    hi::Int,
 )::Nothing
     if effector isa SimulationModel.NBodyGravityModel
-        return _accumulate_nbody_flat_batch!(slots, eff_idx, effector, pos_buffers, mass_buffers, active_flags, p, t, num_sats)
+        return _accumulate_nbody_flat_batch!(slots, eff_idx, effector, context, pos_buffers, mass_buffers, active_flags, p, lo, hi)
     elseif effector isa SimulationModel.SolarRadiationPressureModel
-        return _accumulate_srp_flat_batch!(slots, eff_idx, effector, pos_buffers, mass_buffers, active_flags, p, t, num_sats)
+        return _accumulate_srp_flat_batch!(slots, eff_idx, effector, context, pos_buffers, mass_buffers, active_flags, p, lo, hi)
     elseif effector isa SimulationModel.InverseSquaredGravityModel
-        return _accumulate_invsq_flat_batch!(slots, eff_idx, effector, pos_buffers, mass_buffers, active_flags, p, t, num_sats)
+        return _accumulate_invsq_flat_batch!(slots, eff_idx, effector, context, pos_buffers, mass_buffers, active_flags, p, lo, hi)
     elseif effector isa SimulationModel.InverseSquaredJ2GravityModel
-        return _accumulate_invsq_j2_flat_batch!(slots, eff_idx, effector, pos_buffers, mass_buffers, active_flags, p, t, num_sats)
+        return _accumulate_invsq_j2_flat_batch!(slots, eff_idx, effector, context, pos_buffers, mass_buffers, active_flags, p, lo, hi)
     end
     return nothing
+end
+
+# The contexts of a whole effector tuple, computed once and serially, in effector
+# order; `nothing` for an effector that is not batchable. Peeled so the result
+# is a concretely typed tuple.
+@inline _batchable_context(effector, p, t::Float64) = nothing
+@inline _batchable_contexts(::Tuple{}, p, t::Float64) = ()
+@inline _batchable_contexts(effs::Tuple, p, t::Float64) =
+    (_batchable_context(first(effs), p, t), _batchable_contexts(Base.tail(effs), p, t)...)
+
+# Every batchable effector's slots for spacecraft `lo:hi`. A scoped effector's
+# kernel sees only the active spacecraft in its scope.
+@inline _accumulate_batchable_range!(slots, ::Tuple{}, ::Tuple{}, eff_idx::Int, pos_buffers, mass_buffers, scopes, p, lo::Int, hi::Int)::Nothing = nothing
+@inline function _accumulate_batchable_range!(
+    slots, effs::Tuple, contexts::Tuple, eff_idx::Int, pos_buffers, mass_buffers, scopes, p, lo::Int, hi::Int,
+)::Nothing
+    effector = first(effs)
+    if _batchable_effector(effector)
+        active_flags = _scoped_active_flags(p.is_active, scopes, eff_idx)
+        _accumulate_batchable_effector_flat!(
+            slots, eff_idx, effector, first(contexts), pos_buffers, mass_buffers, active_flags, p, lo, hi)
+    end
+    return _accumulate_batchable_range!(
+        slots, Base.tail(effs), Base.tail(contexts), eff_idx + 1, pos_buffers, mass_buffers, scopes, p, lo, hi)
+end
+
+# The spacecraft a pre-pass slice owns: the contiguous range from the one after
+# the last spacecraft of the previous slice to this slice's last (the first slice
+# starts at 1, the last slice runs to the end), so the slices tile 1:num_sats
+# and take in the inactive and out-of-scope spacecraft between active ones.
+@inline function _slice_spacecraft_range(work_items, item_start::Int, item_end::Int, n_items::Int, num_sats::Int)
+    lo = item_start == 1 ? 1 : work_items[item_start - 1] + 1
+    hi = item_end == n_items ? num_sats : work_items[item_end]
+    return lo, hi
 end
 
 # Forward a plan's `scheduler` to the dispatch primitives only when the plan came
@@ -1800,8 +1839,9 @@ function _accumulate_harmonics_flat_batch!(
     model::SimulationModel.GravitationalHarmonicsModel,
     plan;
     eff_idx::Int=1,
+    before_slice::B=nothing,
     after_slice::A=nothing,
-)::Nothing where {A}
+)::Nothing where {A, B}
     num_sats = length(sc_state)
     active_sats = count(identity, p.is_active)
     active_sats <= 0 && return nothing
@@ -1849,6 +1889,7 @@ function _accumulate_harmonics_flat_batch!(
             p.shared_buffers.rhs_harmonics_batch_pool, model, n_workers, batch_size,
         )
         run_slice! = (item_start, item_end, w) -> begin
+            before_slice === nothing || before_slice(item_start, item_end, n_items)
             _PERTURBATION_EFFECTORS._harmonics_flat_batch_kernel!(
                 slots, eff_idx, model, sc_state, work_items, item_start, item_end, lpi, pool[w],
             )
@@ -1975,8 +2016,9 @@ function _accumulate_aero_flat_batch!(
     model::SimulationModel.AerodynamicCoefficientfM,
     plan;
     eff_idx::Int,
+    before_slice::B=nothing,
     after_slice::A=nothing,
-)::Nothing where {A}
+)::Nothing where {A, B}
     num_sats = length(sc_state)
     slots = p.shared_buffers.rhs_flat_effector_partials[]
     work_items = p.shared_buffers.rhs_flat_work_items[]
@@ -1992,6 +2034,7 @@ function _accumulate_aero_flat_batch!(
         work_items[count_items] = sat_idx
     end
     if count_items <= 0
+        before_slice === nothing || before_slice(1, 0, 0)
         after_slice === nothing || after_slice(1, 0, 0)
         return nothing
     end
@@ -2014,6 +2057,7 @@ function _accumulate_aero_flat_batch!(
     started_ns = needs_timing ? time_ns() : UInt64(0)
 
     run_slice! = (item_start, item_end) -> begin
+        before_slice === nothing || before_slice(item_start, item_end, n_items)
         @inbounds for item_idx in item_start:item_end
             _aero_prepass_satellite!(
                 slots, eff_idx, model, req, planet, sc_state, p, shared_buffers,
@@ -2066,13 +2110,16 @@ end
 
 # Peel the effector tuple so the pre-pass is always called with a concretely
 # typed model and its true effector index.
-@inline _accumulate_aero_prepass_effectors!(sc_state, p, t::Float64, ::Tuple{}, plan, eff_idx::Int, after_slice)::Nothing = nothing
-@inline function _accumulate_aero_prepass_effectors!(sc_state, p, t::Float64, effs::Tuple, plan, eff_idx::Int, after_slice)::Nothing
+# `before_slice` rides on the first aero effector only: its slices already tile
+# every spacecraft, and a second run would repeat the work.
+@inline _accumulate_aero_prepass_effectors!(sc_state, p, t::Float64, ::Tuple{}, plan, eff_idx::Int, before_slice, after_slice)::Nothing = nothing
+@inline function _accumulate_aero_prepass_effectors!(sc_state, p, t::Float64, effs::Tuple, plan, eff_idx::Int, before_slice, after_slice)::Nothing
     effector = first(effs)
     if _aero_prepass_effector(effector)
-        _accumulate_aero_flat_batch!(sc_state, p, t, effector, plan; eff_idx=eff_idx, after_slice=after_slice)
+        _accumulate_aero_flat_batch!(sc_state, p, t, effector, plan; eff_idx=eff_idx, before_slice=before_slice, after_slice=after_slice)
+        before_slice = nothing
     end
-    return _accumulate_aero_prepass_effectors!(sc_state, p, t, Base.tail(effs), plan, eff_idx + 1, after_slice)
+    return _accumulate_aero_prepass_effectors!(sc_state, p, t, Base.tail(effs), plan, eff_idx + 1, before_slice, after_slice)
 end
 
 @inline function _flat_slot_selected(effector, partition::Union{Nothing, Symbol})::Bool
@@ -2232,23 +2279,37 @@ function _accumulate_dynamic_effectors_flat_slots!(
     spacecraft = p.args.dynamics_model.spacecraft
     orientation_sim = p.args.mission_configuration.orientation_sim
 
-    # ── Batchable effector pre-pass (NBody, SRP) ─────────────────────────────
-    # Run batchable effectors as a single serial sweep before the flat queue.
-    # They read shared environment data (third-body/sun positions) that was
-    # prefilled once by _prefill_shared_body_samples!, avoiding per-item channel
-    # dispatch overhead.  Only applies to the unpartitioned path; IMEX-partitioned
-    # calls let the flat queue handle partition filtering.
+    # ── Batchable effector pre-pass (NBody, SRP, inverse-square) ─────────────
+    # The shared lookups (sun and third-body positions, l_pi) were prefilled once
+    # by _prefill_shared_body_samples! and are read here on one thread, so the
+    # kernels need nothing shared and can run on any worker. They ride on the
+    # first parallel pre-pass (aero, else harmonics), each worker filling the
+    # slots of the spacecraft range its slice covers just before its own work,
+    # because a separate serial sweep caps the speedup and a region of its own
+    # would pay a wake and join the pre-pass already pays. With no pre-pass to
+    # ride on, they run as one serial sweep, as the flat queue never reaches
+    # them. Only the unpartitioned path applies; IMEX-partitioned calls let the
+    # flat queue handle partition filtering.
+    before_slice = nothing
     if partition === nothing && _has_any_batchable_effector(dynamic_effectors)
         pos_buffers  = p.shared_buffers.rhs_flat_state_pos_ii[]
         mass_buffers = p.shared_buffers.rhs_flat_state_mass_kg[]
         scopes = _effector_scopes(p)
-        @inbounds for (eff_idx, effector) in enumerate(dynamic_effectors)
-            _batchable_effector(effector) || continue
-            # A scoped effector's kernel sees only the active spacecraft in its scope.
-            active_flags = _scoped_active_flags(p.is_active, scopes, eff_idx)
-            _accumulate_batchable_effector_flat!(slots, eff_idx, effector, pos_buffers, mass_buffers, active_flags, p, t, num_sats)
+        contexts = _batchable_contexts(dynamic_effectors, p, t)
+        if _has_any_aero_prepass_effector(dynamic_effectors) || _has_any_harmonics_effector(dynamic_effectors)
+            # Behind one Ref for the reason `fused` is (see the queue driver).
+            batch = Ref((; p, slots, dynamic_effectors, contexts, pos_buffers, mass_buffers, scopes, num_sats))
+            before_slice = (item_start, item_end, n_items) -> begin
+                c = batch[]
+                lo, hi = _slice_spacecraft_range(
+                    c.p.shared_buffers.rhs_flat_work_items[], item_start, item_end, n_items, c.num_sats)
+                _accumulate_batchable_range!(
+                    c.slots, c.dynamic_effectors, c.contexts, 1, c.pos_buffers, c.mass_buffers, c.scopes, c.p, lo, hi)
+            end
+        else
+            _accumulate_batchable_range!(slots, dynamic_effectors, contexts, 1, pos_buffers, mass_buffers, scopes, p, 1, num_sats)
+            _count_non_batchable_effectors(dynamic_effectors) == 0 && return nothing
         end
-        _count_non_batchable_effectors(dynamic_effectors) == 0 && return nothing
     end
 
     # ── Aerodynamic pre-pass ──────────────────────────────────────────────────
@@ -2256,7 +2317,7 @@ function _accumulate_dynamic_effectors_flat_slots!(
     # left for the queue, which, with aero pre-passed, is the common case.
     if partition === nothing && _has_any_aero_prepass_effector(dynamic_effectors)
         _accumulate_aero_prepass_effectors!(
-            sc_state, p, t, dynamic_effectors, plan, 1,
+            sc_state, p, t, dynamic_effectors, plan, 1, before_slice,
             _has_any_harmonics_effector(dynamic_effectors) ? nothing : after_slice,
         )
         if !_has_any_harmonics_effector(dynamic_effectors) &&
@@ -2274,7 +2335,11 @@ function _accumulate_dynamic_effectors_flat_slots!(
     if partition === nothing && _has_any_harmonics_effector(dynamic_effectors)
         @inbounds for (eff_idx, effector) in enumerate(dynamic_effectors)
             effector isa SimulationModel.GravitationalHarmonicsModel || continue
-            _accumulate_harmonics_flat_batch!(sc_state, p, t, effector, plan; eff_idx=eff_idx, after_slice=after_slice)
+            # Aero, when present, has already run `before_slice`.
+            _accumulate_harmonics_flat_batch!(
+                sc_state, p, t, effector, plan; eff_idx=eff_idx,
+                before_slice=_has_any_aero_prepass_effector(dynamic_effectors) ? nothing : before_slice,
+                after_slice=after_slice)
             break
         end
         _count_flat_queue_only_effectors(dynamic_effectors) == 0 && return nothing
@@ -2817,9 +2882,10 @@ function _spacecraft_dynamics_flat_constellation_effector_queue!(
     # pre-pass (harmonics, else the single aero effector), right after its
     # slice, reduces and assembles the contiguous spacecraft range that slice
     # covers (inactive spacecraft between active ones included; the last
-    # non-empty slice runs to the end). Earlier pre-passes (the serial
-    # batchable sweep, aero before harmonics) and the atmosphere prefill stay
-    # barriers: the next stage reads every spacecraft's output of the last.
+    # non-empty slice runs to the end). Earlier pre-passes (aero
+    # before harmonics) and the atmosphere prefill stay barriers: the next stage
+    # reads every spacecraft's output of the last. The batchable kernels ride on
+    # the first of those pre-passes, over the same ranges.
     #
     # Bit-identical by construction: the same kernel, the same
     # `_reduce_flat_effector_slots_range!` (per spacecraft, effector order, from
@@ -2856,8 +2922,7 @@ function _spacecraft_dynamics_flat_constellation_effector_queue!(
                 # closure share one boxed, untyped variable across all workers.
                 work_items = c.p.shared_buffers.rhs_flat_work_items[]
                 slice_totals = c.p.shared_buffers.rhs_flat_effector_totals[]
-                lo = item_start == 1 ? 1 : work_items[item_start - 1] + 1
-                hi = item_end == n_items ? c.num_sats : work_items[item_end]
+                lo, hi = _slice_spacecraft_range(work_items, item_start, item_end, n_items, c.num_sats)
                 _reduce_flat_effector_slots_range!(
                     slice_totals, c.p.shared_buffers.rhs_flat_effector_partials[], c.dynamic_effectors,
                     nothing, c.p.is_active, lo, hi,
@@ -2872,6 +2937,11 @@ function _spacecraft_dynamics_flat_constellation_effector_queue!(
             end
             _accumulate_dynamic_effectors_flat_batch!(
                 sc_state, p, t, dynamic_effectors, plan; partition=partition, after_slice=finish_slice!,
+            )
+        elseif partition === nothing && _rhs_batchable_only(dynamic_effectors)
+            _spacecraft_dynamics_flat_batchable_only!(
+                sc_du, sc_state, du_data, u_data, p, t, plan, dynamic_effectors, spacecraft,
+                debug_control, direct_stride, rhs_kind,
             )
         else
             _accumulate_dynamic_effectors_flat_batch!(sc_state, p, t, dynamic_effectors, plan; partition=partition)
@@ -2891,6 +2961,44 @@ function _spacecraft_dynamics_flat_constellation_effector_queue!(
         if needs_planet_frame_prefill
             p.shared_buffers.rhs_planet_frame_prefilled[] = false
             p.shared_buffers.rhs_atmosphere_prefilled[] = false
+        end
+    end
+    return nothing
+end
+
+@inline _rhs_batchable_only(effectors::Tuple)::Bool =
+    _has_any_batchable_effector(effectors) && _count_non_batchable_effectors(effectors) == 0
+
+# The flat route for a stack of batchable effectors only. There is no pre-pass
+# region to ride on, so each spacecraft's batchable slots, reduction and
+# assembly run together in the assembly region the route opens anyway, in place
+# of a serial sweep and a reduction that is a region of its own at width.
+# Spacecraft i's total depends only on its own slots, and its derivative only on
+# its own total and state, so this is the sweep, reduction and assembly with the
+# same statements, in the same effector order, run per spacecraft.
+function _spacecraft_dynamics_flat_batchable_only!(
+    sc_du, sc_state, du_data, u_data, p, t::Float64, plan, dynamic_effectors::Tuple, spacecraft,
+    debug_control, direct_stride::Int, rhs_kind::Symbol,
+)::Nothing
+    num_sats = length(sc_state)
+    shared_buffers = p.shared_buffers
+    _ensure_rhs_flat_effector_scratch!(shared_buffers, num_sats, length(dynamic_effectors))
+    _prefill_rhs_flat_state_samples!(shared_buffers, sc_state, p)
+    slots = shared_buffers.rhs_flat_effector_partials[]
+    totals = shared_buffers.rhs_flat_effector_totals[]
+    pos_buffers = shared_buffers.rhs_flat_state_pos_ii[]
+    mass_buffers = shared_buffers.rhs_flat_state_mass_kg[]
+    scopes = _effector_scopes(p)
+    contexts = _batchable_contexts(dynamic_effectors, p, t)
+    _rhs_region(p, :rhs_assembly, plan.allotment) do w
+        _rhs_foreach_worker(p, :rhs_assembly, num_sats, w) do _, i
+            _accumulate_batchable_range!(
+                slots, dynamic_effectors, contexts, 1, pos_buffers, mass_buffers, scopes, p, i, i)
+            _reduce_flat_effector_slots_range!(totals, slots, dynamic_effectors, nothing, p.is_active, i, i)
+            _assemble_flat_satellite!(
+                sc_du, sc_state, du_data, u_data, p, t, totals, spacecraft,
+                debug_control, direct_stride, rhs_kind, i,
+            )
         end
     end
     return nothing

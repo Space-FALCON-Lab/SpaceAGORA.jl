@@ -232,7 +232,10 @@ oversubscribing it. The split is a scoped value, not an environment variable: on
 the samples of that campaign see it. The inner budget is also never wider than the
 machine's physical cores, whatever `-t` or the exported budget says: on an SMT
 machine a region wider than the cores runs sibling threads on one core, and its
-barrier waits for the slower sibling. A nested adaptive campaign (a campaign
+barrier waits for the slower sibling. The cap also leaves `SPACEAGORA_RESERVED_CORES`
+(default 2) cores free for the OS and Julia's GC and IO threads: with every core in
+the region, a preempted worker stalls the barrier (12-26 ms stalls and a 7x spread
+in solve time on a 128-core node). Set it to 0 to turn the reservation off. A nested adaptive campaign (a campaign
 running inside another campaign's worker, or under a forced `outer_active=true`) yields to the enclosing split: it runs serially.
 
 The spherical-harmonics gravity SIMD batch runs on every right-hand-side

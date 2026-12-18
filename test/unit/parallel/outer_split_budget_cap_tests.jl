@@ -149,3 +149,30 @@ end
         PP._TOPOLOGY_CACHE[] = saved
     end
 end
+
+@testset "the inner budget leaves SPACEAGORA_RESERVED_CORES cores free" begin
+    PP = SpaceAGORA.ParallelProfiles
+    saved = PP._TOPOLOGY_CACHE[]
+    try
+        if Base.Threads.nthreads() < 4
+            @test_skip "needs julia --threads>=4"
+        else
+            PP._TOPOLOGY_CACHE[] = merge(PP.machine_topology(), (physical_cores = 4,))
+            budget(; reserved = nothing, inner = nothing, floor = "1") =
+                withenv("SPACEAGORA_RESERVED_CORES" => reserved,
+                        "SPACEAGORA_INNER_THREAD_BUDGET" => inner,
+                        "SPACEAGORA_AUTO_THREAD_MIN_BUDGET" => floor) do
+                    PPolCap.effective_inner_thread_budget()
+                end
+            @test budget() == 2
+            @test budget(reserved = "0") == 4
+            @test budget(reserved = "1") == 3
+            @test budget(inner = "4") == 2
+            @test budget(reserved = "3", floor = "4") == 4
+            @test_throws ArgumentError budget(reserved = "x")
+            @test_throws ArgumentError budget(reserved = "-1")
+        end
+    finally
+        PP._TOPOLOGY_CACHE[] = saved
+    end
+end

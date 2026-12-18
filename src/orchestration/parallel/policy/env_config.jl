@@ -104,9 +104,20 @@ end
     # drops below auto_thread_min_budget: under it the policy turns inner
     # threading off altogether (2-core machines, CI runners at -t 4), which costs
     # more than sharing a core.
+    # SPACEAGORA_RESERVED_CORES (default 2) cores stay free for the OS and
+    # Julia's GC and IO threads: with every core of a 128-core Expanse node in
+    # the region, a preempted worker stalled the barrier for 12-26 ms and
+    # 4096-spacecraft solves ranged 2.00-14.79 s. 0 turns the reservation off.
+    reserved_raw = strip(get(ENV, "SPACEAGORA_RESERVED_CORES", "2"))
+    reserved = try
+        parse(Int, reserved_raw)
+    catch
+        throw(ArgumentError("SPACEAGORA_RESERVED_CORES must be a non-negative integer, got '$reserved_raw'"))
+    end
+    reserved < 0 && throw(ArgumentError("SPACEAGORA_RESERVED_CORES must be a non-negative integer, got '$reserved_raw'"))
     physical = ParallelProfiles.machine_topology().physical_cores
     available = _default_thread_pool_size()
-    physical > 0 && (available = min(available, max(physical, auto_thread_min_budget())))
+    physical > 0 && (available = min(available, max(physical - reserved, auto_thread_min_budget())))
     if budget <= 0
         return max(1, available)
     end

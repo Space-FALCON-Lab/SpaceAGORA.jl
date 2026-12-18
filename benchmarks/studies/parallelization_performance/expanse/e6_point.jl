@@ -12,6 +12,11 @@
 # Any other name is a harness mode from modes.jl. E6_PROFILE picks the
 # harness profile: full (default, the real mission length) or test (10 s arcs, dry runs).
 const PPC = normpath(joinpath(@__DIR__, ".."))
+# E6_SAVE_TRAJECTORY=1 keeps every step's state and dense output, as E6, E6h and E6g did.
+# The default keeps only the endpoints, as a results-writing run does: the per-step
+# trajectory was 92% of a 4096-spacecraft solve's allocation on the desktop (676 MB with it,
+# 55 MB without) and all of its collections, and the final state is bit-identical either way.
+const SAVE_TRAJECTORY = get(ENV, "E6_SAVE_TRAJECTORY", "0") == "1"
 include(joinpath(PPC, "cli.jl")); include(joinpath(PPC, "modes.jl")); include(joinpath(PPC, "cases.jl"))
 
 function e6_args(argv)
@@ -29,7 +34,8 @@ function e6_main(argv)
     solves, warmup, proc = parse(Int, a["solves"]), parse(Int, a["warmup"]), parse(Int, get(a, "process", "1"))
     cfg = PPCConfig(profile=get(ENV, "E6_PROFILE", "full"))
     args = ppc_single_config(case, cfg)
-    run1() = SimulationEngine.run_simulation(args; isolate_state=false, return_solution=true)
+    run1() = SimulationEngine.run_simulation(args; isolate_state=false, return_solution=true,
+        save_trajectory=SAVE_TRAJECTORY)
     solve = if modename == "policy"
         run1
     else

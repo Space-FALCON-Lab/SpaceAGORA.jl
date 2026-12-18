@@ -10,6 +10,11 @@
 # the width the policy resolved. E6_GC_OFF=1 disables the garbage collector for each
 # solve and collects between solves, so a solve's wall time holds no collection. Always the shipped default policy, as E6's "policy" mode.
 const PPC = normpath(joinpath(@__DIR__, ".."))
+# E6_SAVE_TRAJECTORY=1 keeps every step's state and dense output, as E6, E6h and E6g did.
+# The default keeps only the endpoints, as a results-writing run does: the per-step
+# trajectory was 92% of a 4096-spacecraft solve's allocation on the desktop (676 MB with it,
+# 55 MB without) and all of its collections, and the final state is bit-identical either way.
+const SAVE_TRAJECTORY = get(ENV, "E6_SAVE_TRAJECTORY", "0") == "1"
 include(joinpath(PPC, "cli.jl")); include(joinpath(PPC, "modes.jl")); include(joinpath(PPC, "cases.jl"))
 
 function context_switches()
@@ -37,7 +42,8 @@ function headroom_main(argv)
             gc_off = get(ENV, "E6_GC_OFF", "0") == "1"
             v0, i0 = context_switches()
             gc_off && GC.enable(false)
-            t = @timed SimulationEngine.run_simulation(args; isolate_state=false, return_solution=true)
+            t = @timed SimulationEngine.run_simulation(args; isolate_state=false, return_solution=true,
+        save_trajectory=SAVE_TRAJECTORY)
             gc_off && GC.enable(true)
             v1, i1 = context_switches()
             sol = t.value

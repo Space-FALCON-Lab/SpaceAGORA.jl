@@ -20,6 +20,9 @@
 # (numa_hit, numa_miss, other_node summed over nodes) as a cheap remote-access measure;
 # other processes on the node would add to them, and the job owns the whole node.
 #
+# Solves keep only their endpoints (E6_SAVE_TRAJECTORY, e6_headroom_point.jl), so collections
+# from per-step trajectory storage do not mask the placement effect.
+#
 #   EXPANSE_ACCOUNT=<account> ./expanse.sh run --bench --cpus 128 --mem 200G --time 00:20:00 \
 #       -- bash benchmarks/studies/parallelization_performance/expanse/e6_numa.sh
 #   DRY=1 bash .../e6_numa.sh
@@ -60,7 +63,7 @@ point() {   # point <arm> <threads> [launcher prefix...]
   [ "$DRY" = 1 ] || echo "$arm,$r,$before,$after" | tr ' ' ',' >> "$NUMA_CSV"
   [ "$rc" = 0 ] || { say "FAILED rc=$rc arm=$arm round=$r"; FAILS=$((FAILS + 1)); }
 }
-say "job=$JOB host=$(hostname) commit=${GIT_COMMIT:-$(git rev-parse --short HEAD 2>/dev/null || echo unknown)} case=$CASE rounds=$ROUNDS warmup=$WARMUP timed=$TIMED env=$ENV_DIR"
+say "job=$JOB host=$(hostname) commit=${GIT_COMMIT:-$(git rev-parse --short HEAD 2>/dev/null || echo unknown)} case=$CASE rounds=$ROUNDS warmup=$WARMUP timed=$TIMED env=$ENV_DIR save_trajectory=${E6_SAVE_TRAJECTORY:-0}"
 mkdir -p "$OUT"
 if [ "$DRY" != 1 ]; then
   command -v numactl > /dev/null || { say "numactl not found; the pinned arms cannot run"; exit 1; }

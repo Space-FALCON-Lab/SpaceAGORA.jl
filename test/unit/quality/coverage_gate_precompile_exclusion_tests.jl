@@ -106,8 +106,9 @@ end
     end
 
     @testset "current tree" begin
-        # Precompile-only spans across the package's own sources: only the
-        # workload block in src/precompile_workload.jl is expected.
+        # Precompile-only spans across the package's own sources: the workload
+        # block in src/precompile_workload.jl and the GRAMSuite extension's replay
+        # of it.
         repo = normpath(joinpath(@__DIR__, "..", "..", ".."))
         found = Dict{String, Vector{UnitRange{Int}}}()
         for dir in ("src", "ext"), (root, _, files) in walkdir(joinpath(repo, dir)), f in files
@@ -116,8 +117,10 @@ end
             spans = CGT.precompile_only_spans(read(path, String); filename=path)
             isempty(spans) || (found[relpath(path, repo)] = spans)
         end
-        @test collect(keys(found)) == [joinpath("src", "precompile_workload.jl")]
+        ext = joinpath("ext", "SpaceAGORAGRAMSuiteExt.jl")
+        @test Set(keys(found)) == Set([joinpath("src", "precompile_workload.jl"), ext])
         @test length(found[joinpath("src", "precompile_workload.jl")]) == 1
+        @test length(found[ext]) == 1
     end
 end
 

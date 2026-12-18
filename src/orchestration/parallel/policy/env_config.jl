@@ -108,13 +108,12 @@ end
     available = _default_thread_pool_size()
     physical > 0 && (available = min(available, max(physical, auto_thread_min_budget())))
     if budget <= 0
-        # An automatic width also stays on one socket. Measured on a 2 x 64-core
-        # node (4096 spacecraft, one solve, no collections): median 1.228 s on 64
-        # threads of one socket against 2.073 s on 128 and 1.998 s on 32 + 32
-        # across both, since every region's barrier and shared state then cross
-        # the socket link. Campaigns still use the second socket through the
-        # outer process split; an explicit budget is the caller's call and keeps
-        # the node cap.
+        # An automatic width also stays on one socket: a region spanning sockets
+        # sends its barrier and shared state across the socket link, which made
+        # one solve slower on 128 threads than on 64 (measurements in
+        # docs/contributing/parallel_internals.md). Campaigns still use the second
+        # socket through the outer process split; an explicit budget is the
+        # caller's call and keeps the node cap.
         if forced === nothing && (split === nothing || split.inner_thread_budget === nothing)
             socket = ParallelProfiles.machine_topology().physical_cores_per_socket
             socket > 0 && (available = min(available, max(socket, auto_thread_min_budget())))

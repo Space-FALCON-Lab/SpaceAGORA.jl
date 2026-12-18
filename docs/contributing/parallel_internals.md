@@ -236,7 +236,11 @@ barrier waits for the slower sibling. An automatic width (no forced plan, no
 split share, `SPACEAGORA_INNER_THREAD_BUDGET` unset) is further capped at the
 physical cores of one socket: one 4096-spacecraft solve on a 2 x 64-core node
 took a median 1.228 s on 64 threads of one socket, 2.073 s on 128 threads and
-1.998 s on 32 + 32 threads across both sockets. An explicit budget is capped only
+1.998 s on 32 + 32 threads across both sockets (SDSC Expanse job 56584173, no
+collections). When the affinity mask holds cores on several sockets, the cap is
+the largest per-socket share: a job holding 32 cores on each of two sockets runs
+one solve 32 wide, not 64. That case (32 on one socket against 32 + 32) is
+unmeasured. An explicit budget is capped only
 at the node's physical cores. A nested adaptive campaign (a campaign
 running inside another campaign's worker, or under a forced `outer_active=true`) yields to the enclosing split: it runs serially.
 

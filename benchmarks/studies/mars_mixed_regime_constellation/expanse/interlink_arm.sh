@@ -22,6 +22,7 @@ B=benchmarks/studies/mars_mixed_regime_constellation
 
 ENV_DIR=data/mars_study_env   # built by setup_env.sh; under data/ so expanse.sh sync never prunes it
 export SPACEAGORA_MARS_SATELLITE_SPK="${SPACEAGORA_MARS_SATELLITE_SPK:-$HOME/naif_kernels/mar099s.bsp}"
+export MARS_STUDY_DENSITY_PERTURBATION=off   # shared and separate draw the same density; see scenario.jl
 export SPACEAGORA_GRAM_WIND_MODE=nominal SPACEAGORA_GRAM_LOCK_SCOPE=model OPENBLAS_NUM_THREADS=1
 export JULIA_WORKER_TIMEOUT=600
 say() { echo "[mars_interlink $(date -Iseconds)] $*"; }

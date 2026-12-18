@@ -219,7 +219,10 @@ the subset and the full constellation comparable.
 """
 function set_gram_environment!()
     ENV["SPACEAGORA_GRAM_WIND_MODE"] = "nominal"
-    ENV["SPACEAGORA_GRAM_DENSITY_PERTURBATION"] = "pass"
+    # MARS_STUDY_DENSITY_PERTURBATION=off lets a shared solve be compared with separate
+    # solves: the perturbation's seed depends on a spacecraft's position in the run,
+    # so a spacecraft solved alone would otherwise draw spacecraft 1's dispersion.
+    ENV["SPACEAGORA_GRAM_DENSITY_PERTURBATION"] = get(ENV, "MARS_STUDY_DENSITY_PERTURBATION", "pass")
     ENV["SPACEAGORA_GRAM_DENSITY_PERTURBATION_PASS_RESEED"] = "1"
     ENV["SPACEAGORA_GRAM_DENSITY_PERTURBATION_PASS_DT_S"] = "1.0"
     ENV["SPACEAGORA_GRAM_DENSITY_PERTURBATION_LOG"] = "results_directory"

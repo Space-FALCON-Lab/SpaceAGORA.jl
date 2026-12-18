@@ -109,10 +109,12 @@ end
     physical > 0 && (available = min(available, max(physical, auto_thread_min_budget())))
     if budget <= 0
         # An automatic width also stays on one socket. Measured on a 2 x 64-core
-        # node (4096 spacecraft, one solve): median 2.83 s at 128 threads against
-        # 1.66 s at 64, because barrier and collection costs cross the socket
-        # link. Campaigns still use the second socket through the outer process
-        # split; an explicit budget is the caller's call and keeps the node cap.
+        # node (4096 spacecraft, one solve, no collections): median 1.228 s on 64
+        # threads of one socket against 2.073 s on 128 and 1.998 s on 32 + 32
+        # across both, since every region's barrier and shared state then cross
+        # the socket link. Campaigns still use the second socket through the
+        # outer process split; an explicit budget is the caller's call and keeps
+        # the node cap.
         if forced === nothing && (split === nothing || split.inner_thread_budget === nothing)
             socket = ParallelProfiles.machine_topology().physical_cores_per_socket
             socket > 0 && (available = min(available, max(socket, auto_thread_min_budget())))

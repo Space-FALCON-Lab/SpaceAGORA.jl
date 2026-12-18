@@ -69,16 +69,31 @@ function prepare_workers!(n::Int, threads_per_worker::Int=1)
     pool = SpaceAGORA.campaign_process_pool()
     ids = SpaceAGORA.ensure_process_workers!(pool, n; threads_per_worker)
     length(ids) == n || error("Started $(length(ids)) of $n process workers.")
-    study = joinpath(@__DIR__, "campaign_sample.jl")
     @sync for w in ids
-        @async Distributed.remotecall_eval(Main, w, quote
-            using SpaceAGORA, SpaceAGORAEDG, CSV, DataFrames, LinearAlgebra, Statistics
-            SpaceAGORA.EDGServices.require_provider()
-            include($study)
-            nothing
-        end)
+        @async Distributed.remotecall_eval(Main, w, LOAD_STUDY)
     end
     return ids
+end
+
+const LOAD_STUDY = quote
+    using SpaceAGORA, SpaceAGORAEDG, CSV, DataFrames, LinearAlgebra, Statistics
+    SpaceAGORA.EDGServices.require_provider()
+    include($(joinpath(@__DIR__, "campaign_sample.jl")))
+    nothing
+end
+
+# The campaign router may grow the process pool past --workers. A grown worker
+# lacks the study's code, so it cannot deserialize a sample (CampaignSolve is not
+# defined there) and the campaign stalls (2026-12-18). The pool's warm-up hook runs
+# on each worker it adds: load the study there, then run the warm-up sample. The
+# closure holds only plain values, since CampaignSolve does not exist on the
+# worker until LOAD_STUDY has run.
+function grown_worker_setup(load_study::Expr, solve_args::Tuple, warm_job, warm::Bool)
+    return () -> begin
+        Core.eval(Main, load_study)
+        warm && Base.invokelatest(() -> Main.CampaignSolve(solve_args...)(warm_job))
+        nothing
+    end
 end
 
 include(joinpath(@__DIR__, "campaign_sample.jl"))   # top level, so the solve's methods exist before main runs
@@ -115,7 +130,11 @@ function main(opts)
         mission_time_s=smoke, results_directory=joinpath(outdir, "probe"))
     features = SpaceAGORA.SimulationCampaigns.campaign_route_features(samples=length(jobs), n_sats=mode === :constellation ? n_total : 1,
         density_family="gram_point", mission_time_s=info.mission_time_s, gram_lock_bound=opts["route"] != "threads")
-    result = SpaceAGORA.run_monte_carlo(solve, jobs; route_features=features)
+    setup = grown_worker_setup(LOAD_STUDY, (n_aero, n_vac, companions, links, 1.0, 120.0, joinpath(outdir, "warmup")),
+        (0, mode === :constellation ? 0 : 1), opts["no-warmup"] != "true")
+    result = Base.ScopedValues.with(SpaceAGORA.PROCESS_WARMUP => setup) do
+        SpaceAGORA.run_monte_carlo(solve, jobs; route_features=features)
+    end
 
     rows = DataFrame()
     for smp in result.samples
@@ -141,8 +160,8 @@ function main(opts)
     finals = [hcat(DataFrame(sample=fill(smp.value.sample, nrow(smp.value.final_states)), unit=fill(smp.value.unit, nrow(smp.value.final_states))),
                    smp.value.final_states) for smp in result.samples if smp.success]
     isempty(finals) || CSV.write(joinpath(outdir, "final_states.csv"), reduce(vcat, finals))
-    summary = @sprintf("mode=%s samples=%d solves=%d workers=%d coordinator_threads=%d route=%s runner_threads=%d local_slots=%d failed=%d campaign_wall_s=%.1f",
-        mode, length(samples), length(jobs), length(ids), Threads.nthreads(), result.route, result.threads, result.local_slots,
+    summary = @sprintf("mode=%s samples=%d solves=%d workers=%d pool_workers=%d coordinator_threads=%d route=%s runner_threads=%d local_slots=%d failed=%d campaign_wall_s=%.1f",
+        mode, length(samples), length(jobs), length(ids), length(SpaceAGORA.campaign_process_pool().workers), Threads.nthreads(), result.route, result.threads, result.local_slots,
         length(result.failed), result.elapsed_s)
     println(summary)
     write(joinpath(outdir, "campaign_summary.txt"), summary * "\n")

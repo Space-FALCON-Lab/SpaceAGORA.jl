@@ -3749,7 +3749,15 @@ end
 # rigid spacecraft interlinks allow, whose `ω̇` is linear in the torque. A
 # spacecraft whose links apply no torque keeps its `ω̇` as it is.
 _apply_interlink_rhs!(derivative, state, parameters) = _apply_interlink_rhs!(derivative, state, parameters, NaN)
-function _apply_interlink_rhs!(derivative, state, parameters, t)
+# `allotment` above 1 runs the spacecraft on up to that many workers, as the
+# RHS's other per-spacecraft regions do, but never fewer than the flat route's
+# floor of spacecraft per worker: an edge costs about half a microsecond, so a
+# region of a few dozen spacecraft loses to its own dispatch (measured: serial
+# 26 us against 36 us on 12 workers at 64 spacecraft). Each spacecraft sums its
+# own edges in their fixed order and writes only its own derivative, so the
+# result does not depend on the width. Link kinds, including user-defined ones,
+# must keep `interlink_wrench` free of shared mutation for that to hold.
+function _apply_interlink_rhs!(derivative, state, parameters, t; allotment::Int=1, scheduler::Symbol=:auto)
     model = parameters.args.interlink_model
     model === nothing && return nothing
     planet = parameters.args.environment_model.planet
@@ -3757,19 +3765,33 @@ function _apply_interlink_rhs!(derivative, state, parameters, t)
     spacecraft = parameters.args.dynamics_model.spacecraft
     context = SimulationModel.LinkContext(time_s=Float64(t), planet=planet)
     planet_frame = SimulationModel.SimulationCallbacks._station_planet_frame(parameters, t)
-    for satellite in eachindex(state.sc)
-        parameters.is_active[satellite] || continue
-        current = state.sc[satellite]
-        current_derivative = derivative.sc[satellite]
-        force, torque, turned = SimulationModel.InterLinkModels.interlink_wrench_on_spacecraft(model, state, satellite;
-            is_active=parameters.is_active, spacecraft, context, planet_frame)
-        acceleration = force / current.mass
-        current_derivative.vel .+= acceleration
-        current_derivative.interlink_dv .= acceleration
-        semimajor_axis = inv(2 / norm(current.pos) - dot(current.vel, current.vel) / mu)
-        current_derivative.interlink_delta_sma = 2 * semimajor_axis^2 / mu * dot(current.vel, force) / current.mass
-        turned && _apply_interlink_torque!(current_derivative, parameters.args, spacecraft[satellite], satellite, torque)
+    apply_one!(satellite) = _apply_interlink_to_spacecraft!(
+        derivative, state, parameters, model, spacecraft, context, planet_frame, mu, satellite)
+    workers = min(allotment, fld(length(state.sc), _rhs_harmonics_flat_min_sats_per_worker()))
+    if workers > 1
+        _rhs_foreach_worker(parameters, :rhs_interlink, length(state.sc), workers; scheduler) do _, satellite
+            apply_one!(satellite)
+        end
+    else
+        for satellite in eachindex(state.sc)
+            apply_one!(satellite)
+        end
     end
+    return nothing
+end
+
+function _apply_interlink_to_spacecraft!(derivative, state, parameters, model, spacecraft, context, planet_frame, mu, satellite)
+    parameters.is_active[satellite] || return nothing
+    current = state.sc[satellite]
+    current_derivative = derivative.sc[satellite]
+    force, torque, turned = SimulationModel.InterLinkModels.interlink_wrench_on_spacecraft(model, state, satellite;
+        is_active=parameters.is_active, spacecraft, context, planet_frame)
+    acceleration = force / current.mass
+    current_derivative.vel .+= acceleration
+    current_derivative.interlink_dv .= acceleration
+    semimajor_axis = inv(2 / norm(current.pos) - dot(current.vel, current.vel) / mu)
+    current_derivative.interlink_delta_sma = 2 * semimajor_axis^2 / mu * dot(current.vel, force) / current.mass
+    turned && _apply_interlink_torque!(current_derivative, parameters.args, spacecraft[satellite], satellite, torque)
     return nothing
 end
 
@@ -3980,7 +4002,7 @@ function _spacecraft_dynamics_dispatch!(du::AbstractVector, u::AbstractVector, p
     plan = _rhs_execution_plan(p.args, p, dynamic_effectors, length(spacecraft))
     if plan.mode == :flat_constellation_effector_queue
         _spacecraft_dynamics_flat_constellation_effector_queue!(du, u, p, t, plan; rhs_kind=:full)
-        return _apply_interlink_rhs!(du, u, p, t)
+        return _apply_interlink_rhs!(du, u, p, t; allotment=plan.allotment, scheduler=_dispatch_scheduler(p, plan))
     end
     effector_decision = plan.effector_decision
     use_rhs_batch = plan.mode != :serial && _rhs_batch_parallel_enabled(p, length(spacecraft))
@@ -4005,7 +4027,7 @@ function _spacecraft_dynamics_dispatch!(du::AbstractVector, u::AbstractVector, p
             p.shared_buffers.rhs_atmosphere_prefilled[] = false
         end
     end
-    _apply_interlink_rhs!(du, u, p, t)
+    _apply_interlink_rhs!(du, u, p, t; allotment=use_rhs_batch ? _rhs_batch_workers(p) : 1)
 end # function spacecraft_dynamics!
 
 # The per-satellite routes query the atmosphere inside each satellite's RHS, one

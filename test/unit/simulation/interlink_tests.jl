@@ -43,6 +43,37 @@ function continuous_laser_fixture!(derivative, state, parameters, time)
     return nothing
 end
 
+# `n` spacecraft in the layout of the GVE example, scaled up: spacecraft 1 in a
+# lower orbit, linked to every other, so it sums many edges and the rest one each.
+function hub_configuration(n; duration=20.0)
+    planet = make_no_gram_planet(:earth)
+    spacecraft = map(1:n) do index
+        bus = Link(root=true, m=index == 1 ? 227.0 : 454.0 - 10 * index)
+        phase = index == 1 ? 0.0 : 0.018 * (iseven(index) ? 1 : -1) * (1 + index / 8)
+        SpacecraftModel(root=bus, links=[bus], inertia_tensor=bus.inertia, id=index, n_terminal=n,
+            initial_condition=InitialCondition(a=planet.Rp_e + (index == 1 ? 1000e3 : 1050e3), ν=rad2deg(phase)))
+    end
+    model = InterlinkModel()
+    for partner in 2:n
+        link = LaserMomentumLink(power_w=1_000.0 * (1 + partner % 3), magnification=100.0, range_m=200e3)
+        register_link!(model, spacecraft, (1, partner), (partner, 1), link)
+    end
+    return SimulationConfiguration(
+        simulation_settings=SimulationSettings(results=false, generate_plots=false),
+        mission_configuration=MissionConfiguration(mission_type=MissionTime, mission_time=duration,
+            orientation_sim=false, data_rate=10.0),
+        environment_model=make_no_gram_environment(planet=planet),
+        dynamics_model=DynamicsModel(spacecraft, (InverseSquaredGravityModel(),)),
+        guidance_model=GuidanceModel((), Float64[]),
+        navigation_model=NavigationModel((), Float64[]),
+        control_model=ControlModel((), Float64[]),
+        initial_time=InitialTime(),
+        integration_tolerances=IntegrationTolerances(reltol_orbit=1e-9, abstol_orbit=1e-11, dt_max_orbit=10.0),
+        solver_config=SM.SolverConfig(solver_mode=:tsit5),
+        interlink_model=model,
+        scheduling_policy_model=SemimajorAxisRatePolicy())
+end
+
 function with_settings(args; overrides...)
     settings = args.simulation_settings
     names = fieldnames(typeof(settings))
@@ -400,6 +431,30 @@ withenv_plan("SPACEAGORA_RHS_CALIBRATE" => "off", "SPACEAGORA_RHS_IDENTIFY" => "
         first_history = [(sample.time, copy(sample.active)) for sample in args.interlink_model.history]
         run_simulation(args; isolate_state=false)
         @test first_history == [(sample.time, sample.active) for sample in args.interlink_model.history]
+    end
+
+    @testset "Threaded interlink forces equal the serial ones bit for bit" begin
+        # One spacecraft per worker, so this small constellation does open the region.
+        withenv("SPACEAGORA_HARMONICS_FLAT_MIN_SATS_PER_WORKER" => "1") do
+            args = hub_configuration(16)
+            serial = SpaceAGORA.ParallelProfiles.with_forced_plan(; rhs_mode=:serial) do
+                run_simulation(args; return_solution=true)
+            end
+            threaded = SpaceAGORA.ParallelProfiles.with_forced_plan(; rhs_mode=:satellite_batch) do
+                run_simulation(args; return_solution=true)
+            end
+            @test any(!iszero(sc.interlink_delta_sma) for sc in serial.u[end].sc)
+            @test state_bits(threaded.u[end]) == state_bits(serial.u[end])
+            # The interlink region alone, on one RHS evaluation: width 4 against the serial loop.
+            p, u = serial.prob.p, serial.u[end]
+            evaluate(allotment) = begin
+                du = zero(u)
+                SE._apply_interlink_rhs!(du, u, p, serial.t[end]; allotment)
+                du
+            end
+            @test any(!iszero, evaluate(1).sc[1].vel)
+            @test state_bits(evaluate(4)) == state_bits(evaluate(1))
+        end
     end
 
     @testset "Results, checkpoint continuation and invalid combinations" begin

@@ -54,6 +54,7 @@ SpaceAGORA.EDGServices.require_provider()
 include(joinpath(@__DIR__, "scenario.jl"))
 include(joinpath(@__DIR__, "metrics.jl"))
 using .MarsMixedConstellation: build_scenario, set_gram_environment!
+const DiscreteCallback = SpaceAGORA.SimulationEngine.DiscreteCallback
 
 const WARMUP_ARC_S = 60.0   # ASSUMED: short; no aerobraker reaches its pass in it
 
@@ -97,11 +98,11 @@ function main(opts)
     mkpath(outdir)
     set_gram_environment!()
 
-    solve(mission_time_s; save_trajectory=false) = begin
+    solve(mission_time_s; save_trajectory=false, extra_callbacks=()) = begin
         args, _, info = build_scenario(; n_aerobrakers=n_aero, n_vacuum=n_vac, sample_index=sample,
             companions=companions, links=links, mission_time_s=mission_time_s, results=false, results_directory=joinpath(outdir, "unused"))
         wall_s = @elapsed result = SpaceAGORA.run_simulation(args; return_solution=true, save_trajectory,
-            return_solver_metadata=true)
+            return_solver_metadata=true, extra_callbacks)
         return result, wall_s, info
     end
 
@@ -139,11 +140,16 @@ function main(opts)
         end
     end
     if !isempty(opts["save-steps"])
-        # The timed solves keep only the final state, so the steps come from one more,
-        # untimed solve of the same arc that keeps every accepted step.
-        t = solve(arc_s; save_trajectory=true)[1].solution.t
+        # The steps come from one more, untimed solve of the same arc. A discrete
+        # callback whose condition records the time and never fires sees each accepted
+        # step once, so the solve keeps only its endpoints: storing the trajectory of
+        # 1024 spacecraft over 1200 s ran out of 100 GB on trx50 (2026-12-18).
+        times = Float64[]
+        record = DiscreteCallback((u, t, integrator) -> (push!(times, t); false), integrator -> nothing;
+            save_positions=(false, false))
+        t0 = solve(arc_s; extra_callbacks=(record,))[1].solution.t[1]
         mkpath(dirname(abspath(opts["save-steps"])))
-        CSV.write(opts["save-steps"], DataFrame(t=t[2:end], dt=diff(t)))
+        CSV.write(opts["save-steps"], DataFrame(t=times, dt=diff([t0; times])))
     end
     if !isempty(opts["profile"])
         Profile.clear()

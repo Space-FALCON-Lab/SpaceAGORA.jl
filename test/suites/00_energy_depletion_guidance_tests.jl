@@ -10,3 +10,4 @@ include(joinpath(REPO_ROOT, "test", "gnc", "aerobraking", "energy_depletion_life
 include(joinpath(REPO_ROOT, "test", "gnc", "aerobraking", "energy_depletion_ownership_tests.jl"))
 include(joinpath(REPO_ROOT, "test", "gnc", "aerobraking", "edg_guidance_family_tests.jl"))
 include(joinpath(REPO_ROOT, "test", "gnc", "aerobraking", "edg_rhs_allocation_tests.jl"))
+include(joinpath(REPO_ROOT, "test", "gnc", "aerobraking", "edg_threaded_control_tests.jl"))

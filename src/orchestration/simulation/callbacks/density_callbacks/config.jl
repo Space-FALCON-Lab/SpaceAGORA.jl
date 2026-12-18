@@ -459,6 +459,21 @@ end
 @inline control_model_threadsafe(::Any)::Bool = false
 @inline control_model_threadsafe(::BaseThrusterModel)::Bool = true
 
+# The energy-depletion tick of spacecraft `i` writes only index `i` of the run's
+# `AerobrakingEnergyDepletionState` (every flag vector is a byte-addressed
+# `Vector{Bool}`, never a `BitVector`), only the links of spacecraft `i`, and
+# reads the shared config. Its scratch is task-local, its SPICE and native GRAM
+# calls are locked, and its frame lookups read the run's tables. What it cannot
+# take is a density model whose answers depend on query order, so
+# `_control_model_reads_density` lets the decision below keep such a run serial.
+@inline control_model_threadsafe(::_simulation_model_module.AerobrakingEnergyDepletionControlModel)::Bool = true
+
+# Whether the model's tick queries the run's density model, so that a
+# history-dependent model (`_run_density_history_dependent`) makes the order of
+# the ticks visible in the results.
+@inline _control_model_reads_density(::Any)::Bool = false
+@inline _control_model_reads_density(::_simulation_model_module.AerobrakingEnergyDepletionControlModel)::Bool = true
+
 @inline function _control_callback_thread_decision(p, control_model, num_sats::Int)
     env = _callback_env_config(p)
     penv = _policy_env_config(p)
@@ -466,7 +481,8 @@ end
     outer_active = penv === nothing ? _callback_outer_parallel_hint() : penv.outer_parallel_active
     allow_with_outer = env.control_allow_with_outer
 
-    model_threadsafe = control_model_threadsafe(control_model)
+    model_threadsafe = control_model_threadsafe(control_model) &&
+        !(_control_model_reads_density(control_model) && _run_density_history_dependent(p.args))
     if !model_threadsafe && !env.control_assume_threadsafe
         return (use_threads=false, allotment=1, mode=mode, policy_applied=false)
     end

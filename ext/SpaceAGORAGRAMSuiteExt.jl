@@ -5,6 +5,7 @@ using GRAMSuite
 using StaticArrays
 using SPICE
 using Serialization
+using PrecompileTools: @compile_workload
 
 const EM = SpaceAGORA.SimulationModel.EnvironmentModels
 # Spelled out rather than routed through `RS` below: ci_architecture_contract_gate
@@ -950,5 +951,12 @@ function EM._gram_get_density(
         vacuum_temperature=p.args.environment_model.planet.T_ref
     )
 end
+
+# GRAMSuite's own `Base.deepcopy_internal(::GRAMSuite.GRAMAtmosphereModel, ::IdDict)`
+# invalidates the generic deepcopy that SpaceAGORA's precompiled run path uses
+# (239 methods), so the first run after `using GRAMSuite` recompiled them. Replay
+# SpaceAGORA's workload here, with GRAMSuite loaded, so this image carries valid
+# copies. The workload uses no GRAM model.
+@compile_workload SpaceAGORA._run_spice_precompile_workload()
 
 end # module SpaceAGORAGRAMSuiteExt

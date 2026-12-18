@@ -25,7 +25,7 @@ P=benchmarks/studies/parallelization_performance/expanse
 
 ENV_DIR=data/mars_study_env   # built by setup_env.sh; under data/ so expanse.sh sync never prunes it
 export SPACEAGORA_MARS_SATELLITE_SPK="${SPACEAGORA_MARS_SATELLITE_SPK:-$HOME/naif_kernels/mar099s.bsp}"
-export SPACEAGORA_GRAM_WIND_MODE=nominal OPENBLAS_NUM_THREADS=1 JULIA_WORKER_TIMEOUT=600
+export SPACEAGORA_GRAM_PROCESS_POOL=off SPACEAGORA_GRAM_WIND_MODE=nominal OPENBLAS_NUM_THREADS=1 JULIA_WORKER_TIMEOUT=600
 say() { echo "[mars_e5 $(date -Iseconds)] $*"; }
 run() { say "+ $*"; [ "$DRY" = 1 ] && return 0; "$@"; }
 jl() { julia --startup-file=no --project="$ENV_DIR" "$@"; }

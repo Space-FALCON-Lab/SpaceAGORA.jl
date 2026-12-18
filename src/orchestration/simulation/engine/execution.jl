@@ -1403,6 +1403,7 @@ function run_simulation(
     end
     sbt = p.shared_buffers.spin_barrier_tuner
     _spin_barrier_finish_solve!(sbt, _spin_barrier_workload_key(p))
+    _inner_width_finish_solve!(p, p.shared_buffers.inner_width_tuner)
     if sbt.enabled &&
        lowercase(strip(_engine_env_get("SPACEAGORA_RHS_REGION_WIDTH_TRACE", "0"))) in ("1", "true", "yes", "on")
         println("[SpaceAGORA] spin barrier auto: $(sbt.incumbent ? "on" : "off") " *

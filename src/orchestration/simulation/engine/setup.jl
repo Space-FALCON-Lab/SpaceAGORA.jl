@@ -1262,6 +1262,9 @@ end
 end
 
 function _initialize_runtime_env_config!(p)
+    # The policy snapshot below holds the width: take it on the default arm, even
+    # if an earlier solve of this process ended mid-probe.
+    SimulationModel.ParallelPolicy.set_auto_socket_count!(1)
     gated = _adaptation_gated(p.args)
     p.shared_buffers.adaptation_gated[] = gated
     p.shared_buffers.policy_env_config[] =
@@ -2985,12 +2988,16 @@ function _prepare_run_execution_policy!(p, u_start, args)
     SimulationModel.ParallelPolicy.refresh_multibody_parallel_mode!()
     # The sweep times whole plans with the barrier off; no probe may switch it.
     _spin_barrier_tuner_reset!(p.shared_buffers.spin_barrier_tuner, false)
+    _inner_width_reset!(p.shared_buffers.inner_width_tuner)
     _calibrate_rhs_plan_if_needed!(p, u_start, args)
     _calibrate_density_callback_width!(p, u_start, args)
     # Per-region widths are searched during the solve, never during the sweep
     # above, which times whole plans and would read a search in progress.
     empty!(p.shared_buffers.rhs_region_tuners)
     p.shared_buffers.rhs_region_tuning[] = _rhs_region_width_enabled()
+    # Width probe (auto, multi-socket only). The spin probe below holds until it
+    # settles, so the two never run together.
+    _inner_width_start_solve!(p, p.shared_buffers.inner_width_tuner)
     # Spin-barrier probe (auto): fresh per solve, after the sweep for the same
     # reason, and only where there is more than one thread to dispatch to.
     _spin_barrier_start_solve!(p, p.shared_buffers.spin_barrier_tuner,

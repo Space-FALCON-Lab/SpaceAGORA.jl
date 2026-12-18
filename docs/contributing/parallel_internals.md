@@ -244,6 +244,23 @@ unmeasured. An explicit budget is capped only
 at the node's physical cores. A nested adaptive campaign (a campaign
 running inside another campaign's worker, or under a forced `outer_active=true`) yields to the enclosing split: it runs serially.
 
+The one-socket cap is the default, not a rule: a heavier right-hand side (interlinks,
+attitude controllers, atmosphere, aero) does more work per parallel region and may gain
+more from further sockets than the socket link costs. On a multi-socket machine
+with an automatic width, each solve therefore times neighboring widths in place, with
+the same means-over-windows probe, margin and reprobe backoff as the spin-barrier
+tuner (`_inner_width_observe!`, `dynamics_rhs.jl`). The widths are the rungs of
+1, 2, 4, ... sockets of physical cores, capped at the node, with the full node always
+the last rung. A solve starts on one socket and climbs one rung at a time while the
+next rung is faster by the margin, stopping at the first that is not; a reprobe
+challenges the rung above and, from above one socket, alternately the rung below, so a
+wrong climb is undone. The settled rung is carried to the next solve with the same
+spacecraft count and node width. Width changes happen between right-hand-side calls
+only, refreshing the run's policy snapshot and plan cache. The tuner never probes
+together with the spin-barrier tuner (the width goes first), nor while several
+solves share the process: the width then stays on one socket. Force a width with
+`SPACEAGORA_INNER_THREAD_BUDGET` to bypass it.
+
 The spherical-harmonics gravity SIMD batch runs on every right-hand-side
 evaluation rather than once per sample, and its own nested worker batch
 contends with outer workers. It therefore runs serially whenever outer

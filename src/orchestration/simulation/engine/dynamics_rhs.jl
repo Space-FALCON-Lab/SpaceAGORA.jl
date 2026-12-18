@@ -1347,6 +1347,10 @@ end
         sbt = sb.spin_barrier_tuner
         sbt.enabled && sbt.on != sbt.incumbent && return false
     end
+    if hasproperty(sb, :inner_width_tuner)
+        wt = sb.inner_width_tuner.arm
+        wt.enabled && wt.on != wt.incumbent && return false
+    end
     sb.rhs_region_tuning[] || return true
     t = get(sb.rhs_region_tuners, source, nothing)
     return t === nothing || t.last_width >= t.allotment
@@ -1430,9 +1434,11 @@ const _SPIN_BARRIER_CARRY = Ref{Union{Nothing, @NamedTuple{key::Tuple{Int, Int},
     schedule::Union{Nothing, Tuple{Int, Int}}}}}(nothing)
 const _SPIN_BARRIER_CARRY_LOCK = ReentrantLock()
 
+# The budget is read unprobed: the width tuner moves the live budget, and the
+# spin tuner's carry must survive that.
 _spin_barrier_workload_key(p)::Tuple{Int, Int} =
     (length(p.args.dynamics_model.spacecraft),
-     SimulationModel.ParallelPolicy.effective_inner_thread_budget())
+     SimulationModel.ParallelPolicy.unprobed_inner_thread_budget())
 
 function _spin_barrier_start_solve!(p, t::SimulationModel.SpinBarrierTuner, enabled::Bool,
                                     key::Tuple{Int, Int})::Nothing
@@ -1468,14 +1474,29 @@ function _spin_barrier_set_arm!(p, t::SimulationModel.SpinBarrierTuner, on::Bool
     return nothing
 end
 
-# Advance the tuner by one timed RHS call.
-function _spin_barrier_observe!(p, t::SimulationModel.SpinBarrierTuner, elapsed_ns::Int64)::Nothing
-    # Solves overlap in this process: the barrier cannot run (see
-    # spin_barrier_allowed), so never probe or keep that arm. Channel pool instead.
-    if !SimulationModel.ParallelPolicy.spin_barrier_allowed()
-        t.on && _spin_barrier_set_arm!(p, t, false)
+# Never probe the width and the spin barrier together: each changes the cost the
+# other is judged by. The width tuner goes first (it is the coarser choice), so
+# the spin tuner holds while the width one probes, and the width tuner defers a
+# reprobe while the spin one is in the middle of its probe.
+@inline function _spin_barrier_held(p)::Bool
+    sb = p.shared_buffers
+    hasproperty(sb, :inner_width_tuner) || return false
+    return sb.inner_width_tuner.arm.enabled && sb.inner_width_tuner.arm.probing
+end
+@inline function _inner_width_held(p)::Bool
+    sb = p.shared_buffers
+    return sb.spin_barrier_tuner.enabled && sb.spin_barrier_tuner.probing && !sb.inner_width_tuner.arm.probing
+end
+
+# Advance a tuner by one timed RHS call. `set_arm!(p, t, on)` applies an arm;
+# `allowed` is false where the arm cannot run (see spin_barrier_allowed); `hold`
+# freezes the tuner (no sampling, no new probe) while the other tuner probes.
+function _arm_tuner_observe!(set_arm!::F, p, owner, t::SimulationModel.SpinBarrierTuner, elapsed_ns::Int64,
+                             allowed::Bool, hold::Bool, label::String) where {F}
+    if !allowed
+        t.on && set_arm!(p, owner, false)
         if t.probing || t.incumbent
-            @debug "Spin barrier disabled: several solves are running in this process; using the channel pool."
+            @debug "$label disabled: several solves are running in this process; using the default arm."
             t.incumbent = false
             t.probing = false
             t.calls = 0
@@ -1485,11 +1506,12 @@ function _spin_barrier_observe!(p, t::SimulationModel.SpinBarrierTuner, elapsed_
     end
     if !t.probing
         t.calls += 1
-        if t.calls >= t.period
+        if t.calls >= t.period && !hold
             t.probing = true; t.phase = 1; t.skip = 0
         end
         return nothing
     end
+    hold && return nothing
     if t.skip > 0
         t.skip -= 1
         return nothing
@@ -1509,7 +1531,7 @@ function _spin_barrier_observe!(p, t::SimulationModel.SpinBarrierTuner, elapsed_
         empty!(t.samples)
         t.incumbent_ns = mean_ns
         t.phase = 2
-        _spin_barrier_set_arm!(p, t, !t.incumbent)
+        set_arm!(p, owner, !t.incumbent)
         return nothing
     end
     behind = mean_ns > (1.0 + _SPIN_MARGIN) * t.incumbent_ns
@@ -1525,9 +1547,143 @@ function _spin_barrier_observe!(p, t::SimulationModel.SpinBarrierTuner, elapsed_
         t.switches += 1
         t.incumbent = keep
     end
-    _spin_barrier_set_arm!(p, t, keep)
+    set_arm!(p, owner, keep)
     t.probing = false
     t.calls = 0
+    return nothing
+end
+
+# Advance the spin tuner by one timed RHS call. Solves overlap in this process:
+# the barrier cannot run, so never probe or keep that arm (channel pool instead).
+_spin_barrier_observe!(p, t::SimulationModel.SpinBarrierTuner, elapsed_ns::Int64)::Nothing =
+    _arm_tuner_observe!(_spin_barrier_set_arm!, p, t, t, elapsed_ns,
+        SimulationModel.ParallelPolicy.spin_barrier_allowed(), _spin_barrier_held(p), "Spin barrier")
+
+# ── Inner width, auto ───────────────────────────────────────────────────────
+#
+# On a multi-socket machine an automatic width starts on one socket's physical
+# cores (effective_inner_thread_budget): a region spanning sockets pays the
+# socket link for its barrier and shared state, which wins for light solves
+# (4096 spacecraft in vacuum, numbers in docs/contributing/parallel_internals.md).
+# A heavier RHS (interlinks, attitude controllers, atmosphere, aero) does more
+# work per region and may gain more from further sockets than the link costs, so
+# the solve times neighboring widths in place with the machinery of the spin
+# barrier above. The widths are the rungs 1, 2, 4, ... sockets and the full node
+# (ParallelPolicy.automatic_inner_rungs). A probe compares the incumbent rung
+# (the arm "off") with one neighbor (the arm "on"). Probing climbs one rung at a
+# time from one socket and stops at the first rung that is not faster; a reprobe
+# challenges the rung above and, when the incumbent is above one socket,
+# alternately the rung below, so a wrong climb is undone. The settled rung is
+# carried to the next solve of the same workload.
+#
+# The rung is the process-wide `set_auto_socket_count!` flag read by
+# effective_inner_thread_budget, so every consumer sees one width. Consumers that
+# cache it are refreshed on a switch, which happens between RHS calls only: the
+# run's policy snapshot (its budget field) and the per-step plan cache. Pools,
+# per-region tuners and the harmonics batch workspace are keyed by the width
+# they are asked for and already tolerate it changing between calls.
+# The flag is process-wide, so with overlapping solves no solve probes it and
+# the width stays on one socket (spin_barrier_allowed is the same test).
+
+const _InnerWidthCarry = Union{Nothing, @NamedTuple{key::Tuple{Int, Int}, rung::Int,
+    schedule::Union{Nothing, Tuple{Int, Int}}}}
+const _INNER_WIDTH_CARRY = Ref{_InnerWidthCarry}(nothing)
+const _INNER_WIDTH_CARRY_LOCK = ReentrantLock()
+
+# The workload: spacecraft count and the node's width, which sets the ladder.
+_inner_width_workload_key(p)::Tuple{Int, Int} =
+    (length(p.args.dynamics_model.spacecraft), SimulationModel.ParallelPolicy._inner_thread_budget(0))
+
+# Run at the incumbent rung `rung` of `w.rungs`, and refresh what caches the budget.
+function _inner_width_apply!(p, w::SimulationModel.InnerWidthTuner, rung::Int)::Nothing
+    PP = SimulationModel.ParallelPolicy
+    PP.set_auto_socket_count!(w.rungs[rung])
+    sb = p.shared_buffers
+    penv = sb.policy_env_config[]
+    if penv !== nothing
+        sb.policy_env_config[] = SimulationModel.PolicyDecisionEnvConfig(
+            PP.effective_inner_thread_budget(),
+            ntuple(i -> getfield(penv, i + 1), fieldcount(SimulationModel.PolicyDecisionEnvConfig) - 1)...)
+    end
+    sb.rhs_plan_step_cache[] = nothing
+    return nothing
+end
+
+# The two-arm probe's arm switch: `challenger` runs rung `w.cha`, else `w.inc`.
+function _inner_width_set_arm!(p, w::SimulationModel.InnerWidthTuner, challenger::Bool)::Nothing
+    t = w.arm
+    t.on == challenger && return nothing
+    t.on = challenger
+    t.skip = _SPIN_SETTLE
+    if challenger
+        up, down = w.inc + 1 <= length(w.rungs), w.inc > 1
+        w.cha = (down && (w.flip || !up)) ? w.inc - 1 : w.inc + 1
+        w.flip = !w.flip
+    end
+    _inner_width_apply!(p, w, challenger ? w.cha : w.inc)
+    return nothing
+end
+
+# Each solve starts on one socket, so the pre-solve sweeps (which key their cache
+# on the width) always measure the same width; the carried rung is applied after.
+function _inner_width_reset!(w::SimulationModel.InnerWidthTuner)::Nothing
+    SimulationModel.ParallelPolicy.set_auto_socket_count!(1)
+    _spin_barrier_tuner_reset!(w.arm, false)
+    w.inc = 1; w.cha = 1; w.flip = false
+    empty!(w.rungs)
+    return nothing
+end
+
+function _inner_width_start_solve!(p, w::SimulationModel.InnerWidthTuner)::Nothing
+    rungs = SimulationModel.ParallelPolicy.automatic_inner_rungs()
+    rungs === nothing && return nothing
+    enabled = SimulationModel.ParallelPolicy.spin_barrier_allowed()
+    _spin_barrier_tuner_reset!(w.arm, enabled)
+    enabled || return nothing
+    append!(w.rungs, rungs)
+    carry = @lock _INNER_WIDTH_CARRY_LOCK _INNER_WIDTH_CARRY[]
+    if carry !== nothing && carry.key == _inner_width_workload_key(p) && carry.rung <= length(rungs)
+        w.inc = carry.rung
+        _inner_width_apply!(p, w, w.inc)
+        if carry.schedule !== nothing
+            w.arm.probing = false
+            w.arm.period, w.arm.calls = carry.schedule
+        end
+    end
+    return nothing
+end
+
+function _inner_width_finish_solve!(p, w::SimulationModel.InnerWidthTuner)::Nothing
+    t = w.arm
+    t.enabled || return nothing
+    # The flag returns to the default with the solve; the settled rung lives in the carry.
+    SimulationModel.ParallelPolicy.set_auto_socket_count!(1)
+    carry = (; key=_inner_width_workload_key(p), rung=w.inc, schedule=t.probing ? nothing : (t.period, t.calls))
+    @lock _INNER_WIDTH_CARRY_LOCK (_INNER_WIDTH_CARRY[] = carry)
+    return nothing
+end
+
+function _inner_width_observe!(p, w::SimulationModel.InnerWidthTuner, elapsed_ns::Int64)::Nothing
+    t = w.arm
+    allowed = SimulationModel.ParallelPolicy.spin_barrier_allowed()
+    was_probing = t.probing
+    _arm_tuner_observe!(_inner_width_set_arm!, p, w, t, elapsed_ns,
+        allowed, _inner_width_held(p), "Inner width tuner")
+    if !allowed
+        w.inc == 1 && return nothing
+        w.inc = 1; w.cha = 1
+        _inner_width_apply!(p, w, 1)
+    elseif was_probing && !t.probing
+        # A probe ended: the winner is the new incumbent rung, and the arms start over from it.
+        old = w.inc
+        t.incumbent && (w.inc = w.cha)
+        t.on = false; t.incumbent = false
+        # A climb that paid goes on to the next rung up at once.
+        if w.inc > old && w.inc < length(w.rungs)
+            w.flip = false
+            t.probing = true; t.phase = 1; t.skip = _SPIN_SETTLE; t.calls = 0
+        end
+    end
     return nothing
 end
 
@@ -3808,17 +3964,19 @@ function _spacecraft_dynamics_unlocked!(du::AbstractVector, u::AbstractVector, p
     trial = p.shared_buffers.rhs_width_trial[]
     if trial === nothing
         sbt = p.shared_buffers.spin_barrier_tuner
-        if sbt.enabled
+        wt = p.shared_buffers.inner_width_tuner
+        wta = wt.arm
+        if sbt.enabled || wta.enabled
             # Timed start to start: the spinners' cost falls partly outside the
             # RHS (integrator and callback work on the threads they hold), so a
             # call's own duration understates it.
             now = time_ns()
-            sbt.last_start == 0 || _spin_barrier_observe!(p, sbt, Int64(now - sbt.last_start))
+            wta.enabled && wta.last_start != 0 && _inner_width_observe!(p, wt, Int64(now - wta.last_start))
+            wta.last_start = now
+            sbt.enabled && sbt.last_start != 0 && _spin_barrier_observe!(p, sbt, Int64(now - sbt.last_start))
             sbt.last_start = now
-            _spacecraft_dynamics_dispatch!(du, u, p, t)
-        else
-            _spacecraft_dynamics_dispatch!(du, u, p, t)
         end
+        _spacecraft_dynamics_dispatch!(du, u, p, t)
     else
         rhs_width_trial_step!(du, u, p, t, trial, _spacecraft_dynamics_dispatch!)
     end

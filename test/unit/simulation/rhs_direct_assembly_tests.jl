@@ -1158,3 +1158,183 @@ end
     end
     RHSDA_PP._destroy_persistent_foreach_scope!(RHSDA_PP._active_policy_scope_id())
 end
+
+# ── Inner width tuner: sockets 1, 2, 4, ... and the full node, timed in place ──
+#
+# A machine of `sockets` sockets is injected over the test's thread pool. The
+# thread count makes the ladder: n threads on S sockets of n/S cores, so -t 8 on
+# 8 sockets gives widths 1, 2, 4, 8.
+function _with_sockets(f, sockets::Int; physical=Threads.nthreads())
+    PT = SpaceAGORA.ParallelProfiles
+    saved = PT._TOPOLOGY_CACHE[]
+    try
+        PT._TOPOLOGY_CACHE[] = merge(PT.machine_topology(),
+            (physical_cores = physical, sockets = sockets, physical_cores_per_socket = physical ÷ sockets))
+        withenv(f, "SPACEAGORA_INNER_THREAD_BUDGET" => nothing, "SPACEAGORA_AUTO_THREAD_MIN_BUDGET" => "1")
+    finally
+        PT._TOPOLOGY_CACHE[] = saved
+        SpaceAGORA.SimulationModel.ParallelPolicy.set_auto_socket_count!(1)
+    end
+end
+
+# The widths of the ladder, read through the budget the consumers see.
+function _ladder_widths(PP)
+    rungs = PP.automatic_inner_rungs()
+    rungs === nothing && return nothing
+    return map(rungs) do k
+        PP.set_auto_socket_count!(k)
+        PP.effective_inner_thread_budget()
+    end
+end
+
+@testset "Inner width tuner: ladder" begin
+    PP = SpaceAGORA.SimulationModel.ParallelPolicy
+    n = Threads.nthreads()
+    n >= 4 || @test_skip "needs julia --threads>=4"
+    if n >= 4
+        # One socket: nothing to choose, the flag is inert.
+        _with_sockets(1) do
+            @test PP.automatic_inner_rungs() === nothing
+            PP.set_auto_socket_count!(2)
+            @test PP.effective_inner_thread_budget() == n
+        end
+        _with_sockets(2) do
+            @test PP.automatic_inner_rungs() == [1, 0]
+            @test _ladder_widths(PP) == [n ÷ 2, n]
+            PP.set_auto_socket_count!(1)
+            @test PP.effective_inner_thread_budget() == n ÷ 2     # unprobed default
+            @test PP.unprobed_inner_thread_budget() == n ÷ 2
+        end
+        _with_sockets(4) do
+            @test _ladder_widths(PP) == [n ÷ 4, n ÷ 2, n]
+        end
+        if n >= 8
+            _with_sockets(8) do
+                @test _ladder_widths(PP) == [n ÷ 8, n ÷ 4, n ÷ 2, n]
+            end
+            # Three sockets: the full node is the last rung though it is no power-of-two multiple.
+            _with_sockets(3; physical=6) do
+                @test _ladder_widths(PP) == [2, 4, 6]
+            end
+        end
+        # An explicit budget or a forced width disables the tuner.
+        _with_sockets(2) do
+            withenv("SPACEAGORA_INNER_THREAD_BUDGET" => string(n)) do
+                @test PP.automatic_inner_rungs() === nothing
+            end
+            SpaceAGORA.ParallelProfiles.with_forced_plan(rhs_width = 2) do
+                @test PP.automatic_inner_rungs() === nothing
+            end
+        end
+    end
+end
+
+@testset "Inner width tuner: decision logic" begin
+    PP = SpaceAGORA.SimulationModel.ParallelPolicy
+    SM = SpaceAGORA.SimulationModel
+    SE = RHSDA_SE
+    n = Threads.nthreads()
+    if n < 8
+        @test_skip "needs julia --threads>=8"
+    else
+        _with_sockets(8) do      # widths 1, 2, 4, 8 on rungs 1..4
+            sb = (; policy_env_config=Ref{Any}(nothing), rhs_plan_step_cache=Ref{Any}(:cached),
+                  spin_barrier_tuner=SM.SpinBarrierTuner(), inner_width_tuner=SM.InnerWidthTuner())
+            w = sb.inner_width_tuner; t = w.arm
+            p = (; shared_buffers=sb)
+            function fresh()
+                SE._inner_width_reset!(w)
+                SE._spin_barrier_tuner_reset!(sb.spin_barrier_tuner, false)
+                SE._spin_barrier_tuner_reset!(t, true)
+                append!(w.rungs, PP.automatic_inner_rungs())
+                sb.rhs_plan_step_cache[] = :cached
+            end
+            width() = PP.effective_inner_thread_budget()
+            observe!(ns) = SE._inner_width_observe!(p, w, Int64(ns))
+            # Runs until the tuner stops probing; `speed(width)` is the cost of a call at that width.
+            run!(speed) = (while t.probing; observe!(speed(width())); end)
+
+            # Climbs while each rung is faster, and stops at the first that is not.
+            fresh(); @test width() == 1
+            run!(wd -> wd <= 4 ? 1000 ÷ wd : 5000)        # 8 is slower than 4
+            @test width() == 4 && w.inc == 3
+            @test sb.rhs_plan_step_cache[] === nothing
+            @test t.period == 2 * SE._SPIN_REPROBE         # the last probe, 8 against 4, was lost
+
+            # Faster all the way: ends on the full node (the last rung), no further.
+            fresh(); run!(wd -> 8000 ÷ wd)
+            @test width() == 8 && w.inc == 4
+
+            # Not faster than one socket (inside the margin): stays at the default.
+            fresh(); run!(wd -> wd == 1 ? 1000 : 980)
+            @test width() == 1 && w.inc == 1
+
+            # A reprobe challenges the rung above; where the incumbent is above one socket
+            # it also goes one rung down, alternately, so a wrong climb is undone.
+            fresh(); run!(wd -> wd <= 4 ? 1000 ÷ wd : 5000)
+            @test width() == 4
+            # The climb's last probe (up to 8) was lost, so the next reprobe goes down.
+            for _ in 1:t.period
+                observe!(250)
+            end
+            @test t.probing
+            run!(wd -> 1000 * wd)                            # narrower is faster now
+            @test w.cha == 2 && w.inc == 2 && width() == 2   # the wrong climb is undone
+            @test t.switches == 3
+
+            # The spin tuner holds while the width probes; the width tuner defers a
+            # reprobe while the spin tuner probes.
+            fresh(); st = sb.spin_barrier_tuner; SE._spin_barrier_tuner_reset!(st, true)
+            @test SE._spin_barrier_held(p) && !SE._inner_width_held(p)
+            run!(wd -> 1000)
+            @test !SE._spin_barrier_held(p)
+            st.probing = true; t.calls = t.period
+            observe!(1000)
+            @test !t.probing && SE._inner_width_held(p)
+            st.probing = false
+            observe!(1000)
+            @test t.probing
+
+            # Another solve in flight: never probe, fall back to one socket.
+            fresh(); SE._spin_barrier_tuner_reset!(st, false)
+            run!(wd -> 1000 ÷ wd)
+            @test width() == 8
+            PP.with_policy_context() do
+                PP.with_policy_context() do
+                    observe!(1000)
+                end
+            end
+            @test width() == 1 && w.inc == 1 && !t.probing && !t.incumbent
+        end
+    end
+end
+
+# The width is a speed choice only: the solve is bit-identical on every rung and
+# whichever rung the tuner is on while it runs.
+@testset "Inner width tuner leaves the solve bit-identical" begin
+    PP = SpaceAGORA.SimulationModel.ParallelPolicy
+    n = Threads.nthreads()
+    if n < 4
+        @test_skip "needs julia --threads>=4"
+    else
+        sats = 37
+        run_final() = begin
+            sol = SpaceAGORA.run_simulation(_rhs_direct_assembly_config(n_sats=sats); return_solution=true)
+            s = sol isa Tuple ? last(sol) : sol
+            copy(ComponentArrays.getdata(s.u[end]))
+        end
+        _with_sockets(4) do
+            lock(() -> (RHSDA_SE._INNER_WIDTH_CARRY[] = nothing), RHSDA_SE._INNER_WIDTH_CARRY_LOCK)
+            tuned = run_final()
+            # The tuner ran: it left its carry, and the flag is back on one socket.
+            @test RHSDA_SE._INNER_WIDTH_CARRY[] !== nothing
+            @test RHSDA_SE._INNER_WIDTH_CARRY[].key == (sats, n)
+            @test PP._auto_socket_count[] == 1
+            for w in unique(_ladder_widths(PP))
+                withenv("SPACEAGORA_INNER_THREAD_BUDGET" => string(w)) do
+                    @test isequal(run_final(), tuned)
+                end
+            end
+        end
+    end
+end

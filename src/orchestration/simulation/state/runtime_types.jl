@@ -28,7 +28,7 @@ export ODEParams, Mission, InitialParameters
 export SaveCache, SaveData
 export SRPSunEphemerisCache, NBodyEphemerisCache, PlanetFrameEphemerisCache, SpiceRuntimeCounters, SpiceRhsMemo
 export GramTrackCache, VacuumPredictedGRAMCache, DensityQueryMemo, GramDensityPerturbationState, AeroScratchWorkspace, NBodyScratchWorkspace, HarmonicsScratchWorkspace
-export PolicyDecisionEnvConfig, GramTrackCacheConfig, CallbackEnvConfig, RhsPlanEnvConfig, RhsRegionTuner, SpinBarrierTuner
+export PolicyDecisionEnvConfig, GramTrackCacheConfig, CallbackEnvConfig, RhsPlanEnvConfig, RhsRegionTuner, SpinBarrierTuner, InnerWidthTuner
 export AbstractPolicyContext
 export GNCScopeSlot, GNCRunScopes
 export RhsEffectorDecision, RhsExecutionPlan
@@ -433,6 +433,20 @@ export RhsEffectorDecision, RhsExecutionPlan
     end
     SpinBarrierTuner() = SpinBarrierTuner(false, false, false, true, 1, 1, Int64[], Inf, 0, 0, 0, 0, UInt64(0))
 
+    # Inner-width choice on a multi-socket machine (_inner_width_observe!): a
+    # two-arm spin-style probe (`arm`, whose `on` is the challenger) between
+    # the incumbent rung and a neighbor on `rungs`, the socket counts the width
+    # may take (ParallelPolicy.automatic_inner_rungs). `inc` and `cha` index
+    # `rungs`; `flip` alternates the reprobe between the rung above and below.
+    mutable struct InnerWidthTuner
+        arm::SpinBarrierTuner
+        rungs::Vector{Int}
+        inc::Int
+        cha::Int
+        flip::Bool
+    end
+    InnerWidthTuner() = InnerWidthTuner(SpinBarrierTuner(), Int[], 1, 1, false)
+
     # One periodic GNC clock of a run (SimulationCallbacks._run_clock_periodic_callback):
     # its callback's key, its period, its grid origin and next tick index, whether
     # a gated clock is idle (no tick pending), and its gate (`nothing` when ungated).
@@ -597,6 +611,7 @@ export RhsEffectorDecision, RhsExecutionPlan
         rhs_region_tuning::Base.RefValue{Bool} = Ref(false)
         rhs_region_tuners::Dict{Symbol, RhsRegionTuner} = Dict{Symbol, RhsRegionTuner}()
         spin_barrier_tuner::SpinBarrierTuner = SpinBarrierTuner()
+        inner_width_tuner::InnerWidthTuner = InnerWidthTuner()
         # Per-satellite atmosphere presence flag, maintained by get_drag_state_callback.
         # The timestamp is NaN until the callback has staged a value for a known
         # integrator time, so RHS code can distinguish current state from defaults.

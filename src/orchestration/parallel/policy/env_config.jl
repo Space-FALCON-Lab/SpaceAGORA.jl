@@ -82,7 +82,32 @@ end
     return forced === nothing ? :auto : forced
 end
 
-@inline function effective_inner_thread_budget()::Int
+# How many sockets an automatic width may span: the rung the running solve's
+# width tuner is on (dynamics_rhs.jl). 1 is the default one-socket cap, 0 the
+# full node. Written only by the tuner, between RHS calls, and only while one
+# solve is in flight.
+const _auto_socket_count = Threads.Atomic{Int}(1)
+
+set_auto_socket_count!(k::Int)::Nothing = (_auto_socket_count[] = k; nothing)
+
+@inline function _parse_inner_budget(raw::AbstractString)::Int
+    return try
+        parse(Int, raw)
+    catch
+        throw(ArgumentError("SPACEAGORA_INNER_THREAD_BUDGET must be an integer, got '$raw'"))
+    end
+end
+
+# Whether the width is the policy's to choose: no forced plan, no split share.
+@inline function _inner_width_unforced()::Bool
+    forced_plan().rhs_width === nothing || return false
+    split = ParallelProfiles.outer_split()
+    return split === nothing || split.inner_thread_budget === nothing
+end
+
+# The budget, with an automatic width allowed `sockets` sockets (0: the whole
+# node). Only an automatic width on a multi-socket machine has a socket cap.
+@inline function _inner_thread_budget(sockets::Int)::Int
     forced = forced_plan().rhs_width
     split = ParallelProfiles.outer_split()
     raw = if forced !== nothing
@@ -92,11 +117,7 @@ end
     else
         strip(get(ENV, "SPACEAGORA_INNER_THREAD_BUDGET", "0"))
     end
-    budget = try
-        parse(Int, raw)
-    catch
-        throw(ArgumentError("SPACEAGORA_INNER_THREAD_BUDGET must be an integer, got '$raw'"))
-    end
+    budget = _parse_inner_budget(raw)
     # Never wider than the physical cores: SMT siblings share a core, so a wider
     # region runs its siblings at half speed and the barrier waits for the
     # slower one. Measured at -t 128 on 64 cores (4096 spacecraft): 3.2-4.0 s
@@ -108,19 +129,55 @@ end
     available = _default_thread_pool_size()
     physical > 0 && (available = min(available, max(physical, auto_thread_min_budget())))
     if budget <= 0
-        # An automatic width also stays on one socket: a region spanning sockets
+        # An automatic width starts on one socket: a region spanning sockets
         # sends its barrier and shared state across the socket link, which made
         # one solve slower on 128 threads than on 64 (measurements in
-        # docs/contributing/parallel_internals.md). Campaigns still use the second
-        # socket through the outer process split; an explicit budget is the
-        # caller's call and keeps the node cap.
-        if forced === nothing && (split === nothing || split.inner_thread_budget === nothing)
+        # docs/contributing/parallel_internals.md). The solve's width tuner
+        # widens it where more sockets measure faster. Campaigns still use the
+        # other sockets through the outer process split; an explicit budget is
+        # the caller's call and keeps the node cap.
+        if sockets > 0 && forced === nothing && (split === nothing || split.inner_thread_budget === nothing)
             socket = ParallelProfiles.machine_topology().physical_cores_per_socket
-            socket > 0 && (available = min(available, max(socket, auto_thread_min_budget())))
+            socket > 0 && (available = min(available, max(sockets * socket, auto_thread_min_budget())))
         end
         return max(1, available)
     end
     return max(1, min(available, budget))
+end
+
+@inline effective_inner_thread_budget()::Int = _inner_thread_budget(_auto_socket_count[])
+
+# The width as if the tuner had not moved it: what a carry key must use so that
+# changing the rung does not change the key.
+@inline unprobed_inner_thread_budget()::Int = _inner_thread_budget(1)
+
+"""
+    automatic_inner_rungs() -> Union{Nothing, Vector{Int}}
+
+The socket counts an automatic inner width can take, narrowest first: 1, 2, 4, ...
+sockets while that is narrower than the node, then 0 (the whole node: the last
+rung, so a socket count that is not a power of two is still reachable). `nothing`
+where the width is not the policy's to choose, the machine has one socket, or the
+node is no wider than one socket: no tuner runs.
+"""
+function automatic_inner_rungs()::Union{Nothing, Vector{Int}}
+    _inner_width_unforced() || return nothing
+    _parse_inner_budget(strip(get(ENV, "SPACEAGORA_INNER_THREAD_BUDGET", "0"))) <= 0 || return nothing
+    topology = ParallelProfiles.machine_topology()
+    topology.sockets > 1 || return nothing
+    node = _inner_thread_budget(0)
+    rungs = [1]
+    last = _inner_thread_budget(1)
+    k = 2
+    while k <= topology.sockets
+        w = _inner_thread_budget(k)
+        w >= node && break
+        w > last && (push!(rungs, k); last = w)
+        k *= 2
+    end
+    node > last || return length(rungs) > 1 ? rungs : nothing
+    push!(rungs, 0)
+    return rungs
 end
 
 @inline function auto_thread_min_budget()::Int

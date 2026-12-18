@@ -234,10 +234,20 @@ machine's physical cores, whatever `-t` or the exported budget says: on an SMT
 machine a region wider than the cores runs sibling threads on one core, and its
 barrier waits for the slower sibling. An automatic width (no forced plan, no
 split share, `SPACEAGORA_INNER_THREAD_BUDGET` unset) is further capped at the
-physical cores of one socket: one 4096-spacecraft solve on a 2 x 64-core node
-took a median 1.228 s on 64 threads of one socket, 2.073 s on 128 threads and
-1.998 s on 32 + 32 threads across both sockets (SDSC Expanse job 56584173, no
-collections). When the affinity mask holds cores on several sockets, the cap is
+physical cores of one socket. On a 2 x 64-core node (SDSC Expanse job 56584173,
+one 4096-spacecraft solve, no collections, six timed solves per arm) the median
+solve took 1.228 s on 64 threads of one socket and 2.073 s on 128 threads, and
+the 128-wide and 64-wide RHS calibration candidates cost the same per call
+(0.552 against 0.552 ms, 0.537 against 0.535 ms): the second socket bought
+nothing and the full node added stalls. The cause of those stalls is not
+settled. The slowest 128-thread solve had 2,198 involuntary context switches
+against 437 for the fastest, which points to preemption of a fully subscribed
+node more than to socket-link traffic. A 32 + 32 split ran as fast as one socket
+in its first round (1.145 to 1.260 s) and 2.7 to 4.3 s in its second, with
+72,500 to 180,836 voluntary context switches against fewer than 8,700 in every
+other timed solve, so its slow round was threads parking, not memory placement.
+Memory placement does matter: 64 threads on one socket with their memory on the
+other took a median 1.586 s. When the affinity mask holds cores on several sockets, the cap is
 the largest per-socket share: a job holding 32 cores on each of two sockets runs
 one solve 32 wide, not 64. That case (32 on one socket against 32 + 32) is
 unmeasured. An explicit budget is capped only

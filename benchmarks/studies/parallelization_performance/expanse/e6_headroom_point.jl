@@ -7,7 +7,8 @@
 #       --arm=inner120 --out=<file.csv>
 #
 # The inner width is set from outside (SPACEAGORA_INNER_THREAD_BUDGET); the CSV records
-# the width the policy resolved. Always the shipped default policy, as E6's "policy" mode.
+# the width the policy resolved. E6_GC_OFF=1 disables the garbage collector for each
+# solve and collects between solves, so a solve's wall time holds no collection. Always the shipped default policy, as E6's "policy" mode.
 const PPC = normpath(joinpath(@__DIR__, ".."))
 include(joinpath(PPC, "cli.jl")); include(joinpath(PPC, "modes.jl")); include(joinpath(PPC, "cases.jl"))
 
@@ -33,8 +34,11 @@ function headroom_main(argv)
         new && println(io, "case,arm,threads,inner_budget,solve,warmup,wall_s,gc_s,naccept,vol_ctxsw,invol_ctxsw,os_threads,final_state_hash,host,pid")
         for k in 1:solves
             GC.gc()
+            gc_off = get(ENV, "E6_GC_OFF", "0") == "1"
             v0, i0 = context_switches()
+            gc_off && GC.enable(false)
             t = @timed SimulationEngine.run_simulation(args; isolate_state=false, return_solution=true)
+            gc_off && GC.enable(true)
             v1, i1 = context_switches()
             sol = t.value
             h = string(hash(collect(sol.u[end])); base=16)

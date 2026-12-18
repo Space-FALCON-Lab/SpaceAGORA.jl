@@ -34,7 +34,6 @@ HIGH_FROM="${HIGH_FROM:-32}"
 HIGH_REPEATS="${HIGH_REPEATS:-2}"
 STEPS_AT="${STEPS_AT:-128}"
 PROFILE="${PROFILE:-0}"
-PROFILE_AT="${PROFILE_AT:-16 128}"
 S=benchmarks/studies/mars_mixed_regime_constellation/thread_scaling.jl
 
 ENV_DIR=data/mars_study_env   # built by setup_env.sh; under data/ so expanse.sh sync never prunes it
@@ -50,7 +49,7 @@ for t in $POINTS; do
   export SPACEAGORA_RHS_CALIBRATION_PATH="$OUT/calib_t${t}.toml"
   extra=()
   [ "$t" = "$STEPS_AT" ] && extra+=(--save-steps="$OUT/steps_t${t}.csv")
-  [ "$PROFILE" = 1 ] && [[ " $PROFILE_AT " == *" $t "* ]] && extra+=(--profile="$OUT/profile_t${t}.txt")
+  [ "$PROFILE" = 1 ] && { [ "$t" = 16 ] || [ "$t" = 128 ]; } && extra+=(--profile="$OUT/profile_t${t}.txt")
   run julia --startup-file=no --project="$ENV_DIR" -t "$t" "$S" --n-aero="$N_AERO" --n-vac="$N_VAC" \
       --arc-s="$ARC_S" --sample=0 --repeats="$reps" --outdir="$OUT" ${extra[@]+"${extra[@]}"}
 done

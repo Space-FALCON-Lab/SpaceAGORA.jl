@@ -385,12 +385,28 @@ function _gram_process_pool_batch_eval!(
         return false
     end
 
-    hs_f = _density_service_f64(hs, n)
-    lats_f = _density_service_f64(lats, n)
-    lons_f = _density_service_f64(lons, n)
-    els_f = el_time isa Float64 ? fill(el_time, n) : _density_service_f64(el_time, n)
+    # The service must answer exactly what the in-process path answers: vacuum
+    # and polyfit points are filled here, and only native-GRAM points travel.
+    # (Written before dispatch; a failed dispatch returns false and the caller's
+    # fallback path rewrites every index.)
+    n == 0 && return false
+    gram_idx = Int[]
+    @inbounds for i in 1:n
+        local_state = _gram_local_density_state(Float64(hs[i]), p)
+        if local_state === nothing
+            push!(gram_idx, i)
+        else
+            rhos[i], Ts[i], winds[i] = local_state
+        end
+    end
+    isempty(gram_idx) && return true
 
-    ranges = ParallelProcess.density_service_partition(n, length(workers))
+    hs_f = Float64[max(Float64(hs[i]), -30.0) for i in gram_idx]
+    lats_f = Float64[lats[i] for i in gram_idx]
+    lons_f = Float64[lons[i] for i in gram_idx]
+    els_f = Float64[_gram_batch_elapsed_time(el_time, i) for i in gram_idx]
+
+    ranges = ParallelProcess.density_service_partition(length(gram_idx), length(workers))
     isempty(ranges) && return false
 
     results = ParallelProcess.density_service_dispatch(
@@ -405,7 +421,8 @@ function _gram_process_pool_batch_eval!(
 
     @inbounds for (k, rng) in enumerate(ranges)
         (rho_k, T_k, wx, wy, wz) = results[k]
-        for (j, i) in enumerate(rng)
+        for (j, m) in enumerate(rng)
+            i = gram_idx[m]
             rhos[i] = rho_k[j]
             Ts[i] = T_k[j]
             winds[i] = SVector{3, Float64}(wx[j], wy[j], wz[j])
@@ -413,15 +430,6 @@ function _gram_process_pool_batch_eval!(
     end
     return true
 end
-
-@inline function _density_service_f64(v::AbstractVector{<:Real}, n::Int)::Vector{Float64}
-    out = Vector{Float64}(undef, n)
-    @inbounds for i in 1:n
-        out[i] = Float64(v[i])
-    end
-    return out
-end
-
 
 """
     _rhs_density_service_candidate(p, num_sats) -> Bool

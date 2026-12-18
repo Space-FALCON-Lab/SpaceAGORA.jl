@@ -45,7 +45,7 @@ end
             :gram_min_relative_step_size=>0.03,
             :initial_time=>GRAMSuite.InitialTime(year=2002, month=7, day=1)))
         b = EM.GRAMAtmosphereModel(; recipe_b...)
-        p = (args=(environment_model=(planet=SM.Mars(),),),)
+        p = (args=(environment_model=(planet=SM.Mars(), EI=1.0e9), mission_configuration=(keplerian=false,)),)
         hs, lats, lons, times = [150e3, 180e3], [0.1, -0.2], [0.2, 0.5], [10.0, 30.0]
         rhos, Ts = fill(-1.0, 2), fill(-2.0, 2)
         winds = fill(SVector{3,Float64}(-3.0,-3.0,-3.0), 2)

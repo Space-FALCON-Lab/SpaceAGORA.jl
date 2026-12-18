@@ -126,7 +126,7 @@ earth_args() = wind_case_args(gram_model("earth"); n=3, mission_time=60.0, wind=
             lats, lons, times = fill(0.1, n), [0.2i for i in 1:n], fill(10.0, n)
             rhos, Ts = fill(-1.0, n), fill(-2.0, n)
             winds = fill(SVector{3,Float64}(-3.0, -3.0, -3.0), n)
-            p = (args=(environment_model=(planet=SM.Mars(),),),)
+            p = (args=(environment_model=(planet=SM.Mars(), EI=1.0e9), mission_configuration=(keplerian=false,)),)
             withenv_plan(ROUTE_ENV..., "SPACEAGORA_GRAM_PROCESS_POOL" => "on",
                     "SPACEAGORA_GRAM_PROCESS_POOL_WORKERS" => "1") do
                 @test CB._gram_process_pool_batch_eval!(rhos, Ts, winds, model,

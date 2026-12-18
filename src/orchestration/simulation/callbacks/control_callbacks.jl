@@ -492,21 +492,113 @@ function _periodic_control_callback(control_model, control_rate, num_sats::Int, 
     return _run_clock_periodic_callback(tick!, period; on_clock=start_clock, gate)
 end
 
+# Test-only: false builds one callback per periodic control model, to compare a
+# grouped run with it.
+const _GROUP_PERIODIC_CONTROL = Ref(true)
+
+# Whether periodic control model `i` may tick inside a group (`_periodic_control_group_callback`):
+# the model touches only its own state (declared thread-safe), acts on fixed spacecraft
+# and shares no link. The external owners' hooks, which the group calls
+# once rather than once per model, must also be no-ops (no owner with configured forces).
+function _groupable_control(model, args)
+    return tick_schedule(model) === :periodic && spacecraft_scope(model) isa BoundSpacecraft &&
+        control_model_threadsafe(model) && isempty(gnc_links(model)) &&
+        !any(ep -> ExternalPropagation.external_capabilities(ep).configured_forces, args.external_propagators)
+end
+
+# One periodic control tick for several models that tick together, in the same steps
+# as `_periodic_control_tick!`. The models' (model, spacecraft) pairs are visited as
+# one list, on several threads when the parallel policy decides so (a model's own
+# scope is often one spacecraft, too few to thread). The models share no spacecraft
+# or link and have one gate (`get_control_callbacks`), so the order of the ticks does
+# not matter; the stops are registered afterwards, in configuration order, as one
+# callback per model would.
+function _periodic_control_group_tick!(integrator, models, js::Vector{Int}, num_sats::Int, period::Float64,
+        due=_always_due)
+    p = integrator.p
+    items = Tuple{Int, Int}[]
+    for (k, j) in enumerate(js)
+        slot = _run_scope_slot(p, :control, j)
+        scope = spacecraft_scope(models[k])
+        _check_run_scope(slot, scope, num_sats)
+        for sat_idx in _run_tick_positions(slot, scope, num_sats)
+            due(sat_idx) && push!(items, (k, sat_idx))
+        end
+    end
+    decision = _control_callback_thread_decision(p, first(models), length(items))
+    started_ns = time_ns()
+    if decision.use_threads
+        _callback_foreach(p, :control_callback, length(items), decision.allotment) do n
+            @inbounds k, sat_idx = items[n]
+            @inbounds _apply_control_and_mounted!(integrator, models[k], sat_idx, period)
+        end
+    else
+        for (k, sat_idx) in items
+            _apply_control_and_mounted!(integrator, models[k], sat_idx, period)
+        end
+    end
+    for (k, sat_idx) in items
+        register_tstops!(integrator, models[k], sat_idx)
+    end
+    decision.policy_applied && _record_control_tick_policy!(integrator, decision, length(items), started_ns)
+    return nothing
+end
+
+# The callback of the periodic control models `js` (positions in the control tuple,
+# in configuration order) with one control rate, gate and coast period: each model
+# learns its clock as in `_periodic_control_callback`. The clock is gated as one
+# (`_atmosphere_gate`): it ticks while a spacecraft of any model is in the atmosphere,
+# for the spacecraft that are due.
+function _periodic_control_group_callback(js::Vector{Int}, num_sats::Int, args)
+    models = Tuple(args.control_model.control_effectors[j] for j in js)
+    period = Float64(args.control_model.control_rates[first(js)])
+    tick! = (integrator, due=_always_due) -> _periodic_control_group_tick!(integrator, models, js, num_sats, period, due)
+    start_clock = (origin, integrator) -> foreach(model -> gnc_clock_started!(model, period, origin), models)
+    gate = _atmosphere_gate(args.control_model.control_gates[first(js)], :control, models, js, num_sats, period,
+        args.control_model.control_coast_periods[first(js)])
+    return _run_clock_periodic_callback(tick!, period; on_clock=start_clock, gate)
+end
+
 # The control models' callbacks, in configuration order: an event-driven model's
 # own callbacks (`gnc_callbacks`), added as they are, or a periodic model's tick at
-# its rate in `control_rates`. With event-driven models, one more callback, last,
-# checks their scopes once per accepted step (`_event_driven_scope_check`).
+# its rate in `control_rates`. Consecutive periodic models that `_groupable_control`
+# accepts, with one rate, gate and coast period and no spacecraft in common, share
+# one callback. With event-driven models, one more callback, last, checks their
+# scopes once per accepted step (`_event_driven_scope_check`).
 function get_control_callbacks(num_sats::Int, args::SimulationConfiguration)
     control_models = args.control_model.control_effectors
     control_rates = args.control_model.control_rates
     callbacks = Any[]
     event_driven = Int[]
+    group = Int[]
+    claimed = Set{Int}()
+    clock_of(i) = (control_rates[i], args.control_model.control_gates[i], args.control_model.control_coast_periods[i])
+    function flush_group!()
+        if length(group) == 1
+            j = only(group)
+            push!(callbacks, _periodic_control_callback(control_models[j], control_rates[j], num_sats, args, j))
+        elseif !isempty(group)
+            push!(callbacks, _periodic_control_group_callback(copy(group), num_sats, args))
+        end
+        empty!(group)
+        empty!(claimed)
+    end
     for i in eachindex(control_models)
         control_model = control_models[i]
         control_rate = control_rates[i]
         schedule_kind = tick_schedule(control_model)
         schedule_kind in (:periodic, :event_driven) || throw(ArgumentError(
             "tick_schedule($(nameof(typeof(control_model)))) must return :periodic or :event_driven, not $(repr(schedule_kind))."))
+        if _GROUP_PERIODIC_CONTROL[] && _groupable_control(control_model, args)
+            indices = Set(_scope_indices(spacecraft_scope(control_model)))
+            if !isempty(group) && (clock_of(first(group)) != clock_of(i) || !isdisjoint(claimed, indices))
+                flush_group!()
+            end
+            push!(group, i)
+            union!(claimed, indices)
+            continue
+        end
+        flush_group!()
         if schedule_kind === :event_driven
             append!(callbacks, gnc_callbacks(control_model, num_sats, args, control_rate))
             push!(event_driven, i)
@@ -514,6 +606,7 @@ function get_control_callbacks(num_sats::Int, args::SimulationConfiguration)
             push!(callbacks, _periodic_control_callback(control_model, control_rate, num_sats, args, i))
         end
     end
+    flush_group!()
     isempty(event_driven) || push!(callbacks, _event_driven_scope_check(event_driven, num_sats))
     return callbacks
 end

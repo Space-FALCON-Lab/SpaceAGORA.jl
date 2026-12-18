@@ -458,6 +458,9 @@ end
 # SimulationModel.SimulationCallbacks.control_model_threadsafe(::MyControlModel) = true
 @inline control_model_threadsafe(::Any)::Bool = false
 @inline control_model_threadsafe(::BaseThrusterModel)::Bool = true
+# Its state is its own spacecraft's, so the models of different spacecraft tick at the same time
+# (`_periodic_control_group_tick!`); a `b_field_body` callable must be thread-safe.
+@inline control_model_threadsafe(::_simulation_model_module.QuaternionPIDAttitudeControlModel)::Bool = true
 
 @inline function _control_callback_thread_decision(p, control_model, num_sats::Int)
     env = _callback_env_config(p)

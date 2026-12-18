@@ -251,10 +251,11 @@ function _gate_transition!(integrator, sat_idx::Int, inside::Bool)
         gate = entry.gate
         gate === nothing && continue
         models = gate.group === :guidance ? p.args.guidance_model.guidance_effectors : p.args.control_model.control_effectors
-        _acts_on(p, gate.group, gate.model, models[gate.model], sat_idx) || continue
+        acting = [j for j in _gate_models(gate) if _acts_on(p, gate.group, j, models[j], sat_idx)]
+        isempty(acting) && continue
         coasts = gate.coast_every > 0
         if !inside
-            coasts || release_command!(models[gate.model], integrator.t, sat_idx)
+            coasts || foreach(j -> release_command!(models[j], integrator.t, sat_idx), acting)
             coasts && !gate.open(p) || continue
         elseif !(coasts || entry.idle[])
             continue
@@ -275,6 +276,10 @@ function _gate_transition!(integrator, sat_idx::Int, inside::Bool)
     return nothing
 end
 
+# The positions of the models a gate belongs to: one for a model's own clock, several for
+# a group's (`_periodic_control_group_callback`).
+_gate_models(gate) = gate.model isa Int ? (gate.model,) : gate.model
+
 # The gate of model `j` of `group` for `_run_clock_periodic_callback`: `nothing` for
 # `:always`, else open while a spacecraft the model acts on is in the atmosphere.
 # `coast_period_s` is its period outside the atmosphere (`Inf`: idle).
@@ -286,4 +291,21 @@ function _atmosphere_gate(gate::Symbol, group::Symbol, model, j::Int, num_sats::
         return any(i -> inside[i], _run_tick_positions(slot, spacecraft_scope(model), num_sats))
     end
     return (group=group, model=j, open=open, coast_every=isfinite(coast_period_s) ? round(Int, coast_period_s / rate_s) : 0)
+end
+
+# The gate of the models `js` of `group` that share a clock (`models` are those models): open
+# while a spacecraft any of them acts on is in the atmosphere; the spacecraft the models
+# act on are disjoint, so the clock's tick is due for a spacecraft exactly when its own
+# model's clock would tick.
+function _atmosphere_gate(gate::Symbol, group::Symbol, models::Tuple, js::Vector{Int}, num_sats::Int, rate_s::Float64,
+        coast_period_s::Float64)
+    gate === :always && return nothing
+    open = p -> begin
+        inside = p.shared_buffers.in_atmosphere
+        return any(zip(models, js)) do (model, j)
+            slot = _run_scope_slot(p, group, j)
+            any(i -> inside[i], _run_tick_positions(slot, spacecraft_scope(model), num_sats))
+        end
+    end
+    return (group=group, model=js, open=open, coast_every=isfinite(coast_period_s) ? round(Int, coast_period_s / rate_s) : 0)
 end

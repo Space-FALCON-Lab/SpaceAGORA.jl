@@ -270,6 +270,40 @@ model(; kwargs...) = CH.QuaternionPIDAttitudeControlModel(; inertia=J, kw=[-2.0,
         @test_throws ArgumentError thr(coast_gains=merge(coast, (k_mm=0.0,)))
     end
 
+    @testset "controllers of different spacecraft tick as one group" begin
+        CB = SM.SimulationCallbacks
+        make(coast) = [CH.QuaternionPIDAttitudeControlModel(spacecraft_index=k, inertia=SMatrix{3, 3, Float64, 9}(
+            SM.Link(root=true, m=100.0, ref_area=2.0).inertia), kw=fill(-4.0, 3), kq=fill(-1.0 - 0.1k, 3), ki=fill(-0.01, 3),
+            k_mm=0.02, b_field_body=(t, r, q) -> SVector(2.0e-5, 1.0e-5, -3.0e-5);
+            coast...) for k in 1:12]
+        function final_state(grouped, coast)
+            ctls = make(coast)
+            cfg = C._fixture_configuration(spacecraft_count=12, control=Tuple(ctls), mission_time_s=30.0, control_rate_s=1.0)
+            if !isempty(coast)   # gated, ticking every 3 s outside the atmosphere, which this run never enters
+                cfg = SM.SimConfig._with_configuration(cfg; control_model=SM.ControlModel(control_effectors=Tuple(ctls),
+                    control_rates=fill(1.0, 12), control_gates=fill(:in_atmosphere, 12), control_coast_periods=fill(3.0, 12)))
+            end
+            CB._GROUP_PERIODIC_CONTROL[] = grouped
+            try
+                # Threshold 2 makes the parallel policy thread the (model, spacecraft) pairs.
+                sol = withenv("SPACEAGORA_CONTROL_CALLBACK_THREAD_THRESHOLD" => "2") do
+                    SpaceAGORA.run_simulation(cfg; return_solution=true, isolate_state=false)
+                end
+                return sol.u[end], [(c.h_wheels, c.ierr, c.ticks) for c in ctls], length(CB.get_control_callbacks(12, cfg))
+            finally
+                CB._GROUP_PERIODIC_CONTROL[] = true
+            end
+        end
+        coast = (coast_gains=(kw=fill(-0.5, 3), kq=fill(-0.1, 3), ki=fill(-0.001, 3)), coast_period_s=3.0)
+        for (name, c, min_ticks) in (("ungated", (;), 25), ("gated, coasting", coast, 9))
+            grouped, ungrouped = final_state(true, c), final_state(false, c)
+            @test grouped[3] == 1 && ungrouped[3] == 12            # one callback for the twelve controllers
+            @test all(t -> t[3] >= min_ticks, grouped[2])
+            @test grouped[2] == ungrouped[2]
+            @test grouped[1] == ungrouped[1]                       # bit-identical final state
+        end
+    end
+
     @testset "closed-loop smoke: a 107 degree offset is removed" begin
         ctl = CH.QuaternionPIDAttitudeControlModel(inertia=SMatrix{3, 3, Float64, 9}(SM.Link(root=true, m=100.0, ref_area=2.0).inertia),
             kw=fill(-4.0, 3), kq=fill(-1.0, 3), ki=zeros(3), record_history=true)

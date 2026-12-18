@@ -405,6 +405,15 @@ and the extra callbacks are installed. That mode refuses interlinks.
   and C producing X: a controller consuming X and Y is prepared by A and C
   (link X), then B (link Y), so in the order A, C, B. A producer must not rely
   on another producer having prepared first.
+- Control models of different spacecraft tick as one callback. Consecutive
+  periodic control models with one rate, gate and coast period, no link, a
+  `BoundSpacecraft` scope, no spacecraft in common and `control_model_threadsafe`
+  true (the built-in quaternion PID controller is) share one callback
+  (`_periodic_control_group_tick!`), so the parallel policy threads across the
+  models' spacecraft. A gated group has one clock, open while a spacecraft of
+  any member is in the atmosphere; each spacecraft is ticked exactly when its
+  own model's clock would tick. The stops are registered afterwards, in
+  configuration order. The other models keep a callback each.
 - A tick visits only the spacecraft in its scope. A periodic tick reads the
   model's `spacecraft_scope` once and visits only the run positions it names,
   in ascending order (`_tick_positions` in `callbacks/gnc_scope.jl`), so its

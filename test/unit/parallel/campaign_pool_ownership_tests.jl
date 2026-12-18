@@ -97,6 +97,35 @@ end
     @test [s.value for s in r.samples] == 2 .* seeds
 end
 
+@testset "workers that cannot read the sample function leave the campaign to the threads" begin
+    seeds = collect(1:24)
+    r = with_caller_pool([start_worker(with_sample=false), start_worker(with_sample=false)]) do pool
+        within(() -> @test_logs((:warn, r"process-pool worker failed"), match_mode=:any, dispatch(seeds, 2)); seconds=240)
+    end
+    @test r !== nothing
+    @test [s.value for s in r.samples] == 2 .* seeds
+    @test r.route !== :process
+end
+
+@testset "the process route raises when workers cannot read the sample function" begin
+    seeds = collect(1:8)
+    spec = SC.MonteCarloSpec(seeds=seeds, threads=1)
+    ids = [start_worker(with_sample=false), start_worker(with_sample=false)]
+    outcome = try
+        within(seconds=240) do
+            try
+                SC._run_monte_carlo_process(Main.PoolOwnershipSolve(), seeds, spec, ids; slots_per_worker=2)
+                :returned
+            catch
+                :raised
+            end
+        end
+    finally
+        rmprocs(ids)
+    end
+    @test outcome === :raised
+end
+
 end # campaign pool ownership
 
 end # module

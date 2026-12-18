@@ -225,6 +225,12 @@ function _earned_join!(d::_EarnedDispatch, f, workers::Int, features::OuterRoute
         return nothing
     end
     grows && (_POOL_STARTUP_S[] = _seconds_since(t0))
+    runner = _make_dispatch_runner(f)
+    # See `_runner_unreadable`: feeders on workers that cannot read the runner stall.
+    if (err = _runner_unreadable(ids[1:min(workers, length(ids))], runner)) !== nothing
+        _pool_failed!(d, err)
+        return nothing
+    end
     lock(d.lock) do
         if d.finished || !isready(d.jobs)
             d.phase = :final
@@ -232,7 +238,6 @@ function _earned_join!(d::_EarnedDispatch, f, workers::Int, features::OuterRoute
         end
         # The remainder at decision time is stale by the start's duration.
         active = ids[1:min(workers, length(ids), Base.n_avail(d.jobs))]
-        runner = _make_dispatch_runner(f)
         slots = pool.threads_per_worker
         remote = slots > 1 ? _spawn_on_worker(runner) : runner
         caching_pool = CachingPool(repeat(active, slots))

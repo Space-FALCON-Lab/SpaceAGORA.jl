@@ -334,6 +334,9 @@ function _run_monte_carlo_mixed(
     remote_sample = slots_per_worker > 1 ? _spawn_on_worker(run_sample) : run_sample
     pool = worker_runner === nothing && !isempty(worker_ids) ?
         CachingPool(repeat(worker_ids, slots_per_worker)) : nothing
+    if pool !== nothing && (err = _runner_unreadable(worker_ids, remote_sample)) !== nothing
+        throw(err)
+    end
     consume = (run, class, ordinal) -> begin
         while true
             spec.fail_fast && stop_requested[] && break
@@ -383,6 +386,22 @@ function _run_monte_carlo_mixed(
         _throw_first_monte_carlo_failure(completed)
     end
     return completed
+end
+
+_runner_arrives(_) = true
+
+# The first error a worker raises on receiving `runner`, or `nothing`. Dispatch
+# checks this before any feeder calls a worker through a `CachingPool`: a worker
+# that cannot read the runner (a type only the coordinator defines) fails the
+# first call, which never fills the pool's cache entry, and every other call to
+# that worker waits on the entry forever.
+function _runner_unreadable(workers::Vector{Int}, runner)
+    try
+        asyncmap(w -> remotecall_fetch(_runner_arrives, w, runner), workers)
+        return nothing
+    catch err
+        return err
+    end
 end
 
 # Process-backend dispatch: the mixed dispatcher with no local slots.

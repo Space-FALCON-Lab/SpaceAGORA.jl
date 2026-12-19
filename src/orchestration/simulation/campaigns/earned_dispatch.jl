@@ -74,8 +74,8 @@ _min_pool_workers(pool::ProcessPool, slots::Int)::Int = (pool.caller_sized || sl
 const _MAX_SAMPLES_PER_PROCESS = 8
 
 """
-    _campaign_layout(n, nthreads, concurrent, process_route, held, held_slots, caller_sized)
-        -> (locals, workers, slots)
+    _campaign_layout(n, nthreads, concurrent, process_route, held, held_slots, caller_sized;
+                     serialized=false) -> (locals, workers, slots)
 
 Where a campaign of `n` samples runs: `locals` samples on the coordinator's
 threads, and a pool of `workers` processes with `slots` samples each.
@@ -89,10 +89,12 @@ coordinator keeps at most `_MAX_SAMPLES_PER_PROCESS` samples and the pool
 carries the rest of `concurrent`, in the fewest processes of at most that many
 samples each. When threads are preferred the coordinator keeps all its threads
 and the pool, if the earn check starts it, replaces them. With no candidate
-there is no alternative layout, so the threads are not capped.
+there is no alternative layout, so the threads are not capped. A `serialized`
+(lock-bound native GRAM) coordinator keeps at most one sample once the pool
+joins (`mixed_local_slots`), so the pool carries all of `concurrent`.
 """
 function _campaign_layout(n::Int, nthreads::Int, concurrent::Int, process_route::Bool,
-                          held::Int, held_slots::Int, caller_sized::Bool)
+                          held::Int, held_slots::Int, caller_sized::Bool; serialized::Bool=false)
     wanted = min(concurrent, n)
     locals = min(n, nthreads)
     process_route && wanted > 0 && (locals = min(locals, _MAX_SAMPLES_PER_PROCESS))
@@ -103,7 +105,7 @@ function _campaign_layout(n::Int, nthreads::Int, concurrent::Int, process_route:
     # The coordinator's slots count against the limit, unless they alone exceed
     # it (a memory-bound limit below the thread count): then the pool is sized by
     # the limit and takes the coordinator's place once it joins.
-    pool_concurrent = process_route && wanted > locals ? wanted - locals : wanted
+    pool_concurrent = process_route && !serialized && wanted > locals ? wanted - locals : wanted
     # Nothing is queued behind a coordinator that takes every sample.
     (pool_concurrent > 0 && n > locals) || return (locals=locals, workers=0, slots=1)
     workers = cld(pool_concurrent, _MAX_SAMPLES_PER_PROCESS)
@@ -479,12 +481,12 @@ function _run_campaign_earned(f, seeds::Vector, features::OuterRouteFeatures,
         features; tuning=tuning, machine_class=ParallelProfiles._machine_parallel_class(),
         threads_available=nthreads > 1, parallel_enabled=true)
     concurrent = :process in candidates ? ParallelProfiles.effective_process_workers(features, tuning) : 0
-    (; locals, workers, slots) = _campaign_layout(
-        n, nthreads, concurrent, route === :process, held, held_slots, caller_sized)
-    pool_cap = workers
     # Lock-bound native GRAM serializes its density calls across threads, so its
     # first sample already tells the earn check all it needs.
     serialized = ParallelProfiles._native_gram_lock_bound(features)
+    (; locals, workers, slots) = _campaign_layout(
+        n, nthreads, concurrent, route === :process, held, held_slots, caller_sized; serialized=serialized)
+    pool_cap = workers
     if n == 1 || (locals == 1 && pool_cap < _min_pool_workers(pool, slots))
         return run_monte_carlo(f, MonteCarloSpec(seeds=seeds, threads=1, fail_fast=fail_fast))
     end

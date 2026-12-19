@@ -182,9 +182,11 @@ end
 end
 
 @testset "the router sizes its pool as a hybrid of at most S samples per process" begin
-    layout(n, t, c; route=true, held=0, held_slots=1, caller=false) =
-        SC._campaign_layout(n, t, c, route, held, held_slots, caller)
+    layout(n, t, c; route=true, held=0, held_slots=1, caller=false, serialized=false) =
+        SC._campaign_layout(n, t, c, route, held, held_slots, caller; serialized=serialized)
     @test layout(128, 64, 64) == (locals=8, workers=7, slots=8)
+    # Lock-bound: the coordinator keeps at most one sample after the join, so the pool takes the whole limit.
+    @test layout(128, 64, 64; serialized=true) == (locals=8, workers=8, slots=8)
     @test layout(128, 32, 32) == (locals=8, workers=3, slots=8)
     @test layout(128, 16, 16) == (locals=8, workers=1, slots=8)
     @test layout(128, 12, 12) == (locals=8, workers=1, slots=4)

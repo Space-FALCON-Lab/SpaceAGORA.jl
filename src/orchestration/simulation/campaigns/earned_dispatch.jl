@@ -62,7 +62,8 @@ _pool_rent(elapsed_s::Float64, remaining::Int, rate::Float64)::Float64 =
 # better than a thread.
 _min_pool_workers(pool::ProcessPool, slots::Int)::Int = (pool.caller_sized || slots > 1) ? 1 : 2
 
-# Concurrent samples per Julia process. Measured on trx50 (64 cores, one socket;
+# Concurrent samples per Julia process on process-preferred workloads, the only
+# ones it is measured on. Measured on trx50 (64 cores, one socket;
 # Mars Monte Carlo, 128 samples of 8 spacecraft with native GRAM point density):
 # 8 workers x 8 threads finished in 154 s with 7-9% of sample time in GC;
 # threads only at 64 in one process took 676 s (once over 3300 s) with 62
@@ -88,7 +89,8 @@ the router sizes itself is a hybrid: when the process route is preferred the
 coordinator keeps at most `_MAX_SAMPLES_PER_PROCESS` samples and the pool
 carries the rest of `concurrent`, in the fewest processes of at most that many
 samples each. When threads are preferred the coordinator keeps all its threads
-and the pool, if the earn check starts it, replaces them. With no candidate
+and the pool, if the earn check starts it, is single-thread workers that replace
+them, as before: the hybrid is measured only on process-preferred workloads. With no candidate
 there is no alternative layout, so the threads are not capped. A `serialized`
 (lock-bound native GRAM) coordinator keeps at most one sample once the pool
 joins (`mixed_local_slots`), so the pool carries all of `concurrent`.
@@ -108,6 +110,7 @@ function _campaign_layout(n::Int, nthreads::Int, concurrent::Int, process_route:
     pool_concurrent = process_route && !serialized && wanted > locals ? wanted - locals : wanted
     # Nothing is queued behind a coordinator that takes every sample.
     (pool_concurrent > 0 && n > locals) || return (locals=locals, workers=0, slots=1)
+    process_route || return (locals=locals, workers=pool_concurrent, slots=1)
     workers = cld(pool_concurrent, _MAX_SAMPLES_PER_PROCESS)
     return (locals=locals, workers=workers, slots=cld(pool_concurrent, workers))
 end
@@ -291,7 +294,8 @@ function _earned_step!(d::_EarnedDispatch, start_pool)
             end
             _dispatch_trace_enabled() && println(
                 "[earned] compare mixed_rate=$(round(rate; digits=3))/s " *
-                "threads_rate=$(round(d.threads_rate; digits=3))/s kept=$(d.kept)")
+                "threads_rate=$(round(d.threads_rate; digits=3))/s kept=$(d.kept)" *
+                (d.threads_rate == 0.0 ? " (no threads sample finished before the join)" : ""))
             d.phase = :final
         end
     end
@@ -357,8 +361,8 @@ end
 # prefers processes (native GRAM point density always does) and the pool costs
 # nothing to use, the campaign starts on it. Cold, the threads start and the
 # earn check decides after the first samples.
-_starts_on_warm_pool(route::Symbol, pool_cap::Int, startup_s::Float64) =
-    route === :process && pool_cap >= 2 && startup_s == 0.0
+_starts_on_warm_pool(route::Symbol, pool_cap::Int, startup_s::Float64, min_workers::Int) =
+    route === :process && pool_cap >= min_workers && startup_s == 0.0
 
 # Workers to start before any sample has run: those that will find a queued
 # sample when ready. No rate is measured yet, so one sample per thread per
@@ -490,7 +494,7 @@ function _run_campaign_earned(f, seeds::Vector, features::OuterRouteFeatures,
     if n == 1 || (locals == 1 && pool_cap < _min_pool_workers(pool, slots))
         return run_monte_carlo(f, MonteCarloSpec(seeds=seeds, threads=1, fail_fast=fail_fast))
     end
-    if _starts_on_warm_pool(route, pool_cap, _pool_startup_estimate(pool, pool_cap))
+    if _starts_on_warm_pool(route, pool_cap, _pool_startup_estimate(pool, pool_cap), _min_pool_workers(pool, slots))
         # The static runner reads `threads` as concurrent samples and converts
         # back to workers itself.
         concurrent = min(pool_cap * slots, n)

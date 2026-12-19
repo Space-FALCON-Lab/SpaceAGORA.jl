@@ -120,15 +120,16 @@ end
 end
 
 @testset "a campaign starts on the pool only when it is warm and the route rule prefers processes" begin
-    @test SC._starts_on_warm_pool(:process, 8, 0.0)
-    @test !SC._starts_on_warm_pool(:process, 8, 2.5)      # cold pool: threads first
-    @test !SC._starts_on_warm_pool(:threads, 8, 0.0)      # threads preferred
-    @test !SC._starts_on_warm_pool(:process, 1, 0.0)      # no second worker
+    @test SC._starts_on_warm_pool(:process, 8, 0.0, 2)
+    @test !SC._starts_on_warm_pool(:process, 8, 2.5, 2)      # cold pool: threads first
+    @test !SC._starts_on_warm_pool(:threads, 8, 0.0, 2)      # threads preferred
+    @test !SC._starts_on_warm_pool(:process, 1, 0.0, 2)      # no second single-thread worker
+    @test SC._starts_on_warm_pool(:process, 1, 0.0, 1)       # one hybrid worker is a pool
     # Native GRAM point density is routed to processes by the rule itself.
     gram = PP.OuterRouteFeatures(category="montecarlo", montecarlo_samples=64, density_family="gram_point")
     route = PP.default_outer_route(gram; machine_class=:small)
     @test route === :process
-    @test SC._starts_on_warm_pool(route, 8, 0.0)
+    @test SC._starts_on_warm_pool(route, 8, 0.0, 2)
 end
 
 # Drives the compare phase with fabricated rates: a pool slower than the
@@ -193,8 +194,8 @@ end
     @test layout(128, 2, 2) == (locals=2, workers=1, slots=2)      # limit within the coordinator's width
     @test layout(20, 64, 64) == (locals=8, workers=2, slots=6)     # 12 queued, not 56 wanted
     @test layout(6, 64, 64) == (locals=6, workers=0, slots=1)      # the coordinator takes them all
-    # Threads preferred: the coordinator keeps its threads, and the pool replaces them if earned.
-    @test layout(128, 64, 64; route=false) == (locals=64, workers=8, slots=8)
+    # Threads preferred: the coordinator keeps its threads, and single-thread workers replace them if earned.
+    @test layout(128, 64, 64; route=false) == (locals=64, workers=64, slots=1)
     # No process candidate: threads only, uncapped.
     @test layout(128, 64, 0) == (locals=64, workers=0, slots=1)
     # A pool that holds workers, or the caller sized, is used as it is.

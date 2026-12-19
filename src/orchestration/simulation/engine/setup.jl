@@ -678,30 +678,44 @@ end
     return SimulationModel.ParallelPolicy.parse_thread_threshold_env("SPACEAGORA_EFFECTOR_LONG_ORBIT_THRESHOLD", 8)
 end
 
-@inline function _dynamic_effector_threadsafe(::Any)::Bool
-    return false
-end
-@inline _dynamic_effector_threadsafe(::SimulationModel.InverseSquaredGravityModel)::Bool = true
-@inline _dynamic_effector_threadsafe(::SimulationModel.GravityGradientTorqueModel)::Bool = true
-@inline _dynamic_effector_threadsafe(::SimulationModel.InverseSquaredJ2GravityModel)::Bool = true
-@inline _dynamic_effector_threadsafe(::SimulationModel.NBodyGravityModel)::Bool = true
-@inline _dynamic_effector_threadsafe(::SimulationModel.GravitationalHarmonicsModel)::Bool = true
-@inline _dynamic_effector_threadsafe(::SimulationModel.SolarRadiationPressureModel)::Bool = true
-@inline _dynamic_effector_threadsafe(::SimulationModel.AerodynamicCoefficientfM)::Bool = true
-@inline _dynamic_effector_threadsafe(::SimulationModel.AerodynamicCoefficientMeshSurrogate)::Bool = true
+const _CB = SimulationModel.SimulationCallbacks
 
+# The original declaration for dynamic effectors, kept so existing
+# `_dynamic_effector_threadsafe(::MyEffector) = true` methods keep working.
+# Built-in effectors declare `concurrency` instead.
+@inline _dynamic_effector_threadsafe(effector)::Bool =
+    _CB.concurrency(effector) isa _CB.PerSpacecraft
+_CB.concurrency(::SimulationModel.InverseSquaredGravityModel) = _CB.PerSpacecraft()
+_CB.concurrency(::SimulationModel.GravityGradientTorqueModel) = _CB.PerSpacecraft()
+_CB.concurrency(::SimulationModel.InverseSquaredJ2GravityModel) = _CB.PerSpacecraft()
+_CB.concurrency(::SimulationModel.NBodyGravityModel) = _CB.PerSpacecraft()
+_CB.concurrency(::SimulationModel.GravitationalHarmonicsModel) = _CB.PerSpacecraft()
+_CB.concurrency(::SimulationModel.SolarRadiationPressureModel) = _CB.PerSpacecraft()
 # Box and mesh aerodynamic effectors write the same per-satellite drag/lift/
 # cross slots. Only one writer may run in an effector queue.
-@inline _writes_aero_cache(effector)::Bool =
-    effector isa SimulationModel.AerodynamicCoefficientfM ||
-    effector isa SimulationModel.AerodynamicCoefficientMeshSurrogate
+_CB.concurrency(::SimulationModel.AerodynamicCoefficientfM) = _CB.PerSpacecraft(writes=(:aero_cache,))
+_CB.concurrency(::SimulationModel.AerodynamicCoefficientMeshSurrogate) = _CB.PerSpacecraft(writes=(:aero_cache,))
+
+# Interlink kinds that may run the interlink pass on workers
+# (`_interlink_per_spacecraft`). Their `interlink_wrench` is a pure function of
+# the two endpoint samples and the link's own immutable fields: it never reads
+# another spacecraft's derivative or writes shared state, so spacecraft i's
+# sum is the same on any worker. A user's kind stays `Serial` until it declares
+# the same. A beam model of a user's is not known to be pure either, so only
+# no beam and the built-in `GaussianBeam` are declared.
+_CB.concurrency(::SimulationModel.LaserMomentumLink) = _CB.PerSpacecraft()
+_CB.concurrency(::SimulationModel.LaserBeamLink{Nothing}) = _CB.PerSpacecraft()
+_CB.concurrency(::SimulationModel.LaserBeamLink{<:SimulationModel.GaussianBeam}) = _CB.PerSpacecraft()
+# Power and data links keep the default `link_force`, a constant zero.
+_CB.concurrency(::SimulationModel.PowerBeamLink) = _CB.PerSpacecraft()
+_CB.concurrency(::SimulationModel.DataLink) = _CB.PerSpacecraft()
 
 # Tuple-specialized `all` and `count` rather than a `for` loop: iterating a
 # heterogeneous tuple in a loop does not infer and boxed the tuple per call.
 # (Past 32 effectors Base stops specializing on tuples, as the loop did.)
 @inline function _dynamic_effectors_parallel_supported(dynamic_effectors::Tuple)::Bool
     all(_dynamic_effector_threadsafe, dynamic_effectors) || return false
-    return count(_writes_aero_cache, dynamic_effectors) <= 1
+    return count(e -> _CB.writes_resource(e, :aero_cache), dynamic_effectors) <= 1
 end
 
 @inline function _effector_shared_buffers(p)
@@ -967,7 +981,7 @@ end
 @inline _rhs_flat_has_batch_privileged_effector(dynamic_effectors::Tuple)::Bool =
     _any_effector(_rhs_flat_batch_privileged_effector, dynamic_effectors)
 
-# Every effector in the stack is served by one of the flat route's serial
+# Every effector in the stack is served by one of the flat route's
 # pre-passes: the batchable kernels (`_accumulate_nbody_flat_batch!`,
 # `_accumulate_srp_flat_batch!`, `_accumulate_invsq_flat_batch!`,
 # `_accumulate_invsq_j2_flat_batch!`), the harmonics SIMD pre-pass, or the
@@ -2975,6 +2989,7 @@ function _prepare_run_ephemerides!(args, p)
 end
 
 function _prepare_run_execution_policy!(p, u_start, args)
+    p.shared_buffers.interlink_per_spacecraft[] = _interlink_per_spacecraft(args.interlink_model)
     # Contact owns mutable native scratch and always uses its pinned serial plan.
     p.shared_buffers.contact_runtime[] === nothing || return nothing
     # Auto-calibration: time candidate execution plans before the solve and pin the

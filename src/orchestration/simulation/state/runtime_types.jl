@@ -591,6 +591,10 @@ export RhsEffectorDecision, RhsExecutionPlan
         rhs_planet_frame_prefilled::Base.RefValue{Bool} = Ref(false)
         rhs_atmosphere_prefilled::Base.RefValue{Bool} = Ref(false)
         rhs_solar_prefilled::Base.RefValue{Bool} = Ref(false)
+        # Whether every link kind of the run's interlink model declares
+        # `PerSpacecraft`, so routes may add each spacecraft's interlink term
+        # inside their per-spacecraft work. Set once per solve (setup.jl).
+        interlink_per_spacecraft::Base.RefValue{Bool} = Ref(false)
         rhs_harmonics_batch_pool::Base.RefValue{Any} = Ref{Any}(nothing)
         # Per-region width search, on only under the adaptive policy and only
         # once the pre-solve calibration is done (execution.jl).

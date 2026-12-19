@@ -36,6 +36,16 @@ module NavigationHooks
     starts. When ticks coincide, navigation effectors run before guidance and
     control effectors.
 
+    The calls for different spacecraft run one after another unless the
+    effector's type is declared thread-safe
+    (`SimulationModel.SimulationCallbacks.concurrency(::MyEffector) = PerSpacecraft()`,
+    the declaration control effectors share; the older `gnc_model_threadsafe` and
+    `control_model_threadsafe` methods still work);
+    then they may run at the same time on different threads, and state that several
+    spacecraft share needs a lock.
+    `SPACEAGORA_CONTROL_CALLBACK_ASSUME_THREADSAFE=1` also lets undeclared
+    models' calls run at the same time; it is meant for experiments.
+
     Before integration starts, `run_simulation` checks that every navigation
     effector has a method of this function for these arguments and stops with
     an `ArgumentError` naming the effector otherwise.

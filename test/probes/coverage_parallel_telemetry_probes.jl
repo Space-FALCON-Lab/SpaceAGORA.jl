@@ -1347,6 +1347,32 @@ end
         TV._with_study_settings(args)
     end
     @test loosened.integration_tolerances.reltol_orbit == 1.0e-7
+
+    # The scale multiplies all four tolerances after the overrides, and leaves
+    # the step caps alone.
+    scale_env(f, scale) = withenv(
+        "SPACEAGORA_TELEMETRY_RELTOL_ORBIT" => "1e-9",
+        "SPACEAGORA_TELEMETRY_ABSTOL_ORBIT" => nothing,
+        "SPACEAGORA_TELEMETRY_RELTOL_ATM" => nothing,
+        "SPACEAGORA_TELEMETRY_ABSTOL_ATM" => nothing,
+        "SPACEAGORA_TELEMETRY_TOLERANCE_SCALE" => scale) do
+        f()
+    end
+    ref = scale_env(() -> TV._with_study_settings(args).integration_tolerances, nothing)
+    same = scale_env(() -> TV._with_study_settings(args).integration_tolerances, "1.0")
+    for name in fieldnames(typeof(ref))
+        @test getfield(same, name) === getfield(ref, name)
+    end
+    scaled = scale_env(() -> TV._with_study_settings(args).integration_tolerances, "1.003")
+    @test scaled.reltol_orbit == 1.0e-9 * 1.003
+    @test scaled.abstol_orbit == ref.abstol_orbit * 1.003
+    @test scaled.reltol_atmosphere == ref.reltol_atmosphere * 1.003
+    @test scaled.abstol_atmosphere == ref.abstol_atmosphere * 1.003
+    @test scaled.dt_max_orbit == ref.dt_max_orbit
+    @test scaled.dt_max_atmosphere == ref.dt_max_atmosphere
+    for bad in ("0", "-1", "abc")
+        @test_throws ArgumentError scale_env(() -> TV._with_study_settings(args), bad)
+    end
 end
 
 @testset "Scenario builder branch probes (coverage backstop)" begin

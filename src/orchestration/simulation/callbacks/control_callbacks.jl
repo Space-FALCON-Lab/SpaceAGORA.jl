@@ -407,7 +407,7 @@ function _periodic_control_tick!(integrator, control_model, producers, num_sats:
     scope = spacecraft_scope(control_model)
     _check_run_scope(slot, scope, num_sats)
     positions = _run_tick_positions(slot, scope, num_sats)
-    decision = _control_callback_thread_decision(integrator.p, control_model, length(positions))
+    decision = _gnc_tick_thread_decision(integrator.p, control_model, length(positions))
     started_ns = time_ns()
     _apply_control_ticks!(integrator, control_model, positions, period, decision, due)
     _register_control_stops!(integrator, control_model, positions)

@@ -206,7 +206,7 @@ end
 end
 
 """
-    mixed_local_slots(features, tuning, workers) -> Int
+    mixed_local_slots(features, tuning, workers; slots_per_worker=1) -> Int
 
 Samples the coordinator runs on its own threads beside `workers` pool
 processes when the process route is taken (V2, `tuning.mixed_dispatch`).
@@ -227,21 +227,29 @@ them because run_simulation rarely yields. The sum never exceeds the usable
 core budget, so a (12, 1) split stays pure process and a (1, 12) split is
 already threads (one worker withdraws the route).
 
+A hybrid pool runs `slots_per_worker` samples in each worker, so the cores it
+uses are `workers * slots_per_worker`. Its memory is charged as `workers`
+processes (the package footprint is paid once per process) plus one working set
+for each sample beyond a process's first; counting every slot as a process
+would charge the footprint of 56 processes for 7 and leave no local slot.
+
 Lock-bound native GRAM point density gets at most one local slot; under memory-aware routing the local working sets are charged
 against the budget (`memory_local_slot_cap`).
 """
-function mixed_local_slots(f::OuterRouteFeatures, t::OuterRouteTuning, workers::Int)::Int
+function mixed_local_slots(f::OuterRouteFeatures, t::OuterRouteTuning, workers::Int;
+                           slots_per_worker::Int=1)::Int
     t.mixed_dispatch || return 0
     workers >= 1 || return 0
     nthreads = Base.Threads.nthreads()
     nthreads > 1 || return 0
-    slots = min(nthreads - 1, usable_core_budget() - workers)
+    slots = min(nthreads - 1, usable_core_budget() - workers * slots_per_worker)
     slots <= 0 && return 0
     _native_gram_lock_bound(f) && (slots = min(slots, 1))
     if t.memory_aware
         extra = _is_native_gram_point_density(f) ? native_gram_worker_extra_bytes(f.n_sats) : 0
         slots = min(slots, memory_local_slot_cap(workers; extra_per_worker=extra,
-                                                 resident=t.process_workers_resident))
+                                                 resident=t.process_workers_resident) -
+                           workers * (slots_per_worker - 1))
     end
     return max(0, slots)
 end

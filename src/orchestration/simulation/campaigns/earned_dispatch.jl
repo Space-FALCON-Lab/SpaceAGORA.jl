@@ -16,7 +16,12 @@
 #
 # No Julia process runs more than `_MAX_SAMPLES_PER_PROCESS` samples at once
 # when the process route is preferred: the pool the router sizes is a hybrid of
-# a few such processes (see `_campaign_layout`).
+# a few such processes (see `_campaign_layout`). When the route rule prefers
+# processes and the pool is cold, the pool starts at once beside the
+# coordinator's samples, since waiting for a first sample only delays it (a
+# first sample took 35-40 s on trx50 and the start another 66 s), provided it
+# can join: the queue is longer than its start, at an assumed rate of one
+# sample per startup per thread.
 #
 # Why measure rather than rule: Plan A measured the pool 1.2x to 12x faster
 # than threads on every campaign row (warm pool), and the 12-thread workstation
@@ -103,22 +108,6 @@ function _campaign_layout(n::Int, nthreads::Int, concurrent::Int, process_route:
     (pool_concurrent > 0 && n > locals) || return (locals=locals, workers=0, slots=1)
     workers = cld(pool_concurrent, _MAX_SAMPLES_PER_PROCESS)
     return (locals=locals, workers=workers, slots=cld(pool_concurrent, workers))
-end
-
-# The share of wall time the first wave spent in garbage collection decides the
-# slots per process: a collection stops every thread of the process. The marks
-# are priors from the same E5 runs: 8 threads in a process spent 7-9% of
-# sample time in GC and ran well, 64 spent 25-37% and ran GC-bound. ASSUMED:
-# the high mark sits between those two, the low mark well under the good one.
-# ponytail: one step per decision; iterate over campaigns if one step is too coarse.
-const _GC_SHARE_HIGH = 0.15
-const _GC_SHARE_LOW = 0.03
-
-# Slots per process, starting from `start` samples per process and moved one
-# step by the measured GC share, never above `budget` or below 1.
-function _slots_for_gc_share(share::Float64, start::Int, budget::Int)::Int
-    slots = share > _GC_SHARE_HIGH ? start ÷ 2 : share < _GC_SHARE_LOW ? 2start : start
-    return clamp(slots, 1, max(1, budget))
 end
 
 # The first samples to finish run ahead of the contended ones: on the 12-thread
@@ -263,18 +252,27 @@ function _earned_consume_loop!(d::_EarnedDispatch, run, class::Symbol, ordinal::
     end
 end
 
+# Samples per second of the coordinator's threads. A check before the first
+# full wave (lock-bound native GRAM checks after one sample) must still count
+# the samples in flight, or the rate is one sample's worth and the queue looks
+# locals-fold longer.
+function _threads_rate(d::_EarnedDispatch, remaining::Int)::Float64
+    running = max(d.done[], min(d.locals, d.done[] + remaining))
+    return running / _seconds_since(d.started_ns)
+end
+
 # The decision points, run by the consumer that finished a sample.
 function _earned_step!(d::_EarnedDispatch, start_pool)
     lock(d.lock) do
         if d.phase === :threads && d.done[] >= d.first_check
             remaining = Base.n_avail(d.jobs)
-            # A check before the first full wave (lock-bound native GRAM checks
-            # after one sample) must still count the samples in flight, or the
-            # rate is one sample's worth and the queue looks locals-fold longer.
-            running = max(d.done[], min(d.locals, d.done[] + remaining))
-            rate = running / _seconds_since(d.started_ns)
+            rate = _threads_rate(d, remaining)
             d.threads_rate = rate
             start_pool(remaining, rate) && (d.phase = :starting)
+        elseif d.phase === :starting && d.done[] >= d.first_check
+            # A pool started at once still needs the threads' own rate for the
+            # comparison; the last one measured before it joins stands.
+            d.threads_rate = _threads_rate(d, Base.n_avail(d.jobs))
         elseif d.phase === :joined && d.worker_done[] >= length(d.workers)
             # Each worker's first sample carries its compilation; the comparison
             # window starts after it.
@@ -298,7 +296,7 @@ function _earned_step!(d::_EarnedDispatch, start_pool)
     return nothing
 end
 
-function _earned_join!(d::_EarnedDispatch, f, workers::Int, slots_per_worker::Int, locals_cap::Int, features::OuterRouteFeatures,
+function _earned_join!(d::_EarnedDispatch, f, workers::Int, slots_per_worker::Int, features::OuterRouteFeatures,
                        tuning::OuterRouteTuning, fail_fast::Bool, step)
     pool = campaign_process_pool()
     grows = length(pool.workers) < workers
@@ -338,7 +336,7 @@ function _earned_join!(d::_EarnedDispatch, f, workers::Int, slots_per_worker::In
         caching_pool = CachingPool(repeat(active, slots))
         d.caching_pool = caching_pool
         d.workers = active
-        d.allowed_locals[] = min(d.locals, locals_cap, ParallelProfiles.mixed_local_slots(features, tuning, length(active) * slots))
+        d.allowed_locals[] = min(d.locals, ParallelProfiles.mixed_local_slots(features, tuning, length(active); slots_per_worker=slots))
         d.phase = :joined
         _dispatch_trace_enabled() && println(
             "[earned] pool joined workers=$(length(active)) locals=$(d.allowed_locals[]) " *
@@ -360,45 +358,54 @@ end
 _starts_on_warm_pool(route::Symbol, pool_cap::Int, startup_s::Float64) =
     route === :process && pool_cap >= 2 && startup_s == 0.0
 
+# Workers to start before any sample has run: those that will find a queued
+# sample when ready. No rate is measured yet, so one sample per thread per
+# startup is assumed (ASSUMED); the compare phase measures the real rate. A warm
+# pool (zero startup) is handled by the static runner, not here.
+_workers_at_once(n::Int, locals::Int, startup_s::Float64, slots::Int, pool_cap::Int)::Int =
+    startup_s > 0.0 && n > locals ?
+        _joinable_workers(n - locals, locals / startup_s, startup_s, slots, pool_cap) : 0
+
 function _dispatch_earned(f, seeds::Vector, locals::Int, pool_cap::Int,
                           features::OuterRouteFeatures, tuning::OuterRouteTuning;
                           fail_fast::Bool, first_check::Int=locals,
                           slots::Int=campaign_process_pool().threads_per_worker,
-                          adapt_slots::Bool=false)
+                          start_now::Bool=false)
     d = _EarnedDispatch(seeds, locals; first_check=first_check)
     pool = campaign_process_pool()
-    gc_start_ns = Base.gc_time_ns()
     trace = _dispatch_trace_enabled()
     local step
+    launch = workers -> begin
+        _POOL_RENT_S[] = 0.0
+        Base.Threads.@spawn _earned_join!(d, f, workers, slots, features, tuning, fail_fast, step)
+    end
     start_pool = (remaining, rate) -> begin
-        # A pool the router sizes is re-cut by the first wave's GC share; the
-        # coordinator's threads follow once it joins.
-        gc_share = (Base.gc_time_ns() - gc_start_ns) / max(1, time_ns() - d.started_ns)
-        sl, cap, locals_cap = slots, pool_cap, typemax(Int)
-        if adapt_slots
-            concurrent = pool_cap * slots
-            sl = _slots_for_gc_share(gc_share, _MAX_SAMPLES_PER_PROCESS, concurrent)
-            cap = cld(concurrent, sl)
-            locals_cap = sl
-        end
-        cap >= _min_pool_workers(pool, sl) || return false
-        startup = _pool_startup_estimate(pool, cap)
+        pool_cap >= _min_pool_workers(pool, slots) || return false
+        startup = _pool_startup_estimate(pool, pool_cap)
         rent = _pool_rent(_seconds_since(d.started_ns), remaining, rate)
         earned = _pool_earned(rent, startup)
         # A pool that is ready after the queue has drained serves no sample of
         # this campaign, and the campaigns after it earn their own start.
-        workers = _joinable_workers(remaining, rate, startup, sl, cap)
-        joins = workers >= _min_pool_workers(pool, sl)
+        workers = _joinable_workers(remaining, rate, startup, slots, pool_cap)
+        joins = workers >= _min_pool_workers(pool, slots)
         trace && (earned || d.done[] == d.first_check) && println(
-            "[earned] wave gc_share=$(round(gc_share; digits=3)) slots=$(sl) done=$(d.done[]) rate=$(round(rate; digits=3))/s remaining=$(remaining) " *
+            "[earned] wave done=$(d.done[]) rate=$(round(rate; digits=3))/s remaining=$(remaining) " *
             "rent=$(round(rent; digits=2))s startup_est=$(round(startup; digits=2))s earned=$(earned) " *
             "joinable_workers=$(workers)")
         earned && joins || return false
-        _POOL_RENT_S[] = 0.0
-        Base.Threads.@spawn _earned_join!(d, f, workers, sl, locals_cap, features, tuning, fail_fast, step)
+        launch(workers)
         return true
     end
     step = () -> _earned_step!(d, start_pool)
+    if start_now
+        startup = _pool_startup_estimate(pool, pool_cap)
+        workers = _workers_at_once(length(seeds), locals, startup, slots, pool_cap)
+        trace && println("[earned] start at once startup_est=$(round(startup; digits=2))s joinable_workers=$(workers)")
+        if workers >= _min_pool_workers(pool, slots)
+            d.phase = :starting
+            launch(workers)
+        end
+    end
     run_local = _make_dispatch_runner(f)
     local_tasks = [Base.Threads.@spawn _earned_consume!(d, run_local, :local, k, fail_fast, step)
                    for k in 1:locals]
@@ -492,6 +499,6 @@ function _run_campaign_earned(f, seeds::Vector, features::OuterRouteFeatures,
     return with_outer_split_share(split_share(locals)) do
         _dispatch_earned(f, seeds, locals, pool_cap, features, tuning;
                          fail_fast=fail_fast, first_check=serialized ? 1 : locals,
-                         slots=slots, adapt_slots=held == 0 && !caller_sized)
+                         slots=slots, start_now=route === :process && held == 0 && !caller_sized)
     end
 end

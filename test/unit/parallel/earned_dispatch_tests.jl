@@ -85,10 +85,11 @@ end
     SC._POOL_STARTUP_S[] = 1.0e9
     try
         tuning = PP.OuterRouteTuning(process_max_workers=2)
+        # The earn check's path (a pool that starts at once beside a long queue
+        # is a different decision, see `_workers_at_once`).
         features = SC.campaign_route_features(samples=16, density_family="exponential", mission_time_s=1000.0)
-        r = withenv("SPACEAGORA_PERF_HARDWARE_CLASS" => "large") do
-            SC._run_campaign_adaptive(x -> x, 1:16; fail_fast=false, features=features, tuning=tuning)
-        end
+        r = SC._dispatch_earned(x -> x, collect(1:16), min(4, T), 2, features, tuning;
+                                fail_fast=false, slots=1)
         if T > 1 && length(SC.campaign_process_pool().workers) < 2
             @test SC._POOL_RENT_S[] == r.elapsed_s
         else
@@ -199,14 +200,6 @@ end
     @test layout(128, 64, 64; held=2, held_slots=4, caller=true) == (locals=8, workers=2, slots=4)
 end
 
-@testset "the first wave's GC share moves the slots per process one step" begin
-    @test SC._slots_for_gc_share(0.30, 8, 56) == 4       # GC-bound: halve
-    @test SC._slots_for_gc_share(0.08, 8, 56) == 8       # between the marks: keep
-    @test SC._slots_for_gc_share(0.01, 8, 56) == 16      # negligible: double
-    @test SC._slots_for_gc_share(0.01, 8, 12) == 12      # never above the budget
-    @test SC._slots_for_gc_share(0.90, 1, 56) == 1       # never below one
-end
-
 @testset "a pool starts only for workers that will find a queued sample" begin
     @test SC._joinable_workers(100, 1.0, 15.0, 8, 7) == 7      # 70 left when ready, allowing for contention
     @test SC._joinable_workers(45, 1.0, 15.0, 8, 7) == 2       # 15 left: two workers' worth
@@ -224,6 +217,43 @@ end
     @test seen[][2] > 3.0                                  # 4 in flight: about 8/s, not 2/s
     # 19 queued drain in about 2.4 s, before a 3 s start: no worker could join.
     @test SC._joinable_workers(seen[]..., 3.0, 4, 4) == 0
+end
+
+@testset "a cold pool starts at once only if the queue outlasts its start" begin
+    @test SC._workers_at_once(128, 8, 15.0, 8, 7) == 7      # 120 queued against 8 per 15 s
+    @test SC._workers_at_once(128, 8, 60.0, 8, 7) == 7
+    @test SC._workers_at_once(24, 8, 15.0, 8, 7) == 0       # 16 queued drain before it is ready
+    @test SC._workers_at_once(8, 8, 15.0, 8, 7) == 0        # the coordinator takes every sample
+    @test SC._workers_at_once(128, 8, 0.0, 8, 7) == 0       # warm: the static runner starts it
+end
+
+@testset "the threads' rate is kept while a pool started at once is starting" begin
+    d = SC._EarnedDispatch(collect(1:20), 4)
+    d.phase = :starting
+    sleep(0.2)
+    d.done[] = 4
+    SC._earned_step!(d, (_, _) -> error("not asked while starting"))
+    @test d.phase === :starting
+    @test d.threads_rate > 0.0    # the compare phase needs it
+end
+
+@testset "a hybrid pool's slots are charged as cores, its processes as memory" begin
+    T > 1 || return
+    f = PP.OuterRouteFeatures(category="montecarlo", montecarlo_samples=128, density_family="gram_point",
+                              n_sats=8, gram_lock_bound=false)
+    tuning = PP.OuterRouteTuning(memory_aware=true, mixed_dispatch=true)
+    withenv("SPACEAGORA_PERF_WORKER_MEMORY_GB" => "4", "SPACEAGORA_GRAM_SAT_MEMORY_MB" => "100",
+            "SPACEAGORA_MEMORY_AVAILABLE_GB" => "1000") do
+        PP.with_forced_plan(cores=24, memory_gb=60.0) do
+            # Two processes of 8 slots take 16 of 24 cores; their memory is two
+            # footprints plus 14 more working sets, which leaves room for locals.
+            @test PP.mixed_local_slots(f, tuning, 2; slots_per_worker=8) == min(T - 1, 8)
+            # Counted as 16 processes the same pool would not fit: this was the
+            # coordinator dropping to no local slot.
+            @test PP.mixed_local_slots(f, tuning, 16) == 0
+            @test PP.mixed_local_slots(f, tuning, 2; slots_per_worker=16) == 0   # no cores left
+        end
+    end
 end
 
 @testset "the earn check starts no pool the campaign would outlast" begin

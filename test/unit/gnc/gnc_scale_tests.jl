@@ -398,6 +398,30 @@ end
         end
     end
 
+    @testset "a tick threads by the spacecraft due, not the scope" begin
+        n = 16
+        slot = SM.GNCScopeSlot("test", AllSpacecraft(), collect(1:n))
+        stand_in = (; is_active=trues(n), shared_buffers=(; rhs_env_config=Ref{Any}(nothing)))   # parameters of no run
+        # Ticks of the guidance model for the spacecraft in `due_set`, directly, with
+        # the thread each ran on (0: not ticked).
+        function tick_due(due_set)
+            model = ThreadedGd(n)
+            withenv_plan("SPACEAGORA_CONTROL_CALLBACK_THREAD_THRESHOLD" => "8", "SPACEAGORA_AUTO_THREAD_MIN_BUDGET" => "2";
+                         control=:auto) do
+                CB._gnc_tick_scope!(SpaceAGORA.update_guidance!, model, nothing, stand_in, 0.0, n, slot, in(due_set))
+            end
+            return model.threads
+        end
+        few = tick_due((2, 3))                   # below the threshold of 8
+        @test findall(>(0), few) == [2, 3]
+        @test length(unique(filter(>(0), few))) == 1
+        many = tick_due(Tuple(1:2:n))            # at the threshold
+        @test findall(>(0), many) == collect(1:2:n)
+        Threads.nthreads() > 1 && @test length(unique(filter(>(0), many))) > 1
+        @test CB._due_positions(slot, 1:n, in((3, 7))) == [3, 7]
+        @test @allocated(CB._due_positions(slot, 1:n, in((3, 7)))) == 0
+    end
+
     @testset "threaded ticks visit the same spacecraft" begin
         counts = map(("off", "on")) do mode
             law = ThreadedCtl(6)

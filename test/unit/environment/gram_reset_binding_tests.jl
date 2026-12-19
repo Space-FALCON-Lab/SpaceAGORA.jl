@@ -21,6 +21,7 @@ end
 GRAMAtmosphereModel(core, lock, recipe) = GRAMAtmosphereModel(core, lock, recipe, Threads.Atomic{Bool}(true))
 # `_gram_call_lock` asks whether the model may run concurrently; this stand-in always may.
 _gram_concurrent_instances_safe(::Any) = true
+_gram_native_spice_isolated(::Any) = false
 function reset_density_model_history! end
 end
 

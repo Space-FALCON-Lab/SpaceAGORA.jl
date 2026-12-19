@@ -22,21 +22,11 @@ end
     return chunk > 0 ? chunk : inner_dynamic_chunk_size()
 end
 
-function threaded_foreach(
-    num_items::Int,
-    allotment::Int,
-    f::F;
-    scheduler::Symbol=:auto,
-    chunk::Int=0,
-) where {F <: Function}
-    num_items <= 0 && return nothing
-    workers = _thread_worker_count(num_items, allotment)
-    if workers <= 1 || Threads.nthreads() <= 1
-        @inbounds for idx in 1:num_items
-            f(idx)
-        end
-        return nothing
-    end
+# The spawning branches live in their own functions, called through an inference
+# barrier: `f` carries the run's full configuration type, and a one-thread
+# campaign worker would otherwise spend seconds inferring task closures it never
+# runs. The dynamic call is negligible next to spawning tasks.
+function _threaded_foreach_spawn(num_items::Int, workers::Int, f::F, scheduler::Symbol, chunk::Int) where {F <: Function}
     if _resolve_scheduler(scheduler) == :dynamic
         chunk_size = _resolve_chunk(chunk)
         next_index = Threads.Atomic{Int}(1)
@@ -61,6 +51,25 @@ function threaded_foreach(
             end
         end
     end
+    return nothing
+end
+
+function threaded_foreach(
+    num_items::Int,
+    allotment::Int,
+    f::F;
+    scheduler::Symbol=:auto,
+    chunk::Int=0,
+) where {F <: Function}
+    num_items <= 0 && return nothing
+    workers = _thread_worker_count(num_items, allotment)
+    if workers <= 1 || Threads.nthreads() <= 1
+        @inbounds for idx in 1:num_items
+            f(idx)
+        end
+        return nothing
+    end
+    Base.inferencebarrier(_threaded_foreach_spawn)(num_items, workers, f, scheduler, chunk)
     return nothing
 end
 
@@ -142,9 +151,10 @@ function threaded_foreach_persistent(
         return threaded_foreach(num_items, allotment, f; scheduler=scheduler, chunk=chunk)
     end
     pool = _persistent_pool_for(source)
-    return _threaded_foreach_persistent!(
+    Base.inferencebarrier(_threaded_foreach_persistent!)(
         pool, num_items, workers, f; scheduler=scheduler, chunk=chunk
     )
+    return nothing
 end
 
 function threaded_foreach_persistent(
@@ -183,9 +193,10 @@ function threaded_foreach_worker_persistent(
         return threaded_foreach_worker(num_items, allotment, f; scheduler=scheduler, chunk=chunk)
     end
     pool = _persistent_worker_pool_for(source)
-    return _threaded_foreach_persistent!(
+    Base.inferencebarrier(_threaded_foreach_persistent!)(
         pool, num_items, workers, f; scheduler=scheduler, chunk=chunk
     )
+    return nothing
 end
 
 function threaded_foreach_worker_persistent(
@@ -223,6 +234,25 @@ end
 @inline harmonics_batch_spin_barrier_enabled()::Bool =
     harmonics_batch_spin_barrier_mode() === :on
 
+# Multi-threaded part of threaded_foreach_worker_spin, behind an inference barrier for
+# the reason given at _threaded_foreach_spawn.
+function _threaded_foreach_worker_spin_dispatch(source::Symbol, num_items::Int, allotment::Int, workers::Int, f::F, scheduler::Symbol, chunk::Int) where {F <: Function}
+    # Forced on with several solves in flight cannot run safely (see
+    # spin_barrier_allowed). `auto` never reaches here in that state.
+    spin_barrier_allowed() || error(
+        "SPACEAGORA_HARMONICS_BATCH_SPIN_BARRIER is forced on, but $(_solves_in_flight[]) " *
+        "solves are running in this process. The spin barrier pins a spinner on nearly " *
+        "every thread and hangs when solves overlap. Set it to `auto` or `off`.")
+    # A pool released between the lookup and the dispatch (release_spin_barrier_pool!)
+    # refuses the round; take the fresh one.
+    while true
+        pool = _spin_barrier_pool_for(source)
+        # Another scope's pool is alive: channel pool, same slices.
+        pool === nothing && return threaded_foreach_worker_persistent(source, num_items, allotment, f; scheduler=scheduler, chunk=chunk)
+        _spin_barrier_dispatch!(pool, num_items, workers, f) && return nothing
+    end
+end
+
 # `scheduler`/`chunk` are accepted and ignored: the spin barrier partitions its
 # range statically by construction, so there is no dynamic variant to select.
 # They exist only so this and threaded_foreach_worker_persistent stay
@@ -243,20 +273,8 @@ function threaded_foreach_worker_spin(
         end
         return nothing
     end
-    # Forced on with several solves in flight cannot run safely (see
-    # spin_barrier_allowed). `auto` never reaches here in that state.
-    spin_barrier_allowed() || error(
-        "SPACEAGORA_HARMONICS_BATCH_SPIN_BARRIER is forced on, but $(_solves_in_flight[]) " *
-        "solves are running in this process. The spin barrier pins a spinner on nearly " *
-        "every thread and hangs when solves overlap. Set it to `auto` or `off`.")
-    # A pool released between the lookup and the dispatch (release_spin_barrier_pool!)
-    # refuses the round; take the fresh one.
-    while true
-        pool = _spin_barrier_pool_for(source)
-        # Another scope's pool is alive: channel pool, same slices.
-        pool === nothing && return threaded_foreach_worker_persistent(source, num_items, allotment, f; scheduler=scheduler, chunk=chunk)
-        _spin_barrier_dispatch!(pool, num_items, workers, f) && return nothing
-    end
+    Base.inferencebarrier(_threaded_foreach_worker_spin_dispatch)(source, num_items, allotment, workers, f, scheduler, chunk)
+    return nothing
 end
 
 # Stop and drop the current scope's spin pool for `source`, so its spinners stop
@@ -303,21 +321,7 @@ end
     return _thread_worker_count(num_items, allotment)
 end
 
-function threaded_foreach_worker(
-    num_items::Int,
-    allotment::Int,
-    f::F;
-    scheduler::Symbol=:auto,
-    chunk::Int=0,
-) where {F <: Function}
-    num_items <= 0 && return nothing
-    workers = _thread_worker_count(num_items, allotment)
-    if workers <= 1
-        @inbounds for idx in 1:num_items
-            f(1, idx)
-        end
-        return nothing
-    end
+function _threaded_foreach_worker_spawn(num_items::Int, workers::Int, f::F, scheduler::Symbol, chunk::Int) where {F <: Function}
     if _resolve_scheduler(scheduler) == :dynamic
         chunk_size = _resolve_chunk(chunk)
         next_index = Threads.Atomic{Int}(1)
@@ -342,6 +346,25 @@ function threaded_foreach_worker(
             end
         end
     end
+    return nothing
+end
+
+function threaded_foreach_worker(
+    num_items::Int,
+    allotment::Int,
+    f::F;
+    scheduler::Symbol=:auto,
+    chunk::Int=0,
+) where {F <: Function}
+    num_items <= 0 && return nothing
+    workers = _thread_worker_count(num_items, allotment)
+    if workers <= 1
+        @inbounds for idx in 1:num_items
+            f(1, idx)
+        end
+        return nothing
+    end
+    Base.inferencebarrier(_threaded_foreach_worker_spawn)(num_items, workers, f, scheduler, chunk)
     return nothing
 end
 

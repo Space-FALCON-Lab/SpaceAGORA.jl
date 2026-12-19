@@ -290,7 +290,8 @@ tbr_bits(v::SVector{3, Float64}) = ntuple(i -> reinterpret(UInt64, v[i]), 3)
             return (zeros(3, 1, n), pos, fill(500.0, n), fill(true, n))
         end
         run_batch!(inputs, t) = SE_TBR._accumulate_nbody_flat_batch!(
-            inputs[1], 1, nbody, inputs[2], inputs[3], inputs[4], p, t, length(inputs[2]))
+            inputs[1], 1, nbody, SE_TBR._batchable_context(nbody, p, t),
+            inputs[2], inputs[3], inputs[4], p, 1, length(inputs[2]))
 
         t = 2750.0
         small, large = batch_inputs(8), batch_inputs(512)

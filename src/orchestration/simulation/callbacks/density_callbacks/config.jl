@@ -530,7 +530,8 @@ concurrency(::_simulation_model_module.AerobrakingEnergyDepletionControlModel) =
 # The guidance tick is the same kernel family on the same state: it writes only
 # index `i` of `AerobrakingEnergyDepletionState` (including its
 # `targeting_diagnostics` slot), borrows a call-scoped prediction context, and
-# keeps its heat-load buffers in task-local storage.
+# allocates its heat-load buffers per call (task-local once SpaceAGORAEDG #26
+# lands), so no buffer is shared between spacecraft.
 concurrency(::_simulation_model_module.AerobrakingEnergyDepletionGuidanceModel) =
     PerSpacecraft(reads=(:density,))
 

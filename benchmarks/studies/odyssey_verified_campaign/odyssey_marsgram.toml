@@ -1,3 +1,4 @@
+# Keep identical, below the header, to benchmarks/studies/sec5_reconstructions/manifests/odyssey_marsgram.toml (the same Sec. V.C configuration).
 # Provenance: copied unchanged from
 #   SpaceAGORAMissionReconstructions/benchmarks/studies/telemetry_validation/manifests/odyssey_marsgram.toml
 # at commit 2c8948d of that repository (the Sec. V.C MarsGRAM configuration). Only

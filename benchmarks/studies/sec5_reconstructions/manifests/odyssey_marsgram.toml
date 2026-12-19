@@ -1,3 +1,4 @@
+# Keep identical, below the header, to benchmarks/studies/odyssey_verified_campaign/odyssey_marsgram.toml (the same Sec. V.C configuration).
 # Provenance: copied from SpaceAGORAMissionReconstructions, benchmarks/studies/telemetry_validation/manifests/odyssey_marsgram.toml (main)
 # at commit 2c8948d.
 # Only these header lines were added. Paths rewritten: none (data/ paths resolve from the SpaceAGORA.jl tree root).

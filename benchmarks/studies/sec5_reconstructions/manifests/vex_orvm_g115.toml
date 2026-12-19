@@ -1,4 +1,4 @@
-# Provenance: copied from SpaceAGORAMissionReconstructions, benchmarks/studies/telemetry_validation/manifests/vex_orvm_g115.toml (local branch recon/vex-deb)
+# Provenance: copied from SpaceAGORAMissionReconstructions, benchmarks/studies/telemetry_validation/manifests/vex_orvm_g115.toml (unpublished branch recon/vex-deb)
 # at commit 5be7c1f.
 # Only these header lines were added. Paths rewritten: none (data/ paths resolve from the SpaceAGORA.jl tree root; the ORVM reference feathers are built locally, see ../vex_orvm_reference/README.md).
 

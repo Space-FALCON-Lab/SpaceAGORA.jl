@@ -17,12 +17,12 @@ J="systemd-run --user --scope -p MemoryMax=16G -p MemorySwapMax=0 -q -- julia --
 | Path | What |
 |---|---|
 | `run_reconstructions.jl` | `--runs=a,b --profile=full\|quick --outdir=<dir>`; one `run_verification` per manifest |
-| `manifests/odyssey_tolson.toml`, `odyssey_marsgram.toml` | MRR `main` 2c8948d, verbatim plus a header |
-| `manifests/vex_orvm_{g115,f,gfit,vg}.toml` | MRR local branch `recon/vex-deb` 5be7c1f, verbatim plus a header; `vex_orvm_f` has one path rewrite (its header says which) |
-| `manifests/vex_final/step2pp_orvmkey.csv` | measured per-pass drag profile read by `vex_orvm_f` (MRR `recon/vex-deb`, same path under `manifests/`) |
+| `manifests/odyssey_tolson.toml`, `odyssey_marsgram.toml` | MRR `main` 2c8948d, verbatim plus a header. `odyssey_marsgram.toml` must stay identical, below its header, to `../odyssey_verified_campaign/odyssey_marsgram.toml` |
+| `manifests/vex_orvm_{g115,f,gfit,vg}.toml` | MRR unpublished branch `recon/vex-deb` 5be7c1f, verbatim plus a header; `vex_orvm_f` has one path rewrite (its header says which) |
+| `manifests/vex_final/step2pp_orvmkey.csv` | measured per-pass drag profile read by `vex_orvm_f` (MRR unpublished branch `recon/vex-deb`, same path under `manifests/`) |
 | `vex_orvm_reference/build_reference.jl` | builds the ORVM reference feathers from the NAIF kernel |
 | `post/rescore_replication.jl`, `post/ensemble_stats.py` | Odyssey rescoring against the regenerated reference, and nine-draw statistics |
-| `post/analyze_orvm.py`, `post/orvm_at_times.jl`, `post/fig8_digitized.csv` | VEX scoring, timing and per-pass drag analysis |
+| `post/analyze_orvm.py`, `post/orvm_at_times.jl`, `post/fig8_digitized.csv` | VEX scoring, timing and per-pass drag analysis. `fig8_digitized.csv` holds the per-pass periapsis altitude and drag $\Delta V$ digitized from Fig. 8 of Damiani et al., "Flight Dynamics Operations for Venus Express Aerobraking Campaign", 25th ISSFD, Munich, 2015 |
 
 All six manifests have PLM maneuver orbits `[6, 36, 41, 45]` for VEX (checked) and the 31-burn list for Odyssey.
 `vex_orvm_g115` is the paper's "VenusGRAM" column, `vex_orvm_f` its "measured-drag" column. `vex_orvm_gfit` and
@@ -40,8 +40,8 @@ All six manifests have PLM maneuver orbits `[6, 36, 41, 45]` for VEX (checked) a
   <https://naif.jpl.nasa.gov/pub/naif/pds/data/vex-e_v-spice-6-v2.0/vexsp_2000/DATA/SPK/>
   (MRR's README names this location). Check
   `sha256sum ORVM_T19___________00001.BSP` starts with `6b422c694f96bd33` (full
-  `6b422c694f96bd33c2104de04433c2853e2aacd3d07205f10c6ac490ab512dc9`; the builder aborts on a mismatch). A copy with that prefix exists on
-  the lab workstation at `~/Documents/SPARC/GRAM_Data/SPICE/spk/missions/`. Then, with `naif0012.tls` from NAIF (also under `GRAM_Data/SPICE/lsk/`):
+  `6b422c694f96bd33c2104de04433c2853e2aacd3d07205f10c6ac490ab512dc9`; the builder aborts on a mismatch). Then, with `naif0012.tls` from NAIF
+  (<https://naif.jpl.nasa.gov/pub/naif/generic_kernels/lsk/>):
 
   ```bash
   $J benchmarks/studies/sec5_reconstructions/vex_orvm_reference/build_reference.jl --selfcheck
@@ -126,5 +126,5 @@ Odyssey apoapsis counts: 273 compared apsides; VEX: 55 apoapsides. These are not
 
 * GRAM loading uses `SpaceAGORA.RuntimeServices._prepare_gramsuite_load_path!`, the same call as `benchmarks/studies/odyssey_verified_campaign`
   (no exported equivalent). `vex_orvm_f` also needs GRAM, since its `gram_pass_exponential` atmosphere wraps a GRAM model. In a fresh worktree
-  `data/GRAMSuite.jl` is an empty submodule directory; replace it with a symlink to `~/Documents/dev-GRAMSuite.jl` (do not stage that change).
+  `data/GRAMSuite.jl` is an empty submodule directory; replace it with a symlink to a checkout of the dev GRAMSuite.jl (do not stage that change).
 * Quick-profile smoke (2026-12-19, base a988542a4, 1 thread): `odyssey_tolson`, `odyssey_marsgram`, `vex_orvm_f` and `vex_orvm_g115` each ran 8 orbits in 25 to 40 s of simulation. Their values are not paper values.

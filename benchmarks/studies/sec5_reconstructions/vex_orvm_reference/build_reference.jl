@@ -1,5 +1,5 @@
 # Provenance: copied from SpaceAGORAMissionReconstructions, benchmarks/studies/telemetry_validation/vex_orvm/build_reference.jl
-# (local branch recon/vex-deb, commit 5be7c1f). Changes: the MRR StudyPaths include is gone, and the NAIF leapseconds
+# (unpublished branch recon/vex-deb, commit 5be7c1f). Changes: the MRR StudyPaths include is gone, and the NAIF leapseconds
 # kernel is passed as the third argument (or SPACEAGORA_LSK) instead of being found under the GRAM data path.
 # Venus Express reference from ESA's reconstructed ephemeris (ORVM_T19), per
 # docs/vex_orvm_reference_preregistration_2026-10-10.md.

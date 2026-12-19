@@ -1,4 +1,4 @@
-# Provenance: copied from SpaceAGORAMissionReconstructions, benchmarks/studies/telemetry_validation/manifests/vex_orvm_f.toml (local branch recon/vex-deb)
+# Provenance: copied from SpaceAGORAMissionReconstructions, benchmarks/studies/telemetry_validation/manifests/vex_orvm_f.toml (unpublished branch recon/vex-deb)
 # at commit 5be7c1f.
 # Only these header lines were added. Paths rewritten: one, pass_exponential_file, from benchmarks/studies/telemetry_validation/manifests/vex_final/step2pp_orvmkey.csv to benchmarks/studies/sec5_reconstructions/manifests/vex_final/step2pp_orvmkey.csv. The ORVM reference feathers are built locally, see ../vex_orvm_reference/README.md.
 

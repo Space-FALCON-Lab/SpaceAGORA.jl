@@ -24,5 +24,6 @@ export ConstellationEnsembleResult
 export read_constellation_results
 export run_monte_carlo_visualization
 export campaign_route_features
+export start_campaign_pool
 
 end # module SimulationCampaigns

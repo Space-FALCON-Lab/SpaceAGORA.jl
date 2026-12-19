@@ -473,23 +473,15 @@ function _forced_campaign_plan(n::Int)
             local_slots=local_slots, gc_first=true)
 end
 
-function _run_campaign_earned(f, seeds::Vector, features::OuterRouteFeatures,
-                              tuning::OuterRouteTuning; fail_fast::Bool)::MonteCarloResult
-    n = length(seeds)
-    forced = _forced_campaign_plan(n)
-    if forced !== nothing
-        spec = MonteCarloSpec(seeds=seeds, threads=forced.threads, fail_fast=fail_fast)
-        return _run_campaign_with_route_env(f, spec, forced)
-    end
+# The router's layout for a campaign of `n` samples, from the workload's
+# features and the pool's state. `_run_campaign_earned` and `start_campaign_pool`
+# both call it, so a pool started early is the one the campaign would build.
+function _router_layout(n::Int, features::OuterRouteFeatures, tuning::OuterRouteTuning,
+                        held::Int, held_slots::Int, caller_sized::Bool)
     nthreads = Base.Threads.nthreads()
     candidates = outer_route_candidates(
         features; tuning=tuning, machine_class=ParallelProfiles._machine_parallel_class(),
         threads_available=nthreads > 1, parallel_enabled=true)
-    # The route's limits count concurrent samples; `_campaign_layout` turns them
-    # into coordinator slots and worker processes with their own slots.
-    pool = campaign_process_pool()
-    held, held_slots, caller_sized = lock(
-        () -> (length(pool.workers), pool.threads_per_worker, pool.caller_sized), pool.lock)
     route = ParallelProfiles.default_outer_route(
         features; tuning=tuning, machine_class=ParallelProfiles._machine_parallel_class(),
         threads_available=nthreads > 1, parallel_enabled=true)
@@ -502,9 +494,81 @@ function _run_campaign_earned(f, seeds::Vector, features::OuterRouteFeatures,
     # Lock-bound native GRAM serializes its density calls across threads, so its
     # first sample already tells the earn check all it needs.
     serialized = ParallelProfiles._native_gram_lock_bound(features)
-    (; locals, workers, slots) = _campaign_layout(
-        n, nthreads, concurrent, route === :process, held, held_slots, caller_sized;
-        serialized=serialized, memory_workers=memory_workers)
+    layout = _campaign_layout(n, nthreads, concurrent, route === :process, held, held_slots, caller_sized;
+                              serialized=serialized, memory_workers=memory_workers)
+    return (; route, serialized, layout...)
+end
+
+# The pending `start_campaign_pool` task, if any. A campaign waits for it so it
+# finds the workers instead of racing the start for the pool's lock.
+const _EARLY_POOL_START = Ref{Union{Nothing, Task}}(nothing)
+
+"""
+    start_campaign_pool(features::OuterRouteFeatures; warmup=nothing) -> Union{Nothing, NamedTuple}
+
+Start, in the background, the worker pool that [`run_monte_carlo`](@ref) would
+build for a campaign described by `features` (from [`campaign_route_features`](@ref),
+with `samples` set), so the workers load and warm up while the script does its
+own setup. Call it at the top of the script. The later `run_monte_carlo` call
+with the same `features` waits for the start if it is still running and uses
+the pool warm.
+
+`warmup` is a zero-argument callable run on each new worker, the same as
+[`PROCESS_WARMUP`](@ref); a task running in the background cannot see that
+scoped value, so pass it here.
+
+Returns the planned layout `(locals, workers, slots)`, or `nothing`, having
+done nothing, when the campaign would not use a router-built pool: the route is
+not the process route, the pool already holds workers or was sized by the
+caller, `features` carry no sample count, or a forced plan is set. The pool
+stays the router's, so a campaign whose features differ behaves as if this
+call had not been made. A failed start only warns when the campaign begins.
+"""
+function start_campaign_pool(features::OuterRouteFeatures; warmup=nothing)
+    n = features.montecarlo_samples
+    (n > 0 && _forced_campaign_plan(n) === nothing) || return nothing
+    pool = campaign_process_pool()
+    held, held_slots, caller_sized = lock(
+        () -> (length(pool.workers), pool.threads_per_worker, pool.caller_sized), pool.lock)
+    # A caller-sized pool gets no workers from the layout, so it needs no check here.
+    held == 0 || return nothing
+    features = _campaign_features_for_routing(features, n)
+    layout = _router_layout(n, features, _campaign_route_tuning(), held, held_slots, caller_sized)
+    (layout.route === :process && layout.workers >= _min_pool_workers(pool, layout.slots)) || return nothing
+    _EARLY_POOL_START[] = Base.Threads.@spawn _grow_process_pool!(
+        pool, layout.workers; threads_per_worker=layout.slots, warmup_fn=warmup, warmup_concurrent=true)
+    return (locals=layout.locals, workers=layout.workers, slots=layout.slots)
+end
+
+# Waits for a pending early start. A failed one leaves the pool as it was, so
+# the campaign goes on as if the call had not been made.
+function _await_early_pool_start!()
+    task = _EARLY_POOL_START[]
+    task === nothing && return nothing
+    _EARLY_POOL_START[] = nothing
+    try
+        wait(task)
+    catch err
+        @warn "The early process pool start failed; the campaign continues without it." exception=(err, catch_backtrace())
+    end
+    return nothing
+end
+
+function _run_campaign_earned(f, seeds::Vector, features::OuterRouteFeatures,
+                              tuning::OuterRouteTuning; fail_fast::Bool)::MonteCarloResult
+    n = length(seeds)
+    forced = _forced_campaign_plan(n)
+    if forced !== nothing
+        spec = MonteCarloSpec(seeds=seeds, threads=forced.threads, fail_fast=fail_fast)
+        return _run_campaign_with_route_env(f, spec, forced)
+    end
+    pool = campaign_process_pool()
+    _await_early_pool_start!()
+    held, held_slots, caller_sized = lock(
+        () -> (length(pool.workers), pool.threads_per_worker, pool.caller_sized), pool.lock)
+    nthreads = Base.Threads.nthreads()
+    (; route, serialized, locals, workers, slots) = _router_layout(
+        n, features, tuning, held, held_slots, caller_sized)
     pool_cap = workers
     if n == 1 || (locals == 1 && pool_cap < _min_pool_workers(pool, slots))
         return run_monte_carlo(f, MonteCarloSpec(seeds=seeds, threads=1, fail_fast=fail_fast))

@@ -370,7 +370,7 @@ run_simulation(args...; kwargs...) = SimulationEngine.run_simulation(args...; kw
 ## 2.4. Simulation Campaigns
 using .SimulationCampaigns: MonteCarloSpec, MonteCarloSampleResult, MonteCarloResult, run_monte_carlo
 using .SimulationCampaigns: run_constellation_ensemble, ConstellationEnsembleResult, read_constellation_results
-using .SimulationCampaigns: run_monte_carlo_visualization
+using .SimulationCampaigns: run_monte_carlo_visualization, start_campaign_pool
 
 ## 2.5. Simulation Model
 using .SimulationModel.FrameTransforms: orbital_elements_to_cartesian, planet_fixed_to_geodetic
@@ -591,6 +591,7 @@ end
 @doc (@doc SimulationCampaigns.MonteCarloSampleResult) MonteCarloSampleResult
 @doc (@doc SimulationCampaigns.MonteCarloResult) MonteCarloResult
 @doc (@doc SimulationCampaigns.run_monte_carlo) run_monte_carlo
+@doc (@doc SimulationCampaigns.start_campaign_pool) start_campaign_pool
 @doc (@doc SimulationCampaigns.run_constellation_ensemble) run_constellation_ensemble
 @doc (@doc SimulationCampaigns.ConstellationEnsembleResult) ConstellationEnsembleResult
 @doc (@doc SimulationCampaigns.read_constellation_results) read_constellation_results
@@ -915,7 +916,7 @@ export ProcessPool, campaign_process_pool, ensure_process_workers!, shutdown_pro
 export SolverConfig, RuntimePolicyConfig, ArtifactConfig, SimulationEngineConfig
 export simulation_engine_config_from_env
 export prewarm_nbody_ephemeris_cache, load_nbody_ephemeris_cache!
-export MonteCarloSpec, MonteCarloSampleResult, MonteCarloResult, run_monte_carlo
+export MonteCarloSpec, MonteCarloSampleResult, MonteCarloResult, run_monte_carlo, start_campaign_pool
 export run_constellation_ensemble, ConstellationEnsembleResult, read_constellation_results
 export StateAnchor, get_state_anchor_callback
 export AbstractForceTorqueModel, AbstractPlanet, AbstractDensityModel, AbstractControlEffectorModel

@@ -285,6 +285,70 @@ end
     end
 end
 
+# Native GRAM point density serializes on the process lock, so it is the workload
+# whose route is the process route.
+process_features(samples=128) = SC.campaign_route_features(
+    samples=samples, n_sats=8, density_family="gram_point", mission_time_s=20000.0)
+
+@testset "the router layout is the layout its campaign and an early start both use" begin
+    T > 1 || return
+    f = process_features()
+    tuning = SC._campaign_route_tuning()
+    cold = SC._router_layout(128, f, tuning, 0, 1, false)
+    @test cold.route === :process
+    @test cold.serialized
+    @test (cold.locals, cold.workers, cold.slots) ==
+          let c = SC._campaign_layout(128, T, PP._outer_process_core_cap(), true, 0, 1, false;
+                                      serialized=true, memory_workers=PP.effective_process_workers(f, tuning))
+              (c.locals, c.workers, c.slots)
+          end
+    held = SC._router_layout(128, f, tuning, 3, 2, false)   # a held pool is used as it is
+    @test held.slots == 2
+end
+
+@testset "an early pool start does nothing a campaign would not do" begin
+    pool = SC.campaign_process_pool()
+    before = (copy(pool.workers), SC._EARLY_POOL_START[])
+    # Threads-preferred: too few samples of analytic density for the process route.
+    @test SC.start_campaign_pool(SC.campaign_route_features(
+        samples=8, density_family="exponential", mission_time_s=1000.0, gram_lock_bound=false)) === nothing
+    @test SC.start_campaign_pool(process_features(0)) === nothing   # no sample count
+    if T > 1
+        # Caller-sized: the router never adds workers to it.
+        lock(() -> (pool.caller_sized = true), pool.lock)
+        try
+            @test SC.start_campaign_pool(process_features()) === nothing
+        finally
+            lock(() -> (pool.caller_sized = false), pool.lock)
+        end
+        # Held: a pool that already has workers is used as it is.
+        lock(() -> push!(pool.workers, typemax(Int)), pool.lock)
+        try
+            @test SC.start_campaign_pool(process_features()) === nothing
+        finally
+            lock(() -> pop!(pool.workers), pool.lock)
+        end
+        # Forced plan replaces the decision.
+        @test PP.with_forced_plan(campaign="threads@w2") do
+            SC.start_campaign_pool(process_features())
+        end === nothing
+    end
+    @test (pool.workers, SC._EARLY_POOL_START[]) == before
+end
+
+@testset "a campaign waits for a pending early pool start" begin
+    done = Ref(false)
+    SC._EARLY_POOL_START[] = Threads.@spawn (sleep(0.5); done[] = true)
+    r = SC.run_monte_carlo(x -> 2x, 1:4)
+    @test done[]                              # the campaign did not run ahead of the start
+    @test SC._EARLY_POOL_START[] === nothing
+    @test [s.value for s in r.samples] == 2 .* (1:4)
+    # A failed start warns and the campaign goes on.
+    SC._EARLY_POOL_START[] = Threads.@spawn error("start failed")
+    r = @test_logs (:warn, r"early process pool start failed") match_mode=:any SC.run_monte_carlo(x -> x, 1:4)
+    @test length(r.samples) == 4
+end
+
 @testset "a forced campaign plan replaces the decision" begin
     r = PP.with_forced_plan(campaign="threads@w1") do
         SC.run_monte_carlo(x -> x, 1:6)

@@ -186,6 +186,26 @@ default set, must furnish its own kernels on the pool's workers before
 dispatching, for example with `remotecall_wait` on the ids that
 `ensure_process_workers!` returns.
 
+### Starting the pool early
+
+A cold campaign starts its worker pool inside `run_monte_carlo`, and each
+worker then compiles its first sample. A script that does its own setup first
+(building the scenario, warming the coordinator) can hide that cost by starting
+the pool at the top, with the same description of the campaign it will pass
+to `run_monte_carlo`:
+
+```julia
+features = SpaceAGORA.SimulationCampaigns.campaign_route_features(samples=length(seeds), n_sats=8)
+start_campaign_pool(features; warmup=() -> sample(first(seeds)))  # returns at once
+# ... build the scenario, warm up the coordinator ...
+run_monte_carlo(sample, seeds; route_features=features)           # finds the pool warm
+```
+
+The call is optional: without it, or when it returns `nothing` (the campaign
+would run on threads, or the pool already exists), `run_monte_carlo` behaves as
+before. The pool stays the router's. `warmup` takes the place of
+[`PROCESS_WARMUP`](@ref), which a background start cannot see.
+
 ### GRAM atmosphere models in threaded campaigns
 
 By default SpaceAGORA serializes native GRAM calls on each model instance

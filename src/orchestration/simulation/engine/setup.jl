@@ -967,7 +967,7 @@ end
 @inline _rhs_flat_has_batch_privileged_effector(dynamic_effectors::Tuple)::Bool =
     _any_effector(_rhs_flat_batch_privileged_effector, dynamic_effectors)
 
-# Every effector in the stack is served by one of the flat route's serial
+# Every effector in the stack is served by one of the flat route's
 # pre-passes: the batchable kernels (`_accumulate_nbody_flat_batch!`,
 # `_accumulate_srp_flat_batch!`, `_accumulate_invsq_flat_batch!`,
 # `_accumulate_invsq_j2_flat_batch!`), the harmonics SIMD pre-pass, or the

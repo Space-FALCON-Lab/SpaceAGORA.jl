@@ -81,6 +81,13 @@ _min_pool_workers(pool::ProcessPool, slots::Int)::Int = (pool.caller_sized || sl
 # another workload disagrees.
 const _MAX_SAMPLES_PER_PROCESS = 8
 
+# Coordinator samples beside a joined router-sized pool on a process-preferred
+# route. The long GC tails on trx50 all came from processes running several
+# samples at once, 8 per process included; 64 x 1 had none. Before the join the
+# coordinator keeps its layout width, so a pool that never joins leaves the
+# campaign on its threads.
+const _JOINED_LOCALS = 1
+
 """
     _campaign_layout(n, nthreads, concurrent, process_route, held, held_slots, caller_sized;
                      serialized=false, memory_workers=typemax(Int)) -> (locals, workers, slots)
@@ -100,9 +107,11 @@ workers take `cld(count, memory_workers)` slots each, hybrid workers, with the
 count itself held to `_MAX_SAMPLES_PER_PROCESS` per process. When threads are
 preferred the coordinator keeps all its threads and the pool, if the earn check
 starts it, is single-thread workers that replace them. With no candidate there
-is no alternative layout, so the threads are not capped. A `serialized`
-(lock-bound native GRAM) coordinator keeps at most one sample once the pool
-joins (`mixed_local_slots`), so the pool carries all of `concurrent`.
+is no alternative layout, so the threads are not capped. On a process-preferred
+route the coordinator keeps its `locals` only until the pool joins, then at
+most one sample (`_JOINED_LOCALS`), so the pool carries all of `concurrent`.
+A `serialized` (lock-bound native GRAM) coordinator is held to one by
+`mixed_local_slots` as well.
 """
 function _campaign_layout(n::Int, nthreads::Int, concurrent::Int, process_route::Bool,
                           held::Int, held_slots::Int, caller_sized::Bool;
@@ -114,10 +123,10 @@ function _campaign_layout(n::Int, nthreads::Int, concurrent::Int, process_route:
         workers = cld(wanted, held_slots)
         return (locals=locals, workers=caller_sized ? min(workers, held) : workers, slots=held_slots)
     end
-    # The coordinator's slots count against the limit, unless they alone exceed
-    # it: then the pool is sized by the limit and takes the coordinator's place
-    # once it joins.
-    pool_concurrent = process_route && !serialized && wanted > locals ? wanted - locals : wanted
+    # The pool carries the whole limit: once it joins, the coordinator keeps one
+    # sample at most (`_JOINED_LOCALS`), so sizing the pool for the limit less the
+    # coordinator's start width would leave cores idle.
+    pool_concurrent = wanted
     # Nothing is queued behind a coordinator that takes every sample.
     (pool_concurrent > 0 && n > locals) || return (locals=locals, workers=0, slots=1)
     process_route || return (locals=locals, workers=pool_concurrent, slots=1)
@@ -166,6 +175,7 @@ mutable struct _EarnedDispatch
     const worker_done::Base.Threads.Atomic{Int}
     const live_feeders::Base.Threads.Atomic{Int}   # worker feeders that have not returned
     const started_ns::UInt64
+    const join_cap::Int      # most coordinator samples beside a joined pool
     const lock::ReentrantLock
     # Guarded by `lock` from here on.
     phase::Symbol            # :threads, :starting, :joined, :compare, :final
@@ -179,7 +189,7 @@ mutable struct _EarnedDispatch
     finished::Bool
 end
 
-function _EarnedDispatch(seeds::Vector, locals::Int; first_check::Int=locals)
+function _EarnedDispatch(seeds::Vector, locals::Int; first_check::Int=locals, join_cap::Int=locals)
     jobs = Channel{Tuple{Int, Any}}(length(seeds))
     for (index, seed) in enumerate(seeds)
         put!(jobs, (index, seed))
@@ -189,7 +199,7 @@ function _EarnedDispatch(seeds::Vector, locals::Int; first_check::Int=locals)
         jobs, Vector{Union{Nothing, MonteCarloSampleResult}}(nothing, length(seeds)), locals, first_check,
         Base.Threads.Atomic{Int}(locals), Base.Threads.Atomic{Bool}(true),
         Base.Threads.Atomic{Bool}(false), Base.Threads.Atomic{Int}(0), Base.Threads.Atomic{Int}(0),
-        Base.Threads.Atomic{Int}(0), time_ns(), ReentrantLock(),
+        Base.Threads.Atomic{Int}(0), time_ns(), join_cap, ReentrantLock(),
         :threads, 0.0, UInt64(0), 0, Int[], Task[], nothing, false, false)
 end
 
@@ -354,7 +364,7 @@ function _earned_join!(d::_EarnedDispatch, f, workers::Int, slots_per_worker::In
         caching_pool = CachingPool(repeat(active, slots))
         d.caching_pool = caching_pool
         d.workers = active
-        d.allowed_locals[] = min(d.locals, ParallelProfiles.mixed_local_slots(features, tuning, length(active); slots_per_worker=slots))
+        d.allowed_locals[] = min(d.join_cap, ParallelProfiles.mixed_local_slots(features, tuning, length(active); slots_per_worker=slots))
         d.phase = :joined
         _dispatch_trace_enabled() && println(
             "[earned] pool joined workers=$(length(active)) locals=$(d.allowed_locals[]) " *
@@ -376,11 +386,17 @@ end
 _starts_on_warm_pool(route::Symbol, pool_cap::Int, startup_s::Float64, min_workers::Int) =
     route === :process && pool_cap >= min_workers && startup_s == 0.0
 
-# Samples the coordinator takes beside a pool that is already warm: its layout's
-# share, as when a pool joins, and none when the pool uses every core.
-_warm_local_slots(locals::Int, features::OuterRouteFeatures, tuning::OuterRouteTuning,
+# Samples the coordinator takes beside a pool that is already warm: at most the
+# joined share `join_cap`, and none when the pool uses every core.
+_warm_local_slots(join_cap::Int, features::OuterRouteFeatures, tuning::OuterRouteTuning,
                   workers::Int, slots::Int)::Int =
-    min(locals, ParallelProfiles.mixed_local_slots(features, tuning, workers; slots_per_worker=slots))
+    min(join_cap, ParallelProfiles.mixed_local_slots(features, tuning, workers; slots_per_worker=slots))
+
+# The coordinator's share beside a joined pool: one sample on a process-preferred
+# route with a pool the router sized, every local otherwise (a caller's pool is
+# used as it is).
+_joined_locals(locals::Int, route::Symbol, caller_sized::Bool)::Int =
+    route === :process && !caller_sized ? min(locals, _JOINED_LOCALS) : locals
 
 # Workers to start before any sample has run: those that will find a queued
 # sample when ready. No rate is measured yet, so one sample per thread per
@@ -394,8 +410,8 @@ function _dispatch_earned(f, seeds::Vector, locals::Int, pool_cap::Int,
                           features::OuterRouteFeatures, tuning::OuterRouteTuning;
                           fail_fast::Bool, first_check::Int=locals,
                           slots::Int=campaign_process_pool().threads_per_worker,
-                          start_now::Bool=false)
-    d = _EarnedDispatch(seeds, locals; first_check=first_check)
+                          start_now::Bool=false, join_cap::Int=locals)
+    d = _EarnedDispatch(seeds, locals; first_check=first_check, join_cap=join_cap)
     pool = campaign_process_pool()
     trace = _dispatch_trace_enabled()
     local step
@@ -586,9 +602,9 @@ function _run_campaign_earned(f, seeds::Vector, features::OuterRouteFeatures,
         # The static runner reads `threads` as concurrent samples and converts
         # back to workers itself.
         concurrent = min(pool_cap * slots, n)
-        # The coordinator takes its layout's share of the samples beside the pool,
-        # as it does when a pool joins; a pool that uses every core leaves it none.
-        local_slots = _warm_local_slots(locals, features, tuning, pool_cap, slots)
+        # The coordinator takes its joined share beside the pool, as when a pool
+        # joins; a pool that uses every core leaves it none.
+        local_slots = _warm_local_slots(_joined_locals(locals, route, caller_sized), features, tuning, pool_cap, slots)
         plan = (route=:process, threads=concurrent, inner_thread_budget=max(1, fld(nthreads, pool_cap)),
                 local_slots=local_slots, gc_first=true)
         return _run_campaign_with_route_env(f, MonteCarloSpec(seeds=seeds, threads=concurrent, fail_fast=fail_fast), plan)
@@ -596,6 +612,7 @@ function _run_campaign_earned(f, seeds::Vector, features::OuterRouteFeatures,
     return with_outer_split_share(split_share(locals)) do
         _dispatch_earned(f, seeds, locals, pool_cap, features, tuning;
                          fail_fast=fail_fast, first_check=serialized ? 1 : locals,
-                         slots=slots, start_now=route === :process && held == 0 && !caller_sized)
+                         slots=slots, start_now=route === :process && held == 0 && !caller_sized,
+                         join_cap=_joined_locals(locals, route, caller_sized))
     end
 end

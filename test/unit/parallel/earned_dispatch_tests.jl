@@ -185,20 +185,18 @@ end
 @testset "the router sizes its pool as single-thread workers unless memory limits processes" begin
     layout(n, t, c; route=true, held=0, held_slots=1, caller=false, serialized=false, mem=typemax(Int)) =
         SC._campaign_layout(n, t, c, route, held, held_slots, caller; serialized=serialized, memory_workers=mem)
-    @test layout(128, 64, 64) == (locals=8, workers=56, slots=1)
-    # Lock-bound: the coordinator keeps at most one sample after the join, so the pool takes the whole limit.
+    # The coordinator keeps 8 until the pool joins and one after, so the pool takes the whole limit.
+    @test layout(128, 64, 64) == (locals=8, workers=64, slots=1)
     @test layout(128, 64, 64; serialized=true) == (locals=8, workers=64, slots=1)
-    @test layout(128, 32, 32) == (locals=8, workers=24, slots=1)
-    @test layout(128, 12, 12) == (locals=8, workers=4, slots=1)
-    @test layout(128, 12, 12; serialized=true) == (locals=8, workers=12, slots=1)
+    @test layout(128, 32, 32) == (locals=8, workers=32, slots=1)
+    @test layout(128, 12, 12) == (locals=8, workers=12, slots=1)
     @test layout(128, 2, 2) == (locals=2, workers=2, slots=1)      # limit within the coordinator's width
-    @test layout(20, 64, 64) == (locals=8, workers=12, slots=1)    # 12 queued, not 56 wanted
+    @test layout(20, 64, 64) == (locals=8, workers=20, slots=1)    # starts are bounded by what is queued when the pool is ready
     @test layout(6, 64, 64) == (locals=6, workers=0, slots=1)      # the coordinator takes them all
     # Memory limits the processes: the same samples run as multi-thread workers.
-    @test layout(128, 64, 64; mem=8) == (locals=8, workers=8, slots=7)
-    @test layout(128, 64, 64; mem=8, serialized=true) == (locals=8, workers=8, slots=8)
+    @test layout(128, 64, 64; mem=8) == (locals=8, workers=8, slots=8)
     @test layout(128, 64, 64; mem=1) == (locals=8, workers=1, slots=8)   # at most S samples per process
-    @test layout(128, 64, 64; mem=56) == (locals=8, workers=56, slots=1)
+    @test layout(128, 64, 64; mem=64) == (locals=8, workers=64, slots=1)
     # Threads preferred: the coordinator keeps its threads, and single-thread workers replace them if earned.
     @test layout(128, 64, 64; route=false) == (locals=64, workers=64, slots=1)
     # No process candidate: threads only, uncapped.
@@ -349,15 +347,24 @@ end
     @test length(r.samples) == 4
 end
 
+@testset "the coordinator keeps one sample beside a pool the router sized on a process route" begin
+    @test SC._joined_locals(8, :process, false) == 1
+    @test SC._joined_locals(8, :process, true) == 8      # a caller's pool is used as it is
+    @test SC._joined_locals(8, :threads, false) == 8
+    @test SC._joined_locals(1, :process, false) == 1
+    d = SC._EarnedDispatch(collect(1:4), 8; join_cap=1)
+    @test (d.locals, d.join_cap, d.allowed_locals[]) == (8, 1, 8)   # the start width holds until the join
+end
+
 @testset "a warm pool leaves the coordinator its layout's samples unless every core is in use" begin
     T > 1 || return
     f = SC.campaign_route_features(samples=128, n_sats=1, density_family="exponential",
                                    mission_time_s=1000.0, gram_lock_bound=false)
     tuning = PP.OuterRouteTuning(mixed_dispatch=true, memory_aware=false)
     budget = PP.usable_core_budget()
-    @test SC._warm_local_slots(4, f, tuning, budget, 1) == 0                 # a hand-set 64x1 or 8x8
-    @test SC._warm_local_slots(4, f, tuning, max(1, budget - 3), 1) in 1:3   # the layout's locals beside it
-    @test SC._warm_local_slots(1, f, tuning, 1, 1) <= 1                      # never above the layout's
+    @test SC._warm_local_slots(1, f, tuning, budget, 1) == 0                 # a hand-set 64x1 or 8x8
+    @test SC._warm_local_slots(1, f, tuning, max(1, budget - 3), 1) == 1     # the joined share beside it
+    @test SC._warm_local_slots(1, f, tuning, 1, 1) <= 1                      # never above the joined share
     lock_bound = SC.campaign_route_features(samples=128, n_sats=8, density_family="gram_point",
                                             mission_time_s=1000.0)
     @test SC._warm_local_slots(8, lock_bound, tuning, 1, 1) <= 1             # lock-bound: one

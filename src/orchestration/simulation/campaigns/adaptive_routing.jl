@@ -278,9 +278,9 @@ function _run_campaign_with_route_env(f, spec::MonteCarloSpec, plan;
         # `worker_count` counts concurrent samples; a hybrid pool runs
         # `slots` of them per worker, so it needs fewer workers.
         slots = pool.threads_per_worker
-        process_workers = cld(worker_count, slots)
-        worker_ids = ensure_process_workers!(pool, process_workers; warmup_fn=warmup_fn,
-                                             warmup_concurrent=(warm !== nothing))
+        process_workers = _router_pool_cap(pool, cld(worker_count, slots))
+        worker_ids = _grow_process_pool!(pool, process_workers; warmup_fn=warmup_fn,
+                                         warmup_concurrent=(warm !== nothing))
         active_workers = worker_ids[1:min(process_workers, length(worker_ids))]
         # Mixed dispatch: the coordinator's spare threads take samples from the
         # same queue as the workers. Their inner budget is their share of this

@@ -12,6 +12,7 @@ const MonteCarloSpec = Campaigns.MonteCarloSpec
 const MonteCarloResult = Campaigns.MonteCarloResult
 const MonteCarloSampleResult = Campaigns.MonteCarloSampleResult
 const PROCESS_WARMUP = SpaceAGORA.PROCESS_WARMUP
+const _router_pool_cap = Campaigns._router_pool_cap
 const POOL = Ref(ProcessPool(Base.active_project()))
 const BOOTSTRAPPED = Int[]
 const WARMED = Int[]
@@ -46,7 +47,7 @@ function load_method(path, name)
     Core.eval(@__MODULE__, method)
 end
 const REPO = normpath(joinpath(@__DIR__, "..", "..", ".."))
-load_method(joinpath(REPO, "src", "orchestration", "parallel", "process", "worker_pool.jl"), :ensure_process_workers!)
+load_method(joinpath(REPO, "src", "orchestration", "parallel", "process", "worker_pool.jl"), :_grow_process_pool!)
 load_method(joinpath(REPO, "src", "orchestration", "simulation", "campaigns", "adaptive_routing.jl"), :_run_campaign_with_route_env)
 
 function reset_pool!()

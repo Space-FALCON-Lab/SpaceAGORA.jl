@@ -156,6 +156,10 @@ worker_ids = ensure_process_workers!(pool, 8)
   and initialization for that call happen there. How much it covers depends on
   the workload, the argument types, the Julia environment and the cache state,
   so later calls can still compile.
+  Calling it, or `adopt_process_workers!`, marks the pool as sized by you: the
+  campaign router then uses exactly those workers and never adds more, since
+  the workers it would add lack whatever you loaded on yours. Leave the pool
+  alone and the router grows it to what a campaign can use.
 - `shutdown_process_pool!(pool)` removes every worker with `rmprocs` and
   clears the pool. It is mainly useful in tests: campaign code leaves the
   process-global pool running between calls on purpose.

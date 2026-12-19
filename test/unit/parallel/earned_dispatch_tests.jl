@@ -182,18 +182,23 @@ end
     @test d.locals == 4
 end
 
-@testset "the router sizes its pool as a hybrid of at most S samples per process" begin
-    layout(n, t, c; route=true, held=0, held_slots=1, caller=false, serialized=false) =
-        SC._campaign_layout(n, t, c, route, held, held_slots, caller; serialized=serialized)
-    @test layout(128, 64, 64) == (locals=8, workers=7, slots=8)
+@testset "the router sizes its pool as single-thread workers unless memory limits processes" begin
+    layout(n, t, c; route=true, held=0, held_slots=1, caller=false, serialized=false, mem=typemax(Int)) =
+        SC._campaign_layout(n, t, c, route, held, held_slots, caller; serialized=serialized, memory_workers=mem)
+    @test layout(128, 64, 64) == (locals=8, workers=56, slots=1)
     # Lock-bound: the coordinator keeps at most one sample after the join, so the pool takes the whole limit.
-    @test layout(128, 64, 64; serialized=true) == (locals=8, workers=8, slots=8)
-    @test layout(128, 32, 32) == (locals=8, workers=3, slots=8)
-    @test layout(128, 16, 16) == (locals=8, workers=1, slots=8)
-    @test layout(128, 12, 12) == (locals=8, workers=1, slots=4)
-    @test layout(128, 2, 2) == (locals=2, workers=1, slots=2)      # limit within the coordinator's width
-    @test layout(20, 64, 64) == (locals=8, workers=2, slots=6)     # 12 queued, not 56 wanted
+    @test layout(128, 64, 64; serialized=true) == (locals=8, workers=64, slots=1)
+    @test layout(128, 32, 32) == (locals=8, workers=24, slots=1)
+    @test layout(128, 12, 12) == (locals=8, workers=4, slots=1)
+    @test layout(128, 12, 12; serialized=true) == (locals=8, workers=12, slots=1)
+    @test layout(128, 2, 2) == (locals=2, workers=2, slots=1)      # limit within the coordinator's width
+    @test layout(20, 64, 64) == (locals=8, workers=12, slots=1)    # 12 queued, not 56 wanted
     @test layout(6, 64, 64) == (locals=6, workers=0, slots=1)      # the coordinator takes them all
+    # Memory limits the processes: the same samples run as multi-thread workers.
+    @test layout(128, 64, 64; mem=8) == (locals=8, workers=8, slots=7)
+    @test layout(128, 64, 64; mem=8, serialized=true) == (locals=8, workers=8, slots=8)
+    @test layout(128, 64, 64; mem=1) == (locals=8, workers=1, slots=8)   # at most S samples per process
+    @test layout(128, 64, 64; mem=56) == (locals=8, workers=56, slots=1)
     # Threads preferred: the coordinator keeps its threads, and single-thread workers replace them if earned.
     @test layout(128, 64, 64; route=false) == (locals=64, workers=64, slots=1)
     # No process candidate: threads only, uncapped.

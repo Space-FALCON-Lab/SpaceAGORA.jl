@@ -15,8 +15,10 @@
 # compared with the threads-only rate, and the pool is withdrawn if it is slower.
 #
 # No Julia process runs more than `_MAX_SAMPLES_PER_PROCESS` samples at once
-# when the process route is preferred: the pool the router sizes is a hybrid of
-# a few such processes (see `_campaign_layout`). When the route rule prefers
+# when the process route is preferred. The pool the router sizes is single-thread
+# workers, one per core beside the coordinator, and becomes a hybrid of
+# multi-thread workers only when memory limits the number of processes (see
+# `_campaign_layout`). When the route rule prefers
 # processes and the pool is cold, the pool starts at once beside the
 # coordinator's samples, since waiting for a first sample only delays it (a
 # first sample took 35-40 s on trx50 and the start another 66 s), provided it
@@ -62,41 +64,46 @@ _pool_rent(elapsed_s::Float64, remaining::Int, rate::Float64)::Float64 =
 # better than a thread.
 _min_pool_workers(pool::ProcessPool, slots::Int)::Int = (pool.caller_sized || slots > 1) ? 1 : 2
 
-# Concurrent samples per Julia process on process-preferred workloads, the only
-# ones it is measured on. Measured on trx50 (64 cores, one socket;
-# Mars Monte Carlo, 128 samples of 8 spacecraft with native GRAM point density):
-# 8 workers x 8 threads finished in 154 s with 7-9% of sample time in GC;
-# threads only at 64 in one process took 676 s (once over 3300 s) with 62
-# threads waiting at the GC safepoint; 16 workers x 4 took 260-323 s.
-# Record: JAIS-2026-SpaceAGORA data/raw/trx50_final_20261218/e5.
-# ponytail: one constant for every workload, 8 is the best layout measured, not
-# a derived optimum; derive it from the measured GC share if another workload
-# disagrees.
+# Concurrent samples the coordinator runs on process-preferred workloads, the
+# only ones it is measured on. Measured on trx50 (64 cores, one socket;
+# Mars Monte Carlo, 128 samples of 8 spacecraft with native GRAM point density,
+# record: JAIS-2026-SpaceAGORA data/raw/trx50_final_20261218/e5): 64 threads in
+# one process took 676 s (once over 3300 s) with 62 threads waiting at the GC
+# safepoint, so the cap bounds the coordinator. The pool's workers are single
+# thread unless memory-bound: 8 workers x 8 threads ran 152-161 s clean but hit
+# a GC storm in 4 of 10 campaigns (283-425 s), while 64 x 1 ran clean at
+# 150.6 s with 2.15 GB per process (133 GB of 250 GB in all).
+# ponytail: one constant for every workload, 8 is the best coordinator width
+# measured, not a derived optimum; derive it from the measured GC share if
+# another workload disagrees.
 const _MAX_SAMPLES_PER_PROCESS = 8
 
 """
     _campaign_layout(n, nthreads, concurrent, process_route, held, held_slots, caller_sized;
-                     serialized=false) -> (locals, workers, slots)
+                     serialized=false, memory_workers=typemax(Int)) -> (locals, workers, slots)
 
 Where a campaign of `n` samples runs: `locals` samples on the coordinator's
 threads, and a pool of `workers` processes with `slots` samples each.
-`concurrent` is the process route's limit on concurrent samples (0 when the
-route is not a candidate), `held` and `held_slots` are the workers the pool
-already holds and their thread count.
+`concurrent` is the process route's core limit on concurrent samples (0 when
+the route is not a candidate), `memory_workers` the processes memory allows
+(kept apart from `concurrent` because it caps processes, not samples), `held`
+and `held_slots` are the workers the pool already holds and their thread count.
 
 A pool that holds workers, or that the caller sized, is used as it is. A pool
-the router sizes itself is a hybrid: when the process route is preferred the
-coordinator keeps at most `_MAX_SAMPLES_PER_PROCESS` samples and the pool
-carries the rest of `concurrent`, in the fewest processes of at most that many
-samples each. When threads are preferred the coordinator keeps all its threads
-and the pool, if the earn check starts it, is single-thread workers that replace
-them, as before: the hybrid is measured only on process-preferred workloads. With no candidate
-there is no alternative layout, so the threads are not capped. A `serialized`
+the router sizes itself, on a process-preferred route, keeps the coordinator at
+most `_MAX_SAMPLES_PER_PROCESS` samples and gives the rest of `concurrent` to
+single-thread workers. Only when `memory_workers` is below that count do the
+workers take `cld(count, memory_workers)` slots each, hybrid workers, with the
+count itself held to `_MAX_SAMPLES_PER_PROCESS` per process. When threads are
+preferred the coordinator keeps all its threads and the pool, if the earn check
+starts it, is single-thread workers that replace them. With no candidate there
+is no alternative layout, so the threads are not capped. A `serialized`
 (lock-bound native GRAM) coordinator keeps at most one sample once the pool
 joins (`mixed_local_slots`), so the pool carries all of `concurrent`.
 """
 function _campaign_layout(n::Int, nthreads::Int, concurrent::Int, process_route::Bool,
-                          held::Int, held_slots::Int, caller_sized::Bool; serialized::Bool=false)
+                          held::Int, held_slots::Int, caller_sized::Bool;
+                          serialized::Bool=false, memory_workers::Int=typemax(Int))
     wanted = min(concurrent, n)
     locals = min(n, nthreads)
     process_route && wanted > 0 && (locals = min(locals, _MAX_SAMPLES_PER_PROCESS))
@@ -105,13 +112,15 @@ function _campaign_layout(n::Int, nthreads::Int, concurrent::Int, process_route:
         return (locals=locals, workers=caller_sized ? min(workers, held) : workers, slots=held_slots)
     end
     # The coordinator's slots count against the limit, unless they alone exceed
-    # it (a memory-bound limit below the thread count): then the pool is sized by
-    # the limit and takes the coordinator's place once it joins.
+    # it: then the pool is sized by the limit and takes the coordinator's place
+    # once it joins.
     pool_concurrent = process_route && !serialized && wanted > locals ? wanted - locals : wanted
     # Nothing is queued behind a coordinator that takes every sample.
     (pool_concurrent > 0 && n > locals) || return (locals=locals, workers=0, slots=1)
     process_route || return (locals=locals, workers=pool_concurrent, slots=1)
-    workers = cld(pool_concurrent, _MAX_SAMPLES_PER_PROCESS)
+    memory_workers = clamp(memory_workers, 1, pool_concurrent)  # also keeps the product below from overflowing
+    pool_concurrent = min(pool_concurrent, _MAX_SAMPLES_PER_PROCESS * memory_workers)
+    workers = min(pool_concurrent, memory_workers)
     return (locals=locals, workers=workers, slots=cld(pool_concurrent, workers))
 end
 
@@ -484,12 +493,18 @@ function _run_campaign_earned(f, seeds::Vector, features::OuterRouteFeatures,
     route = ParallelProfiles.default_outer_route(
         features; tuning=tuning, machine_class=ParallelProfiles._machine_parallel_class(),
         threads_available=nthreads > 1, parallel_enabled=true)
-    concurrent = :process in candidates ? ParallelProfiles.effective_process_workers(features, tuning) : 0
+    # The core limit and the memory cap on processes stay apart:
+    # `effective_process_workers` is their minimum, which would turn a
+    # memory-bound pool into fewer samples instead of multi-thread workers.
+    memory_workers = :process in candidates ? ParallelProfiles.effective_process_workers(features, tuning) : 0
+    cores = ParallelProfiles._outer_process_core_cap()
+    concurrent = :process in candidates ? (memory_workers < cores ? cores : tuning.process_max_workers) : 0
     # Lock-bound native GRAM serializes its density calls across threads, so its
     # first sample already tells the earn check all it needs.
     serialized = ParallelProfiles._native_gram_lock_bound(features)
     (; locals, workers, slots) = _campaign_layout(
-        n, nthreads, concurrent, route === :process, held, held_slots, caller_sized; serialized=serialized)
+        n, nthreads, concurrent, route === :process, held, held_slots, caller_sized;
+        serialized=serialized, memory_workers=memory_workers)
     pool_cap = workers
     if n == 1 || (locals == 1 && pool_cap < _min_pool_workers(pool, slots))
         return run_monte_carlo(f, MonteCarloSpec(seeds=seeds, threads=1, fail_fast=fail_fast))

@@ -988,6 +988,8 @@ end
             @test CB._gram_track_cache_lock(lock_model) === lock_model.instance_lock
             lock_surrogate = EM.GRAMAtmosphereModelSurrogate(lock_model, "", nothing)
             @test CB._gram_track_cache_lock(lock_surrogate) === lock_model.instance_lock
+            # A wrapper around a base with no instance lock keeps the process-wide lock.
+            @test CB._gram_track_cache_lock(EM.GRAMAtmosphereModelSurrogate((;), "", nothing)) === CB.tracked_lock(:gram_cache)
         end
         withenv("SPACEAGORA_GRAM_LOCK_SCOPE" => "global") do
             lock_model = make_traj_gram()

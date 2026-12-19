@@ -58,14 +58,18 @@ end
 # `_gram_scoped_lock` rule), so threads refreshing separate models do not queue
 # on the process-wide lock. Until the instance's first update has run it stays
 # on the process-wide lock unless the library keeps its CSPICE to itself, because
-# that update reaches CSPICE.
-function _gram_track_cache_lock(density_model)
+# that update reaches CSPICE. A model that is not a native GRAM wrapper has no
+# instance lock and keeps the process-wide one.
+function _gram_track_cache_lock(density_model::EnvironmentModels.GRAMAtmosphereModel)
     scoped = EnvironmentModels._gram_lock_scope() === :model &&
         EnvironmentModels._gram_concurrent_instances_safe(density_model) &&
         (!density_model.first_update_pending[] ||
          EnvironmentModels._gram_native_spice_isolated(density_model.core))
     return scoped ? density_model.instance_lock : tracked_lock(:gram_cache)
 end
+_gram_track_cache_lock(density_model::EnvironmentModels.GRAMAtmosphereModelSurrogate) =
+    _gram_track_cache_lock(density_model.base_model)
+_gram_track_cache_lock(_) = tracked_lock(:gram_cache)
 
 function _gram_track_cache_refresh!(
     cache::GramTrackCache,

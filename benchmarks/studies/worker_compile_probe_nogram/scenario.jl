@@ -1,4 +1,5 @@
 # NO-GRAM COMPILE PROBE: patched copy of benchmarks/studies/mars_mixed_regime_constellation/scenario.jl
+# (also without the SRP effector: SimpleEphemeridesModel has no Sun position for it)
 # Mixed-regime Mars constellation: `n_aerobrakers` aerobrakers and `n_vacuum` vacuum
 # spacecraft (4 and 4 by default) in one 6-DOF solve, with every perturbation on,
 # MarsGRAM, energy-depletion guidance on the aerobrakers' panels and a reaction-wheel
@@ -576,7 +577,6 @@ end
 function dynamic_effectors(planet)
     return (
         GravitationalHarmonicsModel(50, 50, MARS_HARMONICS_FILE, planet),
-        SM.FacetSolarRadiationPressureModel(),
         AerodynamicCoefficientfM(),
         SM.GravityGradientTorqueModel(),
     )

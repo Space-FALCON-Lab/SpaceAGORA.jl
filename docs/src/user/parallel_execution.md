@@ -24,11 +24,16 @@ There is no switch to turn parallel execution on. SpaceAGORA decides how to use
 the threads Julia was started with, and serial execution is one of the
 outcomes of that decision, not a setting. A single run threads its callbacks,
 effectors and right-hand side where its adaptive policy expects threading to
-help. A campaign starts on threads, one sample per thread, and starts the
-process-worker pool in the background only when its first samples show that the
-rest of the campaign is long enough to repay the pool's startup (at least three
-times it). The workers then join the same queue, and the pool is kept only if
-the campaign runs faster with it. A short campaign therefore never pays for a
+help. A campaign starts on threads, one sample per thread, and starts a pool of
+worker processes in the background when the rest of the campaign is long enough
+to repay the pool's startup: at once for workloads that prefer processes (native
+GRAM point density), otherwise once its first samples have measured the
+campaign. A pool starts only if samples will still be queued when it is ready.
+No process runs more than eight samples at once when the workload prefers
+processes, because many concurrently allocating samples in one process spend
+their time in garbage collection; the pool the router starts is a few workers of
+several threads each. The workers then join the same queue, and the pool is
+kept only if the campaign runs faster with it. A short campaign therefore never pays for a
 pool, and a pool already running from an earlier campaign is used at once.
 Nothing needs configuring:
 

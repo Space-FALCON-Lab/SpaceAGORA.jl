@@ -90,23 +90,48 @@ struct _GateDue
 end
 @inline (d::_GateDue)(sat_idx::Int) = d.inside[sat_idx] || (d.coast_every > 0 && d.k % d.coast_every == 0)
 
+# The positions among `positions` that are `due`, in ascending order, in the
+# slot's scratch (a fresh vector outside a run). A tick sizes its thread decision
+# by these, not by the scope: the pool deals items out by stride, so a gated tick
+# with two due spacecraft that is split over all sixteen positions can put both
+# on one worker and pay the dispatch for nothing.
+@inline _due_positions(::Nothing, positions, due) = Int[i for i in positions if due(i)]
+@inline function _due_positions(slot::GNCScopeSlot, positions, due)
+    buffer = slot.due
+    length(buffer) < length(positions) && resize!(buffer, length(positions))
+    n = 0
+    @inbounds for sat_idx in positions
+        due(sat_idx) && (buffer[n += 1] = sat_idx)
+    end
+    return view(buffer, 1:n)
+end
+
 # A periodic tick of `model` for every spacecraft in its scope that is `due`, in
 # ascending order, or at the same time on several threads when the model is
-# declared thread-safe (`gnc_model_threadsafe`) and the policy says so. `slot` is
-# the model's entry in the run's GNC scopes (`_run_scope_slot`), or `nothing`
-# outside a run.
+# declared thread-safe (`gnc_model_threadsafe`) and the policy says so for the
+# spacecraft that are due. `slot` is the model's entry in the run's GNC scopes
+# (`_run_scope_slot`), or `nothing` outside a run.
 @inline function _gnc_tick_scope!(tick!::F, model, u, p, t, num_sats::Int, slot=nothing, due=_always_due) where {F}
     scope = spacecraft_scope(model)
     _check_run_scope(slot, scope, num_sats)
-    positions = _run_tick_positions(slot, scope, num_sats)
+    positions = _due_positions(slot, _run_tick_positions(slot, scope, num_sats), due)
     decision = _gnc_tick_thread_decision(p, model, length(positions))
+    _foreach_due(decision, p, positions) do sat_idx
+        _gnc_tick_in_scope!(tick!, model, u, p, t, sat_idx)
+    end
+    return nothing
+end
+
+# `f` for each of the due `positions`: in order, or on the pool when `decision`
+# says so.
+@inline function _foreach_due(f::F, decision, p, positions) where {F}
     if decision.use_threads
         _callback_foreach(p, :control_callback, length(positions), decision.allotment) do k
-            @inbounds due(positions[k]) && _gnc_tick_in_scope!(tick!, model, u, p, t, positions[k])
+            @inbounds f(positions[k])
         end
     else
         @inbounds for sat_idx in positions
-            due(sat_idx) && _gnc_tick_in_scope!(tick!, model, u, p, t, sat_idx)
+            f(sat_idx)
         end
     end
     return nothing

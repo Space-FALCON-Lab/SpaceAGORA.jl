@@ -450,12 +450,16 @@ export RhsEffectorDecision, RhsExecutionPlan
     #   copy, so a selection changed in place later no longer equals it;
     # - `positions`: the run positions it acts on, in ascending order: every
     #   position, the BoundSpacecraft indices within the run, the CoupledSpacecraft
-    #   primary, or a SpacecraftSelection's resolved positions.
+    #   primary, or a SpacecraftSelection's resolved positions;
+    # - `due`: scratch the tick loops fill with the positions due at one tick, so
+    #   a tick allocates nothing (`_due_positions`).
     struct GNCScopeSlot
         owner::String
         declared::Any
         positions::Vector{Int}
+        due::Vector{Int}
     end
+    GNCScopeSlot(owner, declared, positions) = GNCScopeSlot(owner, declared, positions, similar(positions))
 
     # The run's GNC scopes, one slot per model of each group in configuration
     # order (the configuration's models, then each spacecraft's bound copies), and,

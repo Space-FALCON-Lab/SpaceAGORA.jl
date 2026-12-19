@@ -10,7 +10,9 @@ function _warn_typed_normalize_transition_flag!(args)
     return nothing
 end
 
-function _enforce_typed_normalize_policy!(args)
+# Run-once, not specialized on the configuration type (see `_validate_run_models!` in setup.jl).
+Base.@nospecializeinfer function _enforce_typed_normalize_policy!(args)
+    @nospecialize
     if !args.simulation_settings.normalize
         return nothing
     end

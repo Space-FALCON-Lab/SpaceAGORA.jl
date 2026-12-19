@@ -162,7 +162,7 @@ end
 )::SVector{3, Float64}
     q = SVector{3, Float64}(cos(ν), sin(ν), 0.0)
     Q = OrbitalGeometry._perifocal_from_inertial(i, ω, Ω)
-    u = Q' * q
+    u = OrbitalGeometry._inertial_from_perifocal(Q, q)
     return u / norm(u)
 end
 

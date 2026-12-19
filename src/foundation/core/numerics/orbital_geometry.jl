@@ -12,6 +12,19 @@ using StaticArrays
     ]
 end
 
+# `Q' * x` with only plain `*` and `+`. StaticArrays' matrix-vector product uses
+# `muladd`, which LLVM fuses into an FMA or not depending on how the code was
+# compiled (precompiled image vs JIT), and that moved initial-state result hashes
+# by an ulp. Plain operations are never contracted, so this is the unfused IEEE
+# value on every machine.
+@inline function _inertial_from_perifocal(Q::SMatrix{3, 3, Float64, 9}, x::SVector{3, Float64})::SVector{3, Float64}
+    return SVector{3, Float64}(
+        Q[1, 1]*x[1] + Q[2, 1]*x[2] + Q[3, 1]*x[3],
+        Q[1, 2]*x[1] + Q[2, 2]*x[2] + Q[3, 2]*x[3],
+        Q[1, 3]*x[1] + Q[2, 3]*x[2] + Q[3, 3]*x[3],
+    )
+end
+
 # The true anomaly (rad, in [0, 2π)) at mean anomaly `M` (rad) on an ellipse of
 # eccentricity 0 <= e < 1. The apsides are exact. Elsewhere Kepler's equation
 # M = E - e sin E is solved by Newton's method, started at M (or at π for a very

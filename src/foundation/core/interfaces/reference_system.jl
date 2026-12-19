@@ -157,8 +157,8 @@ function orbitalelemtorv(oe::SVector{7, Float64}, planet)
     
     Q = OrbitalGeometry._perifocal_from_inertial(i, ω, Ω)
 
-    R = Q' * r_x
-    V = Q' * v_x
+    R = OrbitalGeometry._inertial_from_perifocal(Q, r_x)
+    V = OrbitalGeometry._inertial_from_perifocal(Q, v_x)
 
     return collect(R), collect(V)
 end

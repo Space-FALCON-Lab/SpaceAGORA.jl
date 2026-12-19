@@ -51,4 +51,33 @@ _inertial(v, i, ω, Ω) = _zturn(_xturn(_zturn(v, ω), i), Ω)
         end
     end
 end
+
+# Fusing a*b + c*d into an FMA depends on how the code was compiled, so the
+# conversion must use plain operations. These inputs differ in every component
+# between the fused and unfused value.
+@testset "Perifocal-to-inertial product is the unfused value" begin
+    i, ω, Ω = 1.2, 1.6, 4.5
+    x = SVector(76.3, 1695.6, 0.0)
+    Q = OG._perifocal_from_inertial(i, ω, Ω)
+    unfused = SVector(
+        Q[1, 1]*x[1] + Q[2, 1]*x[2] + Q[3, 1]*x[3],
+        Q[1, 2]*x[1] + Q[2, 2]*x[2] + Q[3, 2]*x[3],
+        Q[1, 3]*x[1] + Q[2, 3]*x[2] + Q[3, 3]*x[3],
+    )
+    fused = SVector(
+        fma(Q[2, 1], x[2], Q[1, 1]*x[1]) + Q[3, 1]*x[3],
+        fma(Q[2, 2], x[2], Q[1, 2]*x[1]) + Q[3, 2]*x[3],
+        fma(Q[2, 3], x[2], Q[1, 3]*x[1]) + Q[3, 3]*x[3],
+    )
+    @test all(unfused .!= fused)
+    @test OG._inertial_from_perifocal(Q, x) == unfused
+    @test OG._inertial_from_perifocal(Q, x) != fused
+
+    planet = SM.Earth()
+    a, e, ν = 7000.0, 0.1, 0.3
+    R, _ = SpaceAGORA.SimulationEngine.orbitalelemtorv(SVector{7, Float64}(a, e, i, Ω, ω, ν, 0.0), planet)
+    h = sqrt(planet.μ * a*(1 - e^2))
+    r_x = (h^2) / planet.μ * (1 / (1 + e * cos(ν))) * SVector{3, Float64}([cos(ν); sin(ν); 0])
+    @test R == collect(OG._inertial_from_perifocal(Q, r_x))
+end
 end

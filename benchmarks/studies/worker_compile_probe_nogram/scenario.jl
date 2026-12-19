@@ -219,16 +219,13 @@ silently unused, while a one-spacecraft subset would use it and differ by about
 0.4% in a pass's energy change. Off gives the exact density on every route and makes
 the subset and the full constellation comparable.
 """
+# No-GRAM probe: every GRAM setting the study would set is cleared, so the
+# density-perturbation, wind and vacuum-cache paths run in their non-GRAM default.
 function set_gram_environment!()
-    ENV["SPACEAGORA_GRAM_WIND_MODE"] = "nominal"
-    # MARS_STUDY_DENSITY_PERTURBATION=off lets a shared solve be compared with separate
-    # solves: the perturbation's seed depends on a spacecraft's position in the run,
-    # so a spacecraft solved alone would otherwise draw spacecraft 1's dispersion.
-    ENV["SPACEAGORA_GRAM_DENSITY_PERTURBATION"] = get(ENV, "MARS_STUDY_DENSITY_PERTURBATION", "pass")
-    ENV["SPACEAGORA_GRAM_DENSITY_PERTURBATION_PASS_RESEED"] = "1"
-    ENV["SPACEAGORA_GRAM_DENSITY_PERTURBATION_PASS_DT_S"] = "1.0"
-    ENV["SPACEAGORA_GRAM_DENSITY_PERTURBATION_LOG"] = "results_directory"
-    ENV["SPACEAGORA_VACUUM_GRAM_CACHE"] = "0"
+    for k in collect(keys(ENV))
+        startswith(k, "SPACEAGORA_GRAM_") && delete!(ENV, k)
+    end
+    delete!(ENV, "SPACEAGORA_VACUUM_GRAM_CACHE")
     return nothing
 end
 

@@ -48,6 +48,7 @@ end
     args, state = configuration(n; mission_time=30.0)
     @testset "declaration" begin
         @test CB.control_model_threadsafe(control(args))
+        @test CB.concurrency(control(args)).reads == (:density,)
         # A BitVector shares 64-bit words between spacecraft; a Vector{Bool} does not.
         flags = (:targeting_active, :safe_low_drag, :energy_bracketing_evaluated, :heat_load_switch_solved,
             :heat_load_drag_passage_active, :heat_load_security_active)

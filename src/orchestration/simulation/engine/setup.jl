@@ -678,30 +678,30 @@ end
     return SimulationModel.ParallelPolicy.parse_thread_threshold_env("SPACEAGORA_EFFECTOR_LONG_ORBIT_THRESHOLD", 8)
 end
 
-@inline function _dynamic_effector_threadsafe(::Any)::Bool
-    return false
-end
-@inline _dynamic_effector_threadsafe(::SimulationModel.InverseSquaredGravityModel)::Bool = true
-@inline _dynamic_effector_threadsafe(::SimulationModel.GravityGradientTorqueModel)::Bool = true
-@inline _dynamic_effector_threadsafe(::SimulationModel.InverseSquaredJ2GravityModel)::Bool = true
-@inline _dynamic_effector_threadsafe(::SimulationModel.NBodyGravityModel)::Bool = true
-@inline _dynamic_effector_threadsafe(::SimulationModel.GravitationalHarmonicsModel)::Bool = true
-@inline _dynamic_effector_threadsafe(::SimulationModel.SolarRadiationPressureModel)::Bool = true
-@inline _dynamic_effector_threadsafe(::SimulationModel.AerodynamicCoefficientfM)::Bool = true
-@inline _dynamic_effector_threadsafe(::SimulationModel.AerodynamicCoefficientMeshSurrogate)::Bool = true
+const _CB = SimulationModel.SimulationCallbacks
 
+# The original declaration for dynamic effectors, kept so existing
+# `_dynamic_effector_threadsafe(::MyEffector) = true` methods keep working.
+# Built-in effectors declare `concurrency` instead.
+@inline _dynamic_effector_threadsafe(effector)::Bool =
+    _CB.concurrency(effector) isa _CB.PerSpacecraft
+_CB.concurrency(::SimulationModel.InverseSquaredGravityModel) = _CB.PerSpacecraft()
+_CB.concurrency(::SimulationModel.GravityGradientTorqueModel) = _CB.PerSpacecraft()
+_CB.concurrency(::SimulationModel.InverseSquaredJ2GravityModel) = _CB.PerSpacecraft()
+_CB.concurrency(::SimulationModel.NBodyGravityModel) = _CB.PerSpacecraft()
+_CB.concurrency(::SimulationModel.GravitationalHarmonicsModel) = _CB.PerSpacecraft()
+_CB.concurrency(::SimulationModel.SolarRadiationPressureModel) = _CB.PerSpacecraft()
 # Box and mesh aerodynamic effectors write the same per-satellite drag/lift/
 # cross slots. Only one writer may run in an effector queue.
-@inline _writes_aero_cache(effector)::Bool =
-    effector isa SimulationModel.AerodynamicCoefficientfM ||
-    effector isa SimulationModel.AerodynamicCoefficientMeshSurrogate
+_CB.concurrency(::SimulationModel.AerodynamicCoefficientfM) = _CB.PerSpacecraft(writes=(:aero_cache,))
+_CB.concurrency(::SimulationModel.AerodynamicCoefficientMeshSurrogate) = _CB.PerSpacecraft(writes=(:aero_cache,))
 
 # Tuple-specialized `all` and `count` rather than a `for` loop: iterating a
 # heterogeneous tuple in a loop does not infer and boxed the tuple per call.
 # (Past 32 effectors Base stops specializing on tuples, as the loop did.)
 @inline function _dynamic_effectors_parallel_supported(dynamic_effectors::Tuple)::Bool
     all(_dynamic_effector_threadsafe, dynamic_effectors) || return false
-    return count(_writes_aero_cache, dynamic_effectors) <= 1
+    return count(e -> _CB.writes_resource(e, :aero_cache), dynamic_effectors) <= 1
 end
 
 @inline function _effector_shared_buffers(p)

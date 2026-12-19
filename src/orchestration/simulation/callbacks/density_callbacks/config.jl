@@ -454,10 +454,14 @@ end
     return (use_threads=policy.use_threads, allotment=policy.allotment, mode=mode, policy_applied=true)
 end
 
-# Extend this for custom user control models as needed:
-# SimulationModel.SimulationCallbacks.control_model_threadsafe(::MyControlModel) = true
-@inline control_model_threadsafe(::Any)::Bool = false
-@inline control_model_threadsafe(::BaseThrusterModel)::Bool = true
+# Whether the periodic ticks of `model` (navigation, guidance or control) for
+# different spacecraft may run at the same time. Extend this for custom models:
+# SimulationModel.SimulationCallbacks.gnc_model_threadsafe(::MyModel) = true
+# `control_model_threadsafe` is its former name for control models, kept so
+# existing declarations still apply.
+@inline gnc_model_threadsafe(::Any)::Bool = false
+const control_model_threadsafe = gnc_model_threadsafe
+@inline gnc_model_threadsafe(::BaseThrusterModel)::Bool = true
 
 # The energy-depletion tick of spacecraft `i` writes only index `i` of the run's
 # `AerobrakingEnergyDepletionState` (every flag vector is a byte-addressed
@@ -465,24 +469,33 @@ end
 # reads the shared config. Its scratch is task-local, its SPICE and native GRAM
 # calls are locked, and its frame lookups read the run's tables. What it cannot
 # take is a density model whose answers depend on query order, so
-# `_control_model_reads_density` lets the decision below keep such a run serial.
-@inline control_model_threadsafe(::_simulation_model_module.AerobrakingEnergyDepletionControlModel)::Bool = true
+# `_gnc_model_reads_density` lets the decision below keep such a run serial.
+@inline gnc_model_threadsafe(::_simulation_model_module.AerobrakingEnergyDepletionControlModel)::Bool = true
+
+# The guidance tick is the same kernel family on the same state: it writes only
+# index `i` of `AerobrakingEnergyDepletionState` (including its
+# `targeting_diagnostics` slot), borrows a call-scoped prediction context, and
+# keeps its heat-load buffers in task-local storage.
+@inline gnc_model_threadsafe(::_simulation_model_module.AerobrakingEnergyDepletionGuidanceModel)::Bool = true
 
 # Whether the model's tick queries the run's density model, so that a
 # history-dependent model (`_run_density_history_dependent`) makes the order of
 # the ticks visible in the results.
-@inline _control_model_reads_density(::Any)::Bool = false
-@inline _control_model_reads_density(::_simulation_model_module.AerobrakingEnergyDepletionControlModel)::Bool = true
+@inline _gnc_model_reads_density(::Any)::Bool = false
+@inline _gnc_model_reads_density(::_simulation_model_module.AerobrakingEnergyDepletionControlModel)::Bool = true
+@inline _gnc_model_reads_density(::_simulation_model_module.AerobrakingEnergyDepletionGuidanceModel)::Bool = true
 
-@inline function _control_callback_thread_decision(p, control_model, num_sats::Int)
+# The decision for a navigation, guidance or control tick over `num_sats`
+# spacecraft. All three share the control settings and policy source.
+@inline function _gnc_tick_thread_decision(p, model, num_sats::Int)
     env = _callback_env_config(p)
     penv = _policy_env_config(p)
     mode = env.control_parallel_mode
     outer_active = penv === nothing ? _callback_outer_parallel_hint() : penv.outer_parallel_active
     allow_with_outer = env.control_allow_with_outer
 
-    model_threadsafe = control_model_threadsafe(control_model) &&
-        !(_control_model_reads_density(control_model) && _run_density_history_dependent(p.args))
+    model_threadsafe = gnc_model_threadsafe(model) &&
+        !(_gnc_model_reads_density(model) && _run_density_history_dependent(p.args))
     if !model_threadsafe && !env.control_assume_threadsafe
         return (use_threads=false, allotment=1, mode=mode, policy_applied=false)
     end

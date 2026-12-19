@@ -347,20 +347,20 @@ end
 
     probe_control = ProbeControlModel(zeros(Int, 4))
     withenv_plan("SPACEAGORA_CONTROL_CALLBACK_ASSUME_THREADSAFE" => "0"; control=:on) do
-        @test callbacks._control_callback_thread_decision(nothing, probe_control, 4).use_threads == false
+        @test callbacks._gnc_tick_thread_decision(nothing, probe_control, 4).use_threads == false
     end
     withenv_plan("SPACEAGORA_CONTROL_CALLBACK_ASSUME_THREADSAFE" => "1"; control=:on) do
-        @test callbacks._control_callback_thread_decision(nothing, probe_control, 4).use_threads == true
+        @test callbacks._gnc_tick_thread_decision(nothing, probe_control, 4).use_threads == true
     end
     # Pin the default auto-mode budget floor (4) at the 2-thread CI probe budget.
     withenv_plan("SPACEAGORA_CONTROL_CALLBACK_THREAD_THRESHOLD" => "3", "SPACEAGORA_CONTROL_CALLBACK_ASSUME_THREADSAFE" => "1", "SPACEAGORA_AUTO_THREAD_MIN_BUDGET" => "2"; control=:auto) do
-        @test callbacks._control_callback_thread_decision(nothing, probe_control, 4).use_threads == true
+        @test callbacks._gnc_tick_thread_decision(nothing, probe_control, 4).use_threads == true
     end
     withenv_plan("SPACEAGORA_CONTROL_CALLBACK_THREAD_THRESHOLD" => "1", "SPACEAGORA_CONTROL_CALLBACK_ASSUME_THREADSAFE" => "1", "SPACEAGORA_CONTROL_CALLBACK_PARALLEL_ALLOW_WITH_OUTER" => "0"; control=:auto, outer_active=true) do
-        @test callbacks._control_callback_thread_decision(nothing, probe_control, 4).use_threads == false
+        @test callbacks._gnc_tick_thread_decision(nothing, probe_control, 4).use_threads == false
     end
     withenv_plan("SPACEAGORA_CONTROL_CALLBACK_THREAD_THRESHOLD" => "1", "SPACEAGORA_CONTROL_CALLBACK_ASSUME_THREADSAFE" => "1", "SPACEAGORA_AUTO_THREAD_MIN_BUDGET" => "2", "SPACEAGORA_CONTROL_CALLBACK_PARALLEL_ALLOW_WITH_OUTER" => "1"; control=:auto, outer_active=true) do
-        @test callbacks._control_callback_thread_decision(nothing, probe_control, 4).use_threads == true
+        @test callbacks._gnc_tick_thread_decision(nothing, probe_control, 4).use_threads == true
     end
 
     # Density callback threaded branch (line with Threads.@threads).

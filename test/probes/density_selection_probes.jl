@@ -978,6 +978,23 @@ end
         @test CB._gram_track_trajectory_supported(fallback_probe) == false
         @test CB._gram_track_trajectory_supported(make_fake_gram()) == false  # no :gram property
 
+        # Lock choice: the model's own lock once its first update has run and
+        # instances may run concurrently; the process-wide lock otherwise.
+        withenv("SPACEAGORA_GRAM_LOCK_SCOPE" => "model") do
+            lock_model = make_traj_gram()
+            @test lock_model.first_update_pending[]
+            @test CB._gram_track_cache_lock(lock_model) !== lock_model.instance_lock
+            lock_model.first_update_pending[] = false
+            @test CB._gram_track_cache_lock(lock_model) === lock_model.instance_lock
+            lock_surrogate = EM.GRAMAtmosphereModelSurrogate(lock_model, "", nothing)
+            @test CB._gram_track_cache_lock(lock_surrogate) === lock_model.instance_lock
+        end
+        withenv("SPACEAGORA_GRAM_LOCK_SCOPE" => "global") do
+            lock_model = make_traj_gram()
+            lock_model.first_update_pending[] = false
+            @test CB._gram_track_cache_lock(lock_model) !== lock_model.instance_lock
+        end
+
         p = ODEParams(n_sats=1, args=probe_config(density_model=surrogate))
         pos_c, vel_c = circular_state(500e3)
         withenv("SPACEAGORA_GRAM_TRACK_CACHE_MAX_NPOS" => "12",

@@ -682,6 +682,14 @@ function _with_study_settings(args::SimulationConfiguration; quick::Bool=false):
     abs_orbit = abs_orbit_env === nothing ? abs_orbit_base : min(abs_orbit_env, abs_orbit_base)
     rel_atm = rel_atm_env === nothing ? rel_atm_base : min(rel_atm_env, rel_atm_base)
     abs_atm = abs_atm_env === nothing ? abs_atm_base : min(abs_atm_env, abs_atm_base)
+    # SPACEAGORA_TELEMETRY_TOLERANCE_SCALE multiplies all four, after the
+    # overrides above, so a sweep can loosen or tighten the study tolerances
+    # together (the overrides alone can only tighten). 1.0 is bit-identical.
+    tol_scale = something(_parse_positive_float_env("SPACEAGORA_TELEMETRY_TOLERANCE_SCALE"), 1.0)
+    rel_orbit *= tol_scale
+    abs_orbit *= tol_scale
+    rel_atm *= tol_scale
+    abs_atm *= tol_scale
     dt_orbit_base = min(quick ? (hf ? 180.0 : 240.0) : (hf ? 60.0 : 120.0), STRICT_DT_ORBIT)
     dt_atm_base = min(quick ? (hf ? 2.0 : 5.0) : (hf ? 0.2 : 0.5), STRICT_DT_ATM)
     dt_orbit_env = _parse_positive_float_env("SPACEAGORA_TELEMETRY_DT_MAX_ORBIT")

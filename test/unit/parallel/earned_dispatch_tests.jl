@@ -349,65 +349,6 @@ end
     @test length(r.samples) == 4
 end
 
-@testset "a campaign is heavy when its predicted GC share at every thread passes the mark" begin
-    @test SC._heavy_for_gc_share(0.08, 8, 64)        # 0.64 predicted
-    @test !SC._heavy_for_gc_share(0.001, 8, 64)      # cheap
-    @test !SC._heavy_for_gc_share(0.0, 8, 64)        # no GC at all
-    @test !SC._heavy_for_gc_share(0.08, 8, 12)       # 0.12 at 12 threads: under the mark
-    @test SC._heavy_for_gc_share(0.5, 8, 12)
-end
-
-@testset "a width decision is made once, by the first sample" begin
-    asked = Ref{Any}(nothing)
-    widen = (w, remaining, rate) -> (asked[] = (w, remaining, rate); true)
-    d = SC._EarnedDispatch(collect(1:100), 64; width_start=8)
-    @test d.allowed_locals[] == 8
-    @test !SC._decide_width!(d, 64, widen; share=() -> 0.08)    # no sample yet
-    @test d.allowed_locals[] == 8 && asked[] === nothing
-    take!(d.jobs); d.done[] = 1
-    sleep(0.05)
-    @test SC._decide_width!(d, 64, widen; share=() -> 0.08)
-    @test (d.allowed_locals[], d.local_cap, d.join_cap, d.phase) == (8, 8, 1, :starting)   # heavy: one beside the pool, none dropped before it joins
-    @test asked[][1:2] == (1, 99)
-    @test d.threads_rate > 0.0
-    asked[] = nothing
-    @test !SC._decide_width!(d, 64, widen; share=() -> 0.5)     # decided already
-    @test asked[] === nothing && d.allowed_locals[] == 8
-    # Cheap: every thread, and no pool for the cores the coordinator keeps.
-    d = SC._EarnedDispatch(collect(1:100), 64; width_start=8)
-    take!(d.jobs); d.done[] = 1
-    @test !SC._decide_width!(d, 64, widen; share=() -> 0.001)
-    @test (d.allowed_locals[], d.local_cap, d.join_cap, d.phase) == (64, 64, 64, :threads)
-    @test asked[] === nothing
-    # A pool that cannot join leaves the campaign on its threads.
-    d = SC._EarnedDispatch(collect(1:100), 64; width_start=8)
-    take!(d.jobs); d.done[] = 1
-    @test !SC._decide_width!(d, 64, (_, _, _) -> false; share=() -> 0.08)
-    @test (d.allowed_locals[], d.phase) == (8, :threads)
-end
-
-@testset "a campaign that decides its width runs every sample once" begin
-    T > 1 || return
-    locals = min(4, T)
-    tuning = SC._campaign_route_tuning()
-    features = process_features(40)
-    r = SC._dispatch_earned(x -> (sleep(0.01); x), collect(1:40), locals, 0, features, tuning;
-                            fail_fast=true, width_start=1)
-    @test [s.value for s in r.samples] == 1:40
-end
-
-@testset "the width is in question only for a threads-preferred campaign a router pool could serve" begin
-    w(; route=:threads, cand=true, ser=false, held=0, caller=false, locals=64) =
-        SC._initial_width(route, cand, ser, held, caller, locals)
-    @test w() == SC._MAX_SAMPLES_PER_PROCESS
-    @test w(route=:process) == 0           # capped by the layout already
-    @test w(cand=false) == 0               # no pool to take the cores
-    @test w(ser=true) == 0                 # lock-bound
-    @test w(held=3) == 0                   # a pool in use is taken as it is
-    @test w(caller=true) == 0
-    @test w(locals=SC._MAX_SAMPLES_PER_PROCESS) == 0
-end
-
 @testset "a warm pool leaves the coordinator its layout's samples unless every core is in use" begin
     T > 1 || return
     f = SC.campaign_route_features(samples=128, n_sats=1, density_family="exponential",

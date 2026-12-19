@@ -43,6 +43,89 @@ function continuous_laser_fixture!(derivative, state, parameters, time)
     return nothing
 end
 
+# `n` spacecraft in the layout of the GVE example, scaled up: spacecraft 1 in a
+# lower orbit, linked to every other, so it sums many edges, and each further pair
+# (3, 4), (5, 6), ... linked too, so the scheduler's matching selects several links.
+# `effectors(planet)` is the dynamics stack and `link_for(edge)` the kind of each
+# edge, numbered in registration order.
+function hub_configuration(n; duration=20.0, effectors=planet -> (InverseSquaredGravityModel(),),
+                           link_for=edge -> LaserMomentumLink(power_w=1_000.0 * (1 + edge % 3), magnification=100.0,
+                               range_m=5e6))
+    planet = make_no_gram_planet(:earth)
+    spacecraft = map(1:n) do index
+        bus = Link(root=true, m=index == 1 ? 227.0 : 454.0 - 10 * index)
+        phase = index == 1 ? 0.0 : 0.018 * (iseven(index) ? 1 : -1) * (1 + index / 8)
+        SpacecraftModel(root=bus, links=[bus], inertia_tensor=bus.inertia, id=index, n_terminal=n,
+            initial_condition=InitialCondition(a=planet.Rp_e + (index == 1 ? 1000e3 : 1050e3), ν=rad2deg(phase)))
+    end
+    model = InterlinkModel()
+    edge = 0
+    for partner in 2:n
+        register_link!(model, spacecraft, (1, partner), (partner, 1), link_for(edge += 1))
+    end
+    for first in 3:2:n-1
+        register_link!(model, spacecraft, (first, 2), (first + 1, 2), link_for(edge += 1))
+    end
+    return SimulationConfiguration(
+        simulation_settings=SimulationSettings(results=false, generate_plots=false),
+        mission_configuration=MissionConfiguration(mission_type=MissionTime, mission_time=duration,
+            orientation_sim=false, data_rate=10.0),
+        environment_model=make_no_gram_environment(planet=planet),
+        dynamics_model=DynamicsModel(spacecraft, effectors(planet)),
+        guidance_model=GuidanceModel((), Float64[]),
+        navigation_model=NavigationModel((), Float64[]),
+        control_model=ControlModel((), Float64[]),
+        initial_time=InitialTime(),
+        integration_tolerances=IntegrationTolerances(reltol_orbit=1e-9, abstol_orbit=1e-11, dt_max_orbit=10.0),
+        solver_config=SM.SolverConfig(solver_mode=:tsit5),
+        interlink_model=model,
+        scheduling_policy_model=SemimajorAxisRatePolicy())
+end
+
+# A link kind of a user's: the laser momentum force, and a record of the threads
+# that evaluated it. `Declared` says whether it declares `PerSpacecraft`.
+struct ProbeLink{Declared} <: SM.AbstractInterlink
+    laser::LaserMomentumLink
+    threads_seen::Vector{Bool}
+end
+ProbeLink{D}() where {D} = ProbeLink{D}(LaserMomentumLink(power_w=1_000.0, magnification=100.0, range_m=5e6),
+    fill(false, Threads.maxthreadid()))
+SpaceAGORA.link_range_m(link::ProbeLink) = link.laser.range_m
+function SpaceAGORA.link_force(link::ProbeLink, a, b, ctx)
+    link.threads_seen[Threads.threadid()] = true
+    return SpaceAGORA.link_force(link.laser, a, b, ctx)
+end
+SM.SimulationCallbacks.concurrency(::ProbeLink{true}) = SM.SimulationCallbacks.PerSpacecraft()
+threads_used(link) = count(link.threads_seen)
+
+# A beam model of a user's, which is not known to be pure.
+struct OwnBeam <: SM.AbstractLaserBeam end
+SM.beam_force_factor(::OwnBeam, link, terminal_a, terminal_b, distance_m) = 1.0
+
+# The run's route is fixed when it starts, so each route is a run made under its own forced plan.
+run_on_route(args, rhs_mode) = SpaceAGORA.ParallelProfiles.with_forced_plan(; rhs_mode, rhs_width=4, trial=false) do
+    run_simulation(args; return_solution=true)
+end
+
+# One derivative evaluation of the final state of a finished run on the route it ran
+# on, with every link active, with the interlink term folded into the route or not,
+# and spacecraft `inactive` (if any) switched off.
+function evaluate_rhs(solution; folded, inactive=0)
+    p, u = solution.prob.p, solution.u[end]
+    du = zero(u)
+    was_active, was_selected = copy(p.is_active), copy(p.args.interlink_model.graph.active)
+    inactive == 0 || (p.is_active[inactive] = false)
+    fill!(p.args.interlink_model.graph.active, true)
+    p.shared_buffers.interlink_per_spacecraft[] = folded
+    try
+        SE._spacecraft_dynamics_dispatch!(du, u, p, solution.t[end])
+    finally
+        p.is_active .= was_active
+        p.args.interlink_model.graph.active .= was_selected
+    end
+    return du
+end
+
 function with_settings(args; overrides...)
     settings = args.simulation_settings
     names = fieldnames(typeof(settings))
@@ -400,6 +483,78 @@ withenv_plan("SPACEAGORA_RHS_CALIBRATE" => "off", "SPACEAGORA_RHS_IDENTIFY" => "
         first_history = [(sample.time, copy(sample.active)) for sample in args.interlink_model.history]
         run_simulation(args; isolate_state=false)
         @test first_history == [(sample.time, sample.active) for sample in args.interlink_model.history]
+    end
+
+    @testset "Threaded interlink pass equals the serial one bit for bit" begin
+        # One spacecraft per worker, so this small constellation takes the flat route's threaded paths.
+        withenv("SPACEAGORA_HARMONICS_FLAT_MIN_SATS_PER_WORKER" => "1") do
+            gravity_file = joinpath(pkgdir(SpaceAGORA), "data", "planets", "gravity", "EarthGGM05C.csv")
+            # The three flat paths: batchable effectors only, a harmonics pre-pass that carries the
+            # assembly, and the generic assembly region.
+            stacks = ("batchable only" => planet -> (InverseSquaredGravityModel(),),
+                "harmonics pre-pass" => planet -> (InverseSquaredGravityModel(), GravitationalHarmonicsModel(4, 4, gravity_file, planet)),
+                "generic assembly" => planet -> (InverseSquaredGravityModel(gravity_gradient=true),))
+            beam = GaussianBeam(1.55e-6, 0.05, 0.1)
+            kinds = ("laser momentum" => edge -> LaserMomentumLink(power_w=1_000.0 * (1 + edge % 3),
+                    magnification=100.0, range_m=5e6),
+                "laser beam" => edge -> LaserBeamLink(power_w=1_000.0 * (1 + edge % 3), magnification=100.0,
+                    range_m=5e6, beam=edge % 2 == 0 ? beam : nothing))
+            for (stack_name, effectors) in stacks, (kind_name, link_for) in kinds
+                @testset "$stack_name, $kind_name" begin
+                    args = hub_configuration(16; duration=10.0, effectors, link_for)
+                    serial = run_on_route(args, :serial)
+                    @test any(!iszero(sc.interlink_delta_sma) for sc in serial.u[end].sc)
+                    for rhs_mode in (:satellite_batch, :flat_constellation_effector_queue)
+                        threaded = run_on_route(args, rhs_mode)
+                        @test state_bits(threaded.u[end]) == state_bits(serial.u[end])
+                        # The same derivative with the pass folded in and as the serial loop after the
+                        # route, and with a spacecraft switched off.
+                        for inactive in (0, 5)
+                            reference = evaluate_rhs(threaded; folded=false, inactive)
+                            @test state_bits(evaluate_rhs(threaded; folded=true, inactive)) == state_bits(reference)
+                            @test any(!iszero, reference.sc[1].interlink_dv)
+                            inactive == 0 || @test iszero(reference.sc[inactive].interlink_dv)
+                        end
+                    end
+                end
+            end
+        end
+    end
+
+    @testset "Only declared link kinds run the interlink pass on workers" begin
+        withenv("SPACEAGORA_HARMONICS_FLAT_MIN_SATS_PER_WORKER" => "1") do
+            function pass_on_route(declared, rhs_mode)
+                link = ProbeLink{declared}() # one link, so one record, on every edge
+                args = hub_configuration(16; duration=2.0, link_for=_ -> link)
+                solution = run_on_route(args, rhs_mode)
+                # The run holds a copy of the link, so read the record from the run.
+                run_link = solution.prob.p.args.interlink_model.graph.edge_properties[1]
+                folded = solution.prob.p.shared_buffers.interlink_per_spacecraft[]
+                fill!(run_link.threads_seen, false)
+                du = evaluate_rhs(solution; folded)
+                threads = threads_used(run_link)
+                serial = evaluate_rhs(run_on_route(args, :serial); folded=false)
+                return (; folded, threads, same=state_bits(du) == state_bits(serial))
+            end
+            for rhs_mode in (:satellite_batch, :flat_constellation_effector_queue)
+                undeclared = pass_on_route(false, rhs_mode)
+                @test !undeclared.folded && undeclared.threads == 1 && undeclared.same
+                declared = pass_on_route(true, rhs_mode)
+                @test declared.folded && declared.same
+                Threads.nthreads() > 1 && @test declared.threads > 1
+            end
+        end
+        concurrency = SM.SimulationCallbacks.concurrency
+        PerSpacecraft = SM.SimulationCallbacks.PerSpacecraft
+        laser = LaserMomentumLink(power_w=1.0, magnification=1.0, range_m=1e6)
+        @test all(link -> concurrency(link) isa PerSpacecraft, (laser, LaserBeamLink(power_w=1.0, magnification=1.0, range_m=1e6),
+            LaserBeamLink(power_w=1.0, magnification=1.0, range_m=1e6, beam=GaussianBeam(1.55e-6, 0.05, 0.1))))
+        @test concurrency(LaserBeamLink(power_w=1.0, magnification=1.0, range_m=1e6, beam=OwnBeam())) isa SM.SimulationCallbacks.Serial
+        model(links...) = hub_configuration(length(links) + 1; link_for=edge -> links[edge]).interlink_model
+        @test SE._interlink_per_spacecraft(model(laser, laser))
+        @test !SE._interlink_per_spacecraft(model(laser, ProbeLink{false}()))
+        @test SE._interlink_per_spacecraft(model(laser, ProbeLink{true}()))
+        @test !SE._interlink_per_spacecraft(nothing)
     end
 
     @testset "Results, checkpoint continuation and invalid combinations" begin

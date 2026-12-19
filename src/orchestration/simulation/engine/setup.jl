@@ -696,6 +696,20 @@ _CB.concurrency(::SimulationModel.SolarRadiationPressureModel) = _CB.PerSpacecra
 _CB.concurrency(::SimulationModel.AerodynamicCoefficientfM) = _CB.PerSpacecraft(writes=(:aero_cache,))
 _CB.concurrency(::SimulationModel.AerodynamicCoefficientMeshSurrogate) = _CB.PerSpacecraft(writes=(:aero_cache,))
 
+# Interlink kinds that may run the interlink pass on workers
+# (`_interlink_per_spacecraft`). Their `interlink_wrench` is a pure function of
+# the two endpoint samples and the link's own immutable fields: it never reads
+# another spacecraft's derivative or writes shared state, so spacecraft i's
+# sum is the same on any worker. A user's kind stays `Serial` until it declares
+# the same. A beam model of a user's is not known to be pure either, so only
+# no beam and the built-in `GaussianBeam` are declared.
+_CB.concurrency(::SimulationModel.LaserMomentumLink) = _CB.PerSpacecraft()
+_CB.concurrency(::SimulationModel.LaserBeamLink{Nothing}) = _CB.PerSpacecraft()
+_CB.concurrency(::SimulationModel.LaserBeamLink{<:SimulationModel.GaussianBeam}) = _CB.PerSpacecraft()
+# Power and data links keep the default `link_force`, a constant zero.
+_CB.concurrency(::SimulationModel.PowerBeamLink) = _CB.PerSpacecraft()
+_CB.concurrency(::SimulationModel.DataLink) = _CB.PerSpacecraft()
+
 # Tuple-specialized `all` and `count` rather than a `for` loop: iterating a
 # heterogeneous tuple in a loop does not infer and boxed the tuple per call.
 # (Past 32 effectors Base stops specializing on tuples, as the loop did.)
@@ -2975,6 +2989,7 @@ function _prepare_run_ephemerides!(args, p)
 end
 
 function _prepare_run_execution_policy!(p, u_start, args)
+    p.shared_buffers.interlink_per_spacecraft[] = _interlink_per_spacecraft(args.interlink_model)
     # Contact owns mutable native scratch and always uses its pinned serial plan.
     p.shared_buffers.contact_runtime[] === nothing || return nothing
     # Auto-calibration: time candidate execution plans before the solve and pin the

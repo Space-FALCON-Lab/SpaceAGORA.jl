@@ -2839,6 +2839,7 @@ function _spacecraft_dynamics_flat_constellation_effector_queue!(
     plan;
     rhs_kind::Symbol,
     partition::Union{Nothing, Symbol}=nothing,
+    interlink=nothing,
 )
     sc_state = u.sc
     sc_du = du.sc
@@ -2900,6 +2901,9 @@ function _spacecraft_dynamics_flat_constellation_effector_queue!(
     #
     # The prefilled samples stay marked valid through the assembly, whose heat
     # rates read the same atmosphere the effectors did.
+    #
+    # `interlink`, when given (`_interlink_fold_pass`), adds spacecraft i's
+    # interlink term right after its assembly, in the same worker.
     try
         if partition === nothing && any(p.is_active) && _rhs_finish_rides_prepass(dynamic_effectors)
             num_sats = length(sc_state)
@@ -2914,7 +2918,7 @@ function _spacecraft_dynamics_flat_constellation_effector_queue!(
             # state concretely typed. The scratch buffers are read per slice
             # because the pre-pass sizes them.
             fused = Ref((; p, t, dynamic_effectors, sc_du, sc_state, du_data, u_data, spacecraft,
-                debug_control, direct_stride, rhs_kind, num_sats))
+                debug_control, direct_stride, rhs_kind, num_sats, interlink))
             finish_slice! = (item_start, item_end, n_items) -> begin
                 c = fused[]
                 # `slice_totals`, not `totals`: the unfused branch below assigns
@@ -2932,6 +2936,7 @@ function _spacecraft_dynamics_flat_constellation_effector_queue!(
                         c.sc_du, c.sc_state, c.du_data, c.u_data, c.p, c.t, slice_totals, c.spacecraft,
                         c.debug_control, c.direct_stride, c.rhs_kind, i,
                     )
+                    _apply_interlink_to_spacecraft!(c.interlink, c.p, i)
                 end
                 return nothing
             end
@@ -2941,7 +2946,7 @@ function _spacecraft_dynamics_flat_constellation_effector_queue!(
         elseif partition === nothing && _rhs_batchable_only(dynamic_effectors)
             _spacecraft_dynamics_flat_batchable_only!(
                 sc_du, sc_state, du_data, u_data, p, t, plan, dynamic_effectors, spacecraft,
-                debug_control, direct_stride, rhs_kind,
+                debug_control, direct_stride, rhs_kind, interlink,
             )
         else
             _accumulate_dynamic_effectors_flat_batch!(sc_state, p, t, dynamic_effectors, plan; partition=partition)
@@ -2954,6 +2959,7 @@ function _spacecraft_dynamics_flat_constellation_effector_queue!(
                         sc_du, sc_state, du_data, u_data, p, t, totals, spacecraft,
                         debug_control, direct_stride, rhs_kind, i,
                     )
+                    _apply_interlink_to_spacecraft!(interlink, p, i)
                 end
             end
         end
@@ -2978,7 +2984,7 @@ end
 # same statements, in the same effector order, run per spacecraft.
 function _spacecraft_dynamics_flat_batchable_only!(
     sc_du, sc_state, du_data, u_data, p, t::Float64, plan, dynamic_effectors::Tuple, spacecraft,
-    debug_control, direct_stride::Int, rhs_kind::Symbol,
+    debug_control, direct_stride::Int, rhs_kind::Symbol, interlink=nothing,
 )::Nothing
     num_sats = length(sc_state)
     shared_buffers = p.shared_buffers
@@ -2999,6 +3005,7 @@ function _spacecraft_dynamics_flat_batchable_only!(
                 sc_du, sc_state, du_data, u_data, p, t, totals, spacecraft,
                 debug_control, direct_stride, rhs_kind, i,
             )
+            _apply_interlink_to_spacecraft!(interlink, p, i)
         end
     end
     return nothing
@@ -3858,28 +3865,72 @@ end
 # spacecraft whose links apply no torque keeps its `ω̇` as it is.
 _apply_interlink_rhs!(derivative, state, parameters) = _apply_interlink_rhs!(derivative, state, parameters, NaN)
 function _apply_interlink_rhs!(derivative, state, parameters, t)
-    model = parameters.args.interlink_model
-    model === nothing && return nothing
-    planet = parameters.args.environment_model.planet
-    mu = planet.μ
-    spacecraft = parameters.args.dynamics_model.spacecraft
-    context = SimulationModel.LinkContext(time_s=Float64(t), planet=planet)
-    planet_frame = SimulationModel.SimulationCallbacks._station_planet_frame(parameters, t)
+    pass = _interlink_pass(derivative, state, parameters, t)
+    pass === nothing && return nothing
     for satellite in eachindex(state.sc)
-        parameters.is_active[satellite] || continue
-        current = state.sc[satellite]
-        current_derivative = derivative.sc[satellite]
-        force, torque, turned = SimulationModel.InterLinkModels.interlink_wrench_on_spacecraft(model, state, satellite;
-            is_active=parameters.is_active, spacecraft, context, planet_frame)
-        acceleration = force / current.mass
-        current_derivative.vel .+= acceleration
-        current_derivative.interlink_dv .= acceleration
-        semimajor_axis = inv(2 / norm(current.pos) - dot(current.vel, current.vel) / mu)
-        current_derivative.interlink_delta_sma = 2 * semimajor_axis^2 / mu * dot(current.vel, force) / current.mass
-        turned && _apply_interlink_torque!(current_derivative, parameters.args, spacecraft[satellite], satellite, torque)
+        _apply_interlink_to_spacecraft!(pass, parameters, satellite)
     end
     return nothing
 end
+
+# What every spacecraft's interlink term shares in one RHS call. It is built
+# serially, before any worker starts: the station frame it holds comes from
+# SPICE-backed caches that workers must not fill concurrently.
+struct _InterlinkPass{D, U, M, S, C, F}
+    derivative::D
+    state::U
+    model::M
+    mu::Float64
+    spacecraft::S
+    context::C
+    planet_frame::F
+end
+
+function _interlink_pass(derivative, state, parameters, t)
+    model = parameters.args.interlink_model
+    model === nothing && return nothing
+    planet = parameters.args.environment_model.planet
+    return _InterlinkPass(derivative, state, model, Float64(planet.μ), parameters.args.dynamics_model.spacecraft,
+        SimulationModel.LinkContext(time_s=Float64(t), planet=planet),
+        SimulationModel.SimulationCallbacks._station_planet_frame(parameters, t))
+end
+
+# The pass for a route that adds each spacecraft's interlink term inside the
+# per-spacecraft work it already runs, or `nothing` when the pass stays a serial
+# loop after it. Folding is sound when every link kind declares `PerSpacecraft`
+# (checked once per solve, `_interlink_per_spacecraft`): an edge then reads only
+# the state `u` and the pass writes only its own spacecraft's derivative, which
+# the route has completed by then. It adds nothing to a region's cost beyond
+# the edges, where a region of its own costs a fork-join wake.
+@inline _interlink_fold_pass(derivative, state, parameters, t) =
+    parameters.shared_buffers.interlink_per_spacecraft[] ? _interlink_pass(derivative, state, parameters, t) : nothing
+
+# A user-defined link kind is `Serial` until it declares otherwise, so one such
+# link keeps the whole pass serial.
+function _interlink_per_spacecraft(model)::Bool
+    model === nothing && return false
+    return all(link -> SimulationModel.SimulationCallbacks.concurrency(link) isa SimulationModel.SimulationCallbacks.PerSpacecraft,
+        model.graph.edge_properties)
+end
+
+# Spacecraft `satellite`'s edges, summed in their fixed order, added to its own
+# derivative; reads `state` only.
+function _apply_interlink_to_spacecraft!(pass::_InterlinkPass, parameters, satellite::Int)
+    parameters.is_active[satellite] || return nothing
+    current = pass.state.sc[satellite]
+    current_derivative = pass.derivative.sc[satellite]
+    force, torque, turned = SimulationModel.InterLinkModels.interlink_wrench_on_spacecraft(pass.model, pass.state, satellite;
+        is_active=parameters.is_active, spacecraft=pass.spacecraft, context=pass.context, planet_frame=pass.planet_frame)
+    acceleration = force / current.mass
+    current_derivative.vel .+= acceleration
+    current_derivative.interlink_dv .= acceleration
+    semimajor_axis = inv(2 / norm(current.pos) - dot(current.vel, current.vel) / pass.mu)
+    current_derivative.interlink_delta_sma = 2 * semimajor_axis^2 / pass.mu * dot(current.vel, force) / current.mass
+    turned && _apply_interlink_torque!(current_derivative, parameters.args, pass.spacecraft[satellite], satellite, torque)
+    return nothing
+end
+
+@inline _apply_interlink_to_spacecraft!(::Nothing, parameters, satellite::Int) = nothing
 
 function _apply_interlink_torque!(current_derivative, args, spacecraft, satellite::Int, torque)
     args.mission_configuration.orientation_sim || throw(ArgumentError(
@@ -4087,8 +4138,10 @@ function _spacecraft_dynamics_dispatch!(du::AbstractVector, u::AbstractVector, p
     p.shared_buffers.current_time[] = t
     plan = _rhs_execution_plan(p.args, p, dynamic_effectors, length(spacecraft))
     if plan.mode == :flat_constellation_effector_queue
-        _spacecraft_dynamics_flat_constellation_effector_queue!(du, u, p, t, plan; rhs_kind=:full)
-        return _apply_interlink_rhs!(du, u, p, t)
+        interlink = _interlink_fold_pass(du, u, p, t)
+        _spacecraft_dynamics_flat_constellation_effector_queue!(du, u, p, t, plan; rhs_kind=:full, interlink)
+        interlink === nothing && _apply_interlink_rhs!(du, u, p, t)
+        return nothing
     end
     effector_decision = plan.effector_decision
     use_rhs_batch = plan.mode != :serial && _rhs_batch_parallel_enabled(p, length(spacecraft))
@@ -4096,11 +4149,15 @@ function _spacecraft_dynamics_dispatch!(du::AbstractVector, u::AbstractVector, p
         _prefill_shared_body_samples!(p, t, sc_state, dynamic_effectors)
     end
     atmosphere_prefilled = _density_service_prefill!(p, t, sc_state, dynamic_effectors)
+    # Only the threaded loop folds the interlink term in; the serial loop gains
+    # nothing from it.
+    interlink = use_rhs_batch ? _interlink_fold_pass(du, u, p, t) : nothing
     try
         if use_rhs_batch
             minbatch = _rhs_batch_minbatch(p, length(spacecraft))
             @batch minbatch=minbatch for i in eachindex(sc_state)
                 _spacecraft_full_rhs!(sc_du, sc_state, p, i, t, spacecraft, dynamic_effectors, effector_decision, debug_control)
+                _apply_interlink_to_spacecraft!(interlink, p, i)
             end
         else
             @inbounds for i in eachindex(sc_state)
@@ -4113,7 +4170,8 @@ function _spacecraft_dynamics_dispatch!(du::AbstractVector, u::AbstractVector, p
             p.shared_buffers.rhs_atmosphere_prefilled[] = false
         end
     end
-    _apply_interlink_rhs!(du, u, p, t)
+    interlink === nothing && _apply_interlink_rhs!(du, u, p, t)
+    return nothing
 end # function spacecraft_dynamics!
 
 # The per-satellite routes query the atmosphere inside each satellite's RHS, one

@@ -907,6 +907,24 @@ defines only those gives the same result, bit for bit.
   location has the torque the terminal's own recoil would have: the cross
   product of the location and the force, in the body frame.
 
+### Threading the interlink pass
+
+The right-hand side adds each spacecraft's interlink force to its own
+derivative. On a threaded route that addition runs on the workers that already
+assemble that spacecraft's derivative, but only when every kind in the run's
+model declares that it may:
+
+```julia
+SpaceAGORA.SimulationModel.SimulationCallbacks.concurrency(::PullLink) =
+    SpaceAGORA.SimulationModel.SimulationCallbacks.PerSpacecraft()
+```
+
+Declare it when `link_force` and `interlink_wrench` are pure functions of their
+arguments: they must not write shared state or depend on the order of calls.
+One undeclared kind keeps the whole pass serial. The result is the same, bit
+for bit, either way. `LaserMomentumLink`, `LaserBeamLink` (without a beam or
+with a `GaussianBeam`), `PowerBeamLink` and `DataLink` are declared.
+
 ### Supported scope
 
 Interlinks apply forces, and through `interlink_wrench` torques, to rigid

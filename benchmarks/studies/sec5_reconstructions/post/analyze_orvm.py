@@ -1,6 +1,6 @@
-"""Venus Express against ORVM (no Julia here; see amendment 1) (logs/vex_orvm_reference_preregistration_2026-10-10.md): scores, timing, position,
+"""Venus Express against ORVM (no Julia here; scored as preregistered before the run): scores, timing, position,
 per-pass drag. Run from this directory after the runs are in runs/<manifest>/ and reference/ is built.
-Needs scripts/orvm_at_times.jl (Julia, SPICE) for the position comparison."""
+Needs orvm_at_times.jl (this directory) (Julia, SPICE) for the position comparison."""
 import os, sys, json, numpy as np, pandas as pd
 
 H = os.path.abspath(sys.argv[1]) if len(sys.argv) > 1 else os.path.dirname(os.path.abspath(__file__))  # work dir holding runs/, reference/ and fig8_digitized.csv

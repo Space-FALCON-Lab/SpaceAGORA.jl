@@ -38,8 +38,9 @@ module NavigationHooks
 
     The calls for different spacecraft run one after another unless the
     effector's type is declared thread-safe
-    (`SimulationModel.SimulationCallbacks.gnc_model_threadsafe(::MyEffector) = true`,
-    the declaration control effectors share, also written `control_model_threadsafe`);
+    (`SimulationModel.SimulationCallbacks.concurrency(::MyEffector) = PerSpacecraft()`,
+    the declaration control effectors share; the older `gnc_model_threadsafe` and
+    `control_model_threadsafe` methods still work);
     then they may run at the same time on different threads, and state that several
     spacecraft share needs a lock.
     `SPACEAGORA_CONTROL_CALLBACK_ASSUME_THREADSAFE=1` also lets undeclared

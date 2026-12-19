@@ -208,6 +208,7 @@ default_weight = { other = 1.2 }
 "unit:simulation/atmospheric_phase_tests.jl" = 1.24
 "unit:simulation/callback_container_tests.jl" = 0.30
 "unit:simulation/callback_service_boundary_tests.jl" = 0.02
+"unit:simulation/concurrency_trait_tests.jl" = 0.10
 "unit:simulation/constellation_results_tests.jl" = 1.20
 "unit:simulation/control_readout_tests.jl" = 0.02
 "unit:simulation/density_epoch_tests.jl" = 0.30
@@ -469,6 +470,7 @@ grid = 1.00
 "unit:simulation/checkpoint_output_grid_tests.jl" = 0.20
 "unit:simulation/checkpoint_periodic_tick_tests.jl" = 0.80
 "unit:simulation/colored_fd_jacobian_tests.jl" = 0.64
+"unit:simulation/concurrency_trait_tests.jl" = 0.20
 "unit:simulation/constellation_results_tests.jl" = 2.07
 "unit:simulation/control_forecast_tests.jl" = 2.66
 "unit:simulation/control_readout_tests.jl" = 0.06

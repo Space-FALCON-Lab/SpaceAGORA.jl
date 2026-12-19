@@ -235,18 +235,72 @@ the look-ahead trajectory inside the callback body.
     return density_model_work_is_heavy(p.args.environment_model.density_model)
 end
 
-# Extend this for custom user density models as needed:
-# SimulationModel.SimulationCallbacks.density_model_threadsafe(::MyDensityModel) = true
-@inline density_model_threadsafe(::AbstractDensityModel)::Bool = false
-@inline density_model_threadsafe(::NoAtmosphereModel)::Bool = true
-@inline density_model_threadsafe(::EnvironmentModels.ExponentialAtmosphereModel)::Bool = true
-@inline density_model_threadsafe(::EnvironmentModels.PiecewiseExponentialAtmosphereModel)::Bool = true
-@inline density_model_threadsafe(::EnvironmentModels.PolynomialFitAtmosphereModel)::Bool = true
+"""
+    Concurrency
+
+Whether the calls of a per-spacecraft component (density model, navigation,
+guidance or control model, dynamic effector) for different spacecraft may run at
+the same time. `concurrency(component)` returns `Serial()` unless a method says
+otherwise.
+
+`PerSpacecraft(; reads=(), writes=())` is the declaration "the call for
+spacecraft `i` writes only index `i` of anything the spacecraft share and only
+reads the rest". `reads` and `writes` name the shared resources the call
+touches, so the engine can apply rules a yes/no cannot express:
+
+- `:density` in `reads`: the call queries the run's density model, so the
+  component stays serial in a run whose density model depends on query order.
+- `:aero_cache` in `writes`: the call fills the shared per-spacecraft
+  aerodynamic cache, so a run may thread only a stack with one such writer.
+
+Declare a model of your own with
+
+    SimulationModel.SimulationCallbacks.concurrency(::MyModel) = PerSpacecraft()
+
+The call must not write state shared between spacecraft (guard that with a lock)
+or depend on the order of calls.
+"""
+abstract type Concurrency end
+struct Serial <: Concurrency end
+struct PerSpacecraft{R<:Tuple,W<:Tuple} <: Concurrency
+    reads::R
+    writes::W
+end
+PerSpacecraft(; reads::Tuple=(), writes::Tuple=()) = PerSpacecraft(reads, writes)
+
+concurrency(::Any) = Serial()
+@inline _concurrency_reads(::Serial) = ()
+@inline _concurrency_reads(c::PerSpacecraft) = c.reads
+@inline _concurrency_writes(::Serial) = ()
+@inline _concurrency_writes(c::PerSpacecraft) = c.writes
+
+@inline writes_resource(component, resource::Symbol)::Bool =
+    resource in _concurrency_writes(concurrency(component))
+
+# `group_safe` is the answer of the component group's own query
+# (`gnc_model_threadsafe`), which users can still override. On top of it, a
+# component that reads the density model stays serial in a run whose density
+# queries depend on their order. `p.args` is read only for such a component:
+# the decision is also taken with `p === nothing` for components that do not.
+@inline function _may_thread(component, p, group_safe::Bool)::Bool
+    group_safe || return false
+    return !(:density in _concurrency_reads(concurrency(component)) &&
+             _run_density_history_dependent(p.args))
+end
+
+# The per-group queries are the original declarations, kept so existing
+# `density_model_threadsafe(::MyModel) = true` methods keep working. Declare
+# new models through `concurrency` instead.
+@inline density_model_threadsafe(model)::Bool = concurrency(model) isa PerSpacecraft
+concurrency(::NoAtmosphereModel) = PerSpacecraft()
+concurrency(::EnvironmentModels.ExponentialAtmosphereModel) = PerSpacecraft()
+concurrency(::EnvironmentModels.PiecewiseExponentialAtmosphereModel) = PerSpacecraft()
+concurrency(::EnvironmentModels.PolynomialFitAtmosphereModel) = PerSpacecraft()
 # Owned native-free snapshots (grid and near-surface) are shared read-only during evaluation.
-@inline density_model_threadsafe(::EnvironmentModels._NativeFreeSnapshotModel)::Bool = true
+concurrency(::EnvironmentModels._NativeFreeSnapshotModel) = PerSpacecraft()
 # GRAM C-wrapper calls are serialized inside getDensity via RuntimeServices.GRAM_LOCK.
-@inline density_model_threadsafe(::EnvironmentModels.GRAMAtmosphereModel)::Bool = true
-@inline density_model_threadsafe(::EnvironmentModels.GRAMAtmosphereModelSurrogate)::Bool = true
+concurrency(::EnvironmentModels.GRAMAtmosphereModel) = PerSpacecraft()
+concurrency(::EnvironmentModels.GRAMAtmosphereModelSurrogate) = PerSpacecraft()
 
 @inline _is_gram_density_model(model)::Bool =
     model isa EnvironmentModels.GRAMAtmosphereModel ||
@@ -455,36 +509,31 @@ end
 end
 
 # Whether the periodic ticks of `model` (navigation, guidance or control) for
-# different spacecraft may run at the same time. Extend this for custom models:
-# SimulationModel.SimulationCallbacks.gnc_model_threadsafe(::MyModel) = true
-# `control_model_threadsafe` is its former name for control models, kept so
-# existing declarations still apply.
-@inline gnc_model_threadsafe(::Any)::Bool = false
+# different spacecraft may run at the same time. Declare custom models with
+# `concurrency(::MyModel) = PerSpacecraft()`. `gnc_model_threadsafe` is the
+# original declaration and `control_model_threadsafe` its former name for
+# control models; both are kept so existing declarations still apply.
+@inline gnc_model_threadsafe(model)::Bool = concurrency(model) isa PerSpacecraft
 const control_model_threadsafe = gnc_model_threadsafe
-@inline gnc_model_threadsafe(::BaseThrusterModel)::Bool = true
+concurrency(::BaseThrusterModel) = PerSpacecraft()
 
 # The energy-depletion tick of spacecraft `i` writes only index `i` of the run's
 # `AerobrakingEnergyDepletionState` (every flag vector is a byte-addressed
 # `Vector{Bool}`, never a `BitVector`), only the links of spacecraft `i`, and
 # reads the shared config. Its scratch is task-local, its SPICE and native GRAM
 # calls are locked, and its frame lookups read the run's tables. What it cannot
-# take is a density model whose answers depend on query order, so
-# `_gnc_model_reads_density` lets the decision below keep such a run serial.
-@inline gnc_model_threadsafe(::_simulation_model_module.AerobrakingEnergyDepletionControlModel)::Bool = true
+# take is a density model whose answers depend on query order, hence
+# `reads=(:density,)`.
+concurrency(::_simulation_model_module.AerobrakingEnergyDepletionControlModel) =
+    PerSpacecraft(reads=(:density,))
 
 # The guidance tick is the same kernel family on the same state: it writes only
 # index `i` of `AerobrakingEnergyDepletionState` (including its
 # `targeting_diagnostics` slot), borrows a call-scoped prediction context, and
 # allocates its heat-load buffers per call (task-local once SpaceAGORAEDG #26
 # lands), so no buffer is shared between spacecraft.
-@inline gnc_model_threadsafe(::_simulation_model_module.AerobrakingEnergyDepletionGuidanceModel)::Bool = true
-
-# Whether the model's tick queries the run's density model, so that a
-# history-dependent model (`_run_density_history_dependent`) makes the order of
-# the ticks visible in the results.
-@inline _gnc_model_reads_density(::Any)::Bool = false
-@inline _gnc_model_reads_density(::_simulation_model_module.AerobrakingEnergyDepletionControlModel)::Bool = true
-@inline _gnc_model_reads_density(::_simulation_model_module.AerobrakingEnergyDepletionGuidanceModel)::Bool = true
+concurrency(::_simulation_model_module.AerobrakingEnergyDepletionGuidanceModel) =
+    PerSpacecraft(reads=(:density,))
 
 # The decision for a navigation, guidance or control tick over `num_sats`
 # spacecraft. All three share the control settings and policy source.
@@ -495,8 +544,7 @@ const control_model_threadsafe = gnc_model_threadsafe
     outer_active = penv === nothing ? _callback_outer_parallel_hint() : penv.outer_parallel_active
     allow_with_outer = env.control_allow_with_outer
 
-    model_threadsafe = gnc_model_threadsafe(model) &&
-        !(_gnc_model_reads_density(model) && _run_density_history_dependent(p.args))
+    model_threadsafe = _may_thread(model, p, gnc_model_threadsafe(model))
     if !model_threadsafe && !env.control_assume_threadsafe
         return (use_threads=false, allotment=1, mode=mode, policy_applied=false)
     end

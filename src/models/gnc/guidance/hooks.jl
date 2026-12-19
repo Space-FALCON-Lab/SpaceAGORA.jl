@@ -85,6 +85,15 @@ module GuidanceHooks
     exits do not force extra guidance ticks; a tick pending at resume is taken
     once on the retained clock.
 
+    The calls for different spacecraft run one after another unless the
+    effector's type is declared thread-safe
+    (`SimulationModel.SimulationCallbacks.gnc_model_threadsafe(::MyEffector) = true`,
+    the declaration control effectors share, also written `control_model_threadsafe`);
+    then they may run at the same time on different threads, and state that several
+    spacecraft share needs a lock.
+    `SPACEAGORA_CONTROL_CALLBACK_ASSUME_THREADSAFE=1` also lets undeclared
+    models' calls run at the same time; it is meant for experiments.
+
     Before integration starts, `run_simulation` checks that every guidance
     effector has a method of this function for these arguments and stops with
     an `ArgumentError` naming the effector otherwise.

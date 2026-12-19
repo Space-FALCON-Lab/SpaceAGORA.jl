@@ -148,6 +148,22 @@ SpaceAGORA.control_wrench(::ThreadedCtl, x::StateSample, p, t::Float64) = (ZERO3
 SpaceAGORA.spacecraft_scope(m::ThreadedCtl) = m.scope
 CB.control_model_threadsafe(::ThreadedCtl) = true
 
+# Guidance and navigation models whose ticks record the thread they ran on, one
+# declared thread-safe and one not.
+for (T, Abstract, tick, safe) in ((:ThreadedGd, :AbstractGuidanceModel, :update_guidance!, true),
+                                  (:SerialGd, :AbstractGuidanceModel, :update_guidance!, false),
+                                  (:ThreadedNav, :AbstractNavigationModel, :update_navigation!, true))
+    @eval begin
+        struct $T <: $Abstract
+            threads::Vector{Int}
+        end
+        $T(n::Int) = $T(zeros(Int, n))
+        # The sleep lets the other workers take the remaining spacecraft.
+        SpaceAGORA.$tick(m::$T, u, p, t::Float64, i::Int) = (sleep(0.002); m.threads[i] = Threads.threadid(); nothing)
+        $safe && (CB.gnc_model_threadsafe(::$T) = true)
+    end
+end
+
 const PLANET = SM.make_no_gram_planet(:earth)
 
 # `n` spacecraft, each declaring `per_spacecraft` (a guidance, navigation and
@@ -361,6 +377,24 @@ end
             probe, p = ReadCountCtl(scope, nothing, 0), (is_active=active,)
             @test CB._ticks_any(probe, p, 3) == any(i -> active[i], CB._tick_positions(scope, 3))
             @test ticks_any_bytes(probe, p, 3) == 0
+        end
+    end
+
+    @testset "guidance and navigation ticks thread on the control declaration" begin
+        @test CB.control_model_threadsafe === CB.gnc_model_threadsafe
+        ran_on = Dict{Symbol, Vector{Int}}()
+        for (name, model, kind) in ((:threaded_gd, ThreadedGd(6), :guidance), (:serial_gd, SerialGd(6), :guidance),
+                                    (:threaded_nav, ThreadedNav(6), :navigation))
+            withenv_plan("SPACEAGORA_CONTROL_CALLBACK_THREAD_THRESHOLD" => "2"; control=:on) do
+                run_simulation(scale_args(6; mission_time=1.5, NamedTuple{(kind,)}(((model,),))...); isolate_state=false)
+            end
+            ran_on[name] = model.threads
+            @test all(>(0), model.threads)                      # every spacecraft ticked
+        end
+        @test length(unique(ran_on[:serial_gd])) == 1
+        if Threads.nthreads() > 1
+            @test length(unique(ran_on[:threaded_gd])) > 1
+            @test length(unique(ran_on[:threaded_nav])) > 1
         end
     end
 

@@ -625,9 +625,15 @@ end
     for floor in (nothing, "1")
         @test :rhs_flat_reduce ∉ opened_regions(harmonics, floor)
     end
-    unfused = (InverseSquaredGravityModel(),)
+    # A queue-only effector (gravity gradient) keeps the reduction a region of its own.
+    unfused = (InverseSquaredGravityModel(), InverseSquaredGravityModel(gravity_gradient=true))
     @test :rhs_flat_reduce ∉ opened_regions(unfused, nothing)
-    @test :rhs_flat_reduce ∈ opened_regions(unfused, "1")
+    Threads.nthreads() > 1 && @test :rhs_flat_reduce ∈ opened_regions(unfused, "1")
+    # Batchable effectors alone reduce inside the assembly region, floor or not.
+    batchable_only = (InverseSquaredGravityModel(),)
+    for floor in (nothing, "1")
+        @test :rhs_flat_reduce ∉ opened_regions(batchable_only, floor)
+    end
     SpaceAGORA.SimulationModel.ParallelPolicy._destroy_persistent_foreach_scope!(
         SpaceAGORA.SimulationModel.ParallelPolicy._active_policy_scope_id())
 end
@@ -1157,4 +1163,104 @@ end
         Threads.nthreads() > 1 && @test (:rhs_assembly in _rhsda_channel_sources()) == !spin
     end
     RHSDA_PP._destroy_persistent_foreach_scope!(RHSDA_PP._active_policy_scope_id())
+end
+
+# The batchable effectors (SRP, N-body, inverse-square) fill their slots inside
+# a parallel region that is already open -- the first pre-pass, or the assembly
+# region for a stack of nothing else -- not in a serial sweep before it, which
+# capped the speedup at any thread count.
+#
+# The seam: a plan that records the batchable slots whenever the RHS reads its
+# `allotment`. Every dispatch reads the allotment on the calling thread right
+# before it opens a region, so a nonzero slot at the first read after the
+# scratch is sized means a serial sweep wrote it ahead of the first region. (A correct result alone cannot tell the routes
+# apart: both fill the same slots.)
+struct BatchableSlotSpyPlan{P, F}
+    plan::P
+    probe::F
+end
+Base.propertynames(s::BatchableSlotSpyPlan) = propertynames(getfield(s, :plan))
+function Base.getproperty(s::BatchableSlotSpyPlan, name::Symbol)
+    name === :allotment && getfield(s, :probe)()
+    return getproperty(getfield(s, :plan), name)
+end
+
+const RHSDA_BATCHABLE_PLAN = (
+    mode=:flat_constellation_effector_queue, allotment=max(2, Threads.nthreads()),
+    scheduler=:static, dominant_axis=:flat_effector, policy_applied=false,
+    effector_decision=(use_threads=false, allotment=1, mode=:off, policy_applied=false),
+)
+
+function _rhsda_batchable_stacks()
+    planet = Earth()
+    gravity_file = joinpath(normpath(joinpath(@__DIR__, "..", "..", "..")),
+        "data", "planets", "gravity", "EarthGGM05C.csv")
+    harmonics = GravitationalHarmonicsModel(6, 6, gravity_file, planet)
+    return planet, (
+        ("harmonics + J2", (harmonics, InverseSquaredJ2GravityModel())),
+        ("drag + harmonics + J2", (AerodynamicCoefficientfM(), harmonics, InverseSquaredJ2GravityModel())),
+        ("drag + J2", (AerodynamicCoefficientfM(), InverseSquaredJ2GravityModel())),
+        ("J2 + inverse square", (InverseSquaredJ2GravityModel(), InverseSquaredGravityModel())),
+    )
+end
+
+function _rhsda_batchable_params(args, n, inactive)
+    p = ODEParams(n_sats=n, args=args)
+    RHSDA_SE._initialize_save_cache_buffers!(p)
+    p.is_active .= true
+    p.is_active[inactive] .= false
+    return p
+end
+
+@testset "Batchable slots are written inside a pre-pass or assembly region, not by a serial sweep" begin
+    planet, stacks = _rhsda_batchable_stacks()
+    n = 37
+    for (label, effectors) in stacks
+        args = _rhs_direct_assembly_config(n_sats=n, effectors=effectors, planet=planet,
+            density_model=ExponentialAtmosphereModel(planet))
+        u = RHSDA_SE.build_initial_conditions(args)
+        p = _rhsda_batchable_params(args, n, [1, 9, 37])
+        batchable = findall(e -> e isa InverseSquaredJ2GravityModel || e isa InverseSquaredGravityModel, effectors)
+        seen = Float64[]
+        probe = () -> begin
+            slots = p.shared_buffers.rhs_flat_effector_partials[]
+            # Before the call sizes the scratch there is nothing to have written.
+            size(slots, 3) >= n && push!(seen, sum(abs, view(slots, 1:3, batchable, 1:n)))
+        end
+        RHSDA_SE._spacecraft_dynamics_flat_constellation_effector_queue!(
+            fill!(zero(u), 99.0), u, p, 30.0, BatchableSlotSpyPlan(RHSDA_BATCHABLE_PLAN, probe); rhs_kind=:full)
+        # Later reads follow regions that legitimately wrote them (aero, then harmonics).
+        @test !isempty(seen) && iszero(first(seen))
+        # Control: the slots are filled by the end of the call.
+        @test sum(abs, view(p.shared_buffers.rhs_flat_effector_partials[], 1:3, batchable, 1:n)) > 0
+    end
+    PP = SpaceAGORA.SimulationModel.ParallelPolicy
+    PP._destroy_persistent_foreach_scope!(PP._active_policy_scope_id())
+end
+
+# The threaded flat route, a single-worker flat route and the serial route give
+# the same derivative bit for bit, with spacecraft inactive at the ends and in
+# the gaps between slices.
+@testset "Batchable effectors give the serial route's bits on the threaded flat route" begin
+    planet, stacks = _rhsda_batchable_stacks()
+    n = 37
+    serial_env = withenv_plan(RHSDA_SE._snapshot_rhs_plan_env_config, "SPACEAGORA_RHS_EXECUTION_MODE" => "serial")
+    for (label, effectors) in stacks, inactive in (Int[], [1, 2, 9, 10, 11, 36, 37])
+        args = _rhs_direct_assembly_config(n_sats=n, effectors=effectors, planet=planet,
+            density_model=ExponentialAtmosphereModel(planet))
+        u = RHSDA_SE.build_initial_conditions(args)
+        p = _rhsda_batchable_params(args, n, inactive)
+        p.shared_buffers.rhs_env_config[] = serial_env
+        serial = fill!(zero(u), 99.0)
+        RHSDA_SE.spacecraft_dynamics!(serial, u, p, 30.0)
+        for allotment in (1, max(2, Threads.nthreads()))
+            p = _rhsda_batchable_params(args, n, inactive)
+            flat = fill!(zero(u), 99.0)
+            RHSDA_SE._spacecraft_dynamics_flat_constellation_effector_queue!(
+                flat, u, p, 30.0, merge(RHSDA_BATCHABLE_PLAN, (allotment=allotment,)); rhs_kind=:full)
+            @test isequal(ComponentArrays.getdata(flat), ComponentArrays.getdata(serial))
+        end
+    end
+    PP = SpaceAGORA.SimulationModel.ParallelPolicy
+    PP._destroy_persistent_foreach_scope!(PP._active_policy_scope_id())
 end

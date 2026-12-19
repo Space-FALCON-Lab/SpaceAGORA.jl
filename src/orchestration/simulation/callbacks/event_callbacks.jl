@@ -868,18 +868,21 @@ function _save_before_continuous_event!(savers, integrator)
     return nothing
 end
 
-# Builds what `CallbackSet(callbacks...)` builds: the same
-# callbacks, in the same order, in tuples of the same types. That constructor
-# splits its arguments by recursing once per callback and compiles a method for
-# every suffix of their types, so its compile time grows with the square of the
-# callback count and is spent again for every new count: 556 s of a 565 s
-# compile for a run with 1033 discrete callbacks, one per spacecraft's periodic
-# controller. Here the split runs over a vector, and the tuples are built from
-# it at run time.
+# The run's callbacks, in the same order as `CallbackSet(callbacks...)`, with
+# the continuous callbacks in a tuple and the discrete ones in a vector. That
+# constructor splits its arguments by recursing once per callback and compiles a
+# method for every suffix of their types, so its compile time grows with the
+# square of the callback count: 556 s of a 565 s compile for a run with 1033
+# discrete callbacks, one per spacecraft's periodic controller. A tuple of
+# discrete callbacks also made every method that takes the set, and the solve
+# itself, specific to the spacecraft count: a Mars campaign worker's first solve
+# of 4+4 spacecraft compiled for 8.4 s more after a 1+1 solve. The solver
+# receives the discrete callbacks in a vector anyway
+# (`_DISCRETE_CALLBACK_TUPLE_LIMIT`).
 function _callback_set(@nospecialize(callbacks))
     continuous, discrete = Any[], Any[]
     _split_callbacks!(continuous, discrete, callbacks)
-    return CallbackSet(Tuple(continuous), Tuple(discrete))
+    return CallbackSet(Tuple(continuous), discrete)
 end
 
 _split_callbacks!(continuous, discrete, ::Nothing) = nothing

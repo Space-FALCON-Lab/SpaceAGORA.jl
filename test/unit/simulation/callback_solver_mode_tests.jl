@@ -150,11 +150,13 @@ end
         @test all(collect(actual.continuous_callbacks) .=== [c1, c2])
         return expected, actual
     end
-    # Below and beyond the solver's tuple limit: the same container types.
-    for ndiscrete in (3, 40)
-        expected, actual = check(ndiscrete)
-        @test typeof(actual) === typeof(expected)
-    end
+    _, few = check(3)
+    _, many = check(40)
+    # The continuous callbacks keep their tuple; the discrete ones are a
+    # vector, so the set's type does not depend on how many there are.
+    @test typeof(few.continuous_callbacks) === typeof(DE.CallbackSet(cont(), vcont()).continuous_callbacks)
+    @test few.discrete_callbacks isa Vector{Any}
+    @test typeof(few) === typeof(many)
 end
 
 end

@@ -105,8 +105,10 @@ same_solution(a, b) = a.t == b.t && length(a.u) == length(b.u) && all(isequal(co
 
     @testset "the solver holds the run's discrete callbacks in a vector beyond the limit" begin
         args = run_args(3)
+        # The run builds its discrete callbacks in a vector, so the limit no
+        # longer changes a plain run's container.
         continuous, discrete = solver_container(args, typemax(Int))
-        @test continuous isa Tuple && discrete isa Tuple
+        @test continuous isa Tuple && discrete isa Vector{Any}
         continuous, discrete = solver_container(args, 0)
         @test continuous isa Tuple && discrete isa Vector{Any}
         # A run with interlinks couples its spacecraft, so it has no block-diagonal

@@ -23,6 +23,8 @@ end
 # the solve did not fly). The solve's results table is deleted once summarized.
 function (c::CampaignSolve)(job::Tuple{Int, Int})
     sample, unit = job
+    # Storm diagnostics (study runs only): per-collection lines from every process.
+    get(ENV, "MARS_STUDY_GC_LOG", "0") == "1" && !GC.logging_enabled() && GC.enable_logging(true)
     n_total = c.n_aerobrakers + c.n_vacuum + c.companions
     members = unit == 0 ? collect(1:n_total) : [unit]
     set_gram_environment!()

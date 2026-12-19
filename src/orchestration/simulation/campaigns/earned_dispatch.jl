@@ -7,10 +7,16 @@
 # campaigns, this one so far, and its queued samples at that rate) reaches what
 # the pool costs to start, the pool starts in the background while the threads
 # keep working; once it is ready its workers join the same queue and the
-# coordinator parks the threads they displace. Campaigns too short to earn a
-# pool on their own add their time to the next one's rent. After as many worker samples as workers have finished, the
-# mixed allocation's rate over one more round is compared with the
-# threads-only rate, and the pool is withdrawn if it is slower.
+# coordinator parks the threads they displace. A pool starts only if samples
+# will still be queued when it is ready, so no worker starts that cannot take
+# part in the campaign that started it. Campaigns too short to earn a pool on
+# their own add their time to the next one's rent. After as many worker samples
+# as workers have finished, the mixed allocation's rate over one more round is
+# compared with the threads-only rate, and the pool is withdrawn if it is slower.
+#
+# No Julia process runs more than `_MAX_SAMPLES_PER_PROCESS` samples at once
+# when the process route is preferred: the pool the router sizes is a hybrid of
+# a few such processes (see `_campaign_layout`).
 #
 # Why measure rather than rule: Plan A measured the pool 1.2x to 12x faster
 # than threads on every campaign row (warm pool), and the 12-thread workstation
@@ -46,9 +52,83 @@ _pool_earned(rent_s::Float64, startup_s::Float64)::Bool = rent_s >= startup_s
 _pool_rent(elapsed_s::Float64, remaining::Int, rate::Float64)::Float64 =
     _POOL_RENT_S[] + elapsed_s + remaining / rate
 
-# A pool the caller sized is used as it is, even at one worker (a hybrid worker
-# of several threads is a pool); otherwise one worker is no better than a thread.
-_min_pool_workers(pool::ProcessPool)::Int = pool.caller_sized ? 1 : 2
+# A pool the caller sized is used as it is, even at one worker, and so is one
+# hybrid worker of several threads; otherwise one single-thread worker is no
+# better than a thread.
+_min_pool_workers(pool::ProcessPool, slots::Int)::Int = (pool.caller_sized || slots > 1) ? 1 : 2
+
+# Concurrent samples per Julia process. Measured on trx50 (64 cores, one socket;
+# Mars Monte Carlo, 128 samples of 8 spacecraft with native GRAM point density):
+# 8 workers x 8 threads finished in 154 s with 7-9% of sample time in GC;
+# threads only at 64 in one process took 676 s (once over 3300 s) with 62
+# threads waiting at the GC safepoint; 16 workers x 4 took 260-323 s.
+# Record: JAIS-2026-SpaceAGORA data/raw/trx50_final_20261218/e5.
+# ponytail: one constant for every workload, 8 is the best layout measured, not
+# a derived optimum; derive it from the measured GC share if another workload
+# disagrees.
+const _MAX_SAMPLES_PER_PROCESS = 8
+
+"""
+    _campaign_layout(n, nthreads, concurrent, process_route, held, held_slots, caller_sized)
+        -> (locals, workers, slots)
+
+Where a campaign of `n` samples runs: `locals` samples on the coordinator's
+threads, and a pool of `workers` processes with `slots` samples each.
+`concurrent` is the process route's limit on concurrent samples (0 when the
+route is not a candidate), `held` and `held_slots` are the workers the pool
+already holds and their thread count.
+
+A pool that holds workers, or that the caller sized, is used as it is. A pool
+the router sizes itself is a hybrid: when the process route is preferred the
+coordinator keeps at most `_MAX_SAMPLES_PER_PROCESS` samples and the pool
+carries the rest of `concurrent`, in the fewest processes of at most that many
+samples each. When threads are preferred the coordinator keeps all its threads
+and the pool, if the earn check starts it, replaces them. With no candidate
+there is no alternative layout, so the threads are not capped.
+"""
+function _campaign_layout(n::Int, nthreads::Int, concurrent::Int, process_route::Bool,
+                          held::Int, held_slots::Int, caller_sized::Bool)
+    wanted = min(concurrent, n)
+    locals = min(n, nthreads)
+    process_route && wanted > 0 && (locals = min(locals, _MAX_SAMPLES_PER_PROCESS))
+    if held > 0 || caller_sized
+        workers = cld(wanted, held_slots)
+        return (locals=locals, workers=caller_sized ? min(workers, held) : workers, slots=held_slots)
+    end
+    # The coordinator's slots count against the limit, unless they alone exceed
+    # it (a memory-bound limit below the thread count): then the pool is sized by
+    # the limit and takes the coordinator's place once it joins.
+    pool_concurrent = process_route && wanted > locals ? wanted - locals : wanted
+    # Nothing is queued behind a coordinator that takes every sample.
+    (pool_concurrent > 0 && n > locals) || return (locals=locals, workers=0, slots=1)
+    workers = cld(pool_concurrent, _MAX_SAMPLES_PER_PROCESS)
+    return (locals=locals, workers=workers, slots=cld(pool_concurrent, workers))
+end
+
+# The share of wall time the first wave spent in garbage collection decides the
+# slots per process: a collection stops every thread of the process. The marks
+# are priors from the same E5 runs: 8 threads in a process spent 7-9% of
+# sample time in GC and ran well, 64 spent 25-37% and ran GC-bound. ASSUMED:
+# the high mark sits between those two, the low mark well under the good one.
+# ponytail: one step per decision; iterate over campaigns if one step is too coarse.
+const _GC_SHARE_HIGH = 0.15
+const _GC_SHARE_LOW = 0.03
+
+# Slots per process, starting from `start` samples per process and moved one
+# step by the measured GC share, never above `budget` or below 1.
+function _slots_for_gc_share(share::Float64, start::Int, budget::Int)::Int
+    slots = share > _GC_SHARE_HIGH ? start ÷ 2 : share < _GC_SHARE_LOW ? 2start : start
+    return clamp(slots, 1, max(1, budget))
+end
+
+# Workers the pool can start for a campaign whose queue holds `remaining`
+# samples at the threads' `rate`: those that will find a sample when they are
+# ready, `startup_s` from now.
+function _joinable_workers(remaining::Int, rate::Float64, startup_s::Float64, slots::Int, pool_cap::Int)::Int
+    left = remaining - rate * startup_s
+    left > 0 || return 0
+    return min(pool_cap, cld(floor(Int, left), slots))
+end
 
 # The workers the router would add lack the setup the caller gave its own (see
 # `ProcessPool.caller_sized`), so a caller-sized pool is not grown.
@@ -207,7 +287,7 @@ function _earned_step!(d::_EarnedDispatch, start_pool)
     return nothing
 end
 
-function _earned_join!(d::_EarnedDispatch, f, workers::Int, features::OuterRouteFeatures,
+function _earned_join!(d::_EarnedDispatch, f, workers::Int, slots_per_worker::Int, locals_cap::Int, features::OuterRouteFeatures,
                        tuning::OuterRouteTuning, fail_fast::Bool, step)
     pool = campaign_process_pool()
     grows = length(pool.workers) < workers
@@ -218,7 +298,8 @@ function _earned_join!(d::_EarnedDispatch, f, workers::Int, features::OuterRoute
     warm = PROCESS_WARMUP[]
     warmup_fn = (warm === nothing || warm === false) ? nothing : warm
     ids = try
-        _grow_process_pool!(pool, workers; warmup_fn=warmup_fn, warmup_concurrent=true)
+        _grow_process_pool!(pool, workers; threads_per_worker=slots_per_worker,
+                                   warmup_fn=warmup_fn, warmup_concurrent=true)
     catch err
         @warn "The process pool could not start; the campaign continues on threads." exception=(err, catch_backtrace())
         lock(() -> (d.phase = :final), d.lock)
@@ -237,13 +318,13 @@ function _earned_join!(d::_EarnedDispatch, f, workers::Int, features::OuterRoute
             return nothing
         end
         # The remainder at decision time is stale by the start's duration.
-        active = ids[1:min(workers, length(ids), Base.n_avail(d.jobs))]
         slots = pool.threads_per_worker
+        active = ids[1:min(workers, length(ids), cld(Base.n_avail(d.jobs), slots))]
         remote = slots > 1 ? _spawn_on_worker(runner) : runner
         caching_pool = CachingPool(repeat(active, slots))
         d.caching_pool = caching_pool
         d.workers = active
-        d.allowed_locals[] = min(d.locals, ParallelProfiles.mixed_local_slots(features, tuning, length(active)))
+        d.allowed_locals[] = min(d.locals, locals_cap, ParallelProfiles.mixed_local_slots(features, tuning, length(active) * slots))
         d.phase = :joined
         _dispatch_trace_enabled() && println(
             "[earned] pool joined workers=$(length(active)) locals=$(d.allowed_locals[]) " *
@@ -267,24 +348,40 @@ _starts_on_warm_pool(route::Symbol, pool_cap::Int, startup_s::Float64) =
 
 function _dispatch_earned(f, seeds::Vector, locals::Int, pool_cap::Int,
                           features::OuterRouteFeatures, tuning::OuterRouteTuning;
-                          fail_fast::Bool, first_check::Int=locals)
+                          fail_fast::Bool, first_check::Int=locals,
+                          slots::Int=campaign_process_pool().threads_per_worker,
+                          adapt_slots::Bool=false)
     d = _EarnedDispatch(seeds, locals; first_check=first_check)
     pool = campaign_process_pool()
+    gc_start_ns = Base.gc_time_ns()
     trace = _dispatch_trace_enabled()
     local step
     start_pool = (remaining, rate) -> begin
-        pool_cap >= _min_pool_workers(pool) || return false
-        startup = _pool_startup_estimate(pool, pool_cap)
+        # A pool the router sizes is re-cut by the first wave's GC share; the
+        # coordinator's threads follow once it joins.
+        gc_share = (Base.gc_time_ns() - gc_start_ns) / max(1, time_ns() - d.started_ns)
+        sl, cap, locals_cap = slots, pool_cap, typemax(Int)
+        if adapt_slots
+            concurrent = pool_cap * slots
+            sl = _slots_for_gc_share(gc_share, _MAX_SAMPLES_PER_PROCESS, concurrent)
+            cap = cld(concurrent, sl)
+            locals_cap = sl
+        end
+        cap >= _min_pool_workers(pool, sl) || return false
+        startup = _pool_startup_estimate(pool, cap)
         rent = _pool_rent(_seconds_since(d.started_ns), remaining, rate)
         earned = _pool_earned(rent, startup)
-        # Sized by pool_cap, not the remainder, so a one-wave campaign can buy
-        # a pool for the campaigns after it.
+        # A pool that is ready after the queue has drained serves no sample of
+        # this campaign, and the campaigns after it earn their own start.
+        workers = _joinable_workers(remaining, rate, startup, sl, cap)
+        joins = workers >= _min_pool_workers(pool, sl)
         trace && (earned || d.done[] == d.first_check) && println(
-            "[earned] wave done=$(d.done[]) rate=$(round(rate; digits=3))/s remaining=$(remaining) " *
-            "rent=$(round(rent; digits=2))s startup_est=$(round(startup; digits=2))s earned=$(earned)")
-        earned || return false
+            "[earned] wave gc_share=$(round(gc_share; digits=3)) slots=$(sl) done=$(d.done[]) rate=$(round(rate; digits=3))/s remaining=$(remaining) " *
+            "rent=$(round(rent; digits=2))s startup_est=$(round(startup; digits=2))s earned=$(earned) " *
+            "joinable_workers=$(workers)")
+        earned && joins || return false
         _POOL_RENT_S[] = 0.0
-        Base.Threads.@spawn _earned_join!(d, f, pool_cap, features, tuning, fail_fast, step)
+        Base.Threads.@spawn _earned_join!(d, f, workers, sl, locals_cap, features, tuning, fail_fast, step)
         return true
     end
     step = () -> _earned_step!(d, start_pool)
@@ -301,7 +398,7 @@ function _dispatch_earned(f, seeds::Vector, locals::Int, pool_cap::Int,
     end
     foreach(wait, pool_tasks)
     elapsed_s = _seconds_since(d.started_ns)
-    pool_cap >= _min_pool_workers(pool) && unearned && Base.Threads.atomic_add!(_POOL_RENT_S, elapsed_s)
+    pool_cap >= _min_pool_workers(pool, slots) && unearned && Base.Threads.atomic_add!(_POOL_RENT_S, elapsed_s)
     if d.caching_pool !== nothing
         Distributed.clear!(d.caching_pool)
         _collect_on_workers(d.workers)
@@ -352,32 +449,35 @@ function _run_campaign_earned(f, seeds::Vector, features::OuterRouteFeatures,
     candidates = outer_route_candidates(
         features; tuning=tuning, machine_class=ParallelProfiles._machine_parallel_class(),
         threads_available=nthreads > 1, parallel_enabled=true)
-    # `pool_cap` counts worker processes. The route's limits count concurrent
-    # samples, and a hybrid pool runs `threads_per_worker` of them per worker.
+    # The route's limits count concurrent samples; `_campaign_layout` turns them
+    # into coordinator slots and worker processes with their own slots.
     pool = campaign_process_pool()
-    slots_per_worker = pool.threads_per_worker
-    pool_cap = :process in candidates ?
-        _router_pool_cap(pool, cld(min(ParallelProfiles.effective_process_workers(features, tuning), n), slots_per_worker)) : 0
-    locals = min(n, nthreads)
-    # Lock-bound native GRAM serializes its density calls across threads, so its
-    # first sample already tells the earn check all it needs.
-    serialized = ParallelProfiles._native_gram_lock_bound(features)
-    if n == 1 || (locals == 1 && pool_cap < _min_pool_workers(pool))
-        return run_monte_carlo(f, MonteCarloSpec(seeds=seeds, threads=1, fail_fast=fail_fast))
-    end
+    held, held_slots, caller_sized = lock(
+        () -> (length(pool.workers), pool.threads_per_worker, pool.caller_sized), pool.lock)
     route = ParallelProfiles.default_outer_route(
         features; tuning=tuning, machine_class=ParallelProfiles._machine_parallel_class(),
         threads_available=nthreads > 1, parallel_enabled=true)
+    concurrent = :process in candidates ? ParallelProfiles.effective_process_workers(features, tuning) : 0
+    (; locals, workers, slots) = _campaign_layout(
+        n, nthreads, concurrent, route === :process, held, held_slots, caller_sized)
+    pool_cap = workers
+    # Lock-bound native GRAM serializes its density calls across threads, so its
+    # first sample already tells the earn check all it needs.
+    serialized = ParallelProfiles._native_gram_lock_bound(features)
+    if n == 1 || (locals == 1 && pool_cap < _min_pool_workers(pool, slots))
+        return run_monte_carlo(f, MonteCarloSpec(seeds=seeds, threads=1, fail_fast=fail_fast))
+    end
     if _starts_on_warm_pool(route, pool_cap, _pool_startup_estimate(pool, pool_cap))
         # The static runner reads `threads` as concurrent samples and converts
         # back to workers itself.
-        concurrent = min(pool_cap * slots_per_worker, n)
+        concurrent = min(pool_cap * slots, n)
         plan = (route=:process, threads=concurrent, inner_thread_budget=max(1, fld(nthreads, pool_cap)),
                 local_slots=0, gc_first=true)
         return _run_campaign_with_route_env(f, MonteCarloSpec(seeds=seeds, threads=concurrent, fail_fast=fail_fast), plan)
     end
     return with_outer_split_share(split_share(locals)) do
         _dispatch_earned(f, seeds, locals, pool_cap, features, tuning;
-                         fail_fast=fail_fast, first_check=serialized ? 1 : locals)
+                         fail_fast=fail_fast, first_check=serialized ? 1 : locals,
+                         slots=slots, adapt_slots=held == 0 && !caller_sized)
     end
 end

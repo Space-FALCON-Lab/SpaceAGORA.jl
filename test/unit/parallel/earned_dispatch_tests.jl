@@ -180,6 +180,61 @@ end
     @test d.locals == 4
 end
 
+@testset "the router sizes its pool as a hybrid of at most S samples per process" begin
+    layout(n, t, c; route=true, held=0, held_slots=1, caller=false) =
+        SC._campaign_layout(n, t, c, route, held, held_slots, caller)
+    @test layout(128, 64, 64) == (locals=8, workers=7, slots=8)
+    @test layout(128, 32, 32) == (locals=8, workers=3, slots=8)
+    @test layout(128, 16, 16) == (locals=8, workers=1, slots=8)
+    @test layout(128, 12, 12) == (locals=8, workers=1, slots=4)
+    @test layout(128, 2, 2) == (locals=2, workers=1, slots=2)      # limit within the coordinator's width
+    @test layout(20, 64, 64) == (locals=8, workers=2, slots=6)     # 12 queued, not 56 wanted
+    @test layout(6, 64, 64) == (locals=6, workers=0, slots=1)      # the coordinator takes them all
+    # Threads preferred: the coordinator keeps its threads, and the pool replaces them if earned.
+    @test layout(128, 64, 64; route=false) == (locals=64, workers=8, slots=8)
+    # No process candidate: threads only, uncapped.
+    @test layout(128, 64, 0) == (locals=64, workers=0, slots=1)
+    # A pool that holds workers, or the caller sized, is used as it is.
+    @test layout(128, 64, 64; held=4, held_slots=4) == (locals=8, workers=16, slots=4)
+    @test layout(128, 64, 64; held=2, held_slots=4, caller=true) == (locals=8, workers=2, slots=4)
+end
+
+@testset "the first wave's GC share moves the slots per process one step" begin
+    @test SC._slots_for_gc_share(0.30, 8, 56) == 4       # GC-bound: halve
+    @test SC._slots_for_gc_share(0.08, 8, 56) == 8       # between the marks: keep
+    @test SC._slots_for_gc_share(0.01, 8, 56) == 16      # negligible: double
+    @test SC._slots_for_gc_share(0.01, 8, 12) == 12      # never above the budget
+    @test SC._slots_for_gc_share(0.90, 1, 56) == 1       # never below one
+end
+
+@testset "a pool starts only for workers that will find a queued sample" begin
+    @test SC._joinable_workers(100, 1.0, 15.0, 8, 7) == 7      # 85 left when ready
+    @test SC._joinable_workers(30, 1.0, 15.0, 8, 7) == 2       # 15 left: two workers' worth
+    @test SC._joinable_workers(15, 1.0, 15.0, 8, 7) == 0       # drained as the pool is ready
+    @test SC._joinable_workers(10, 1.0, 0.0, 8, 7) == 2        # a warm pool takes what is queued
+end
+
+@testset "the earn check starts no pool the campaign would outlast" begin
+    T > 1 || return
+    saved = (SC._POOL_RENT_S[], SC._POOL_STARTUP_S[])
+    SC._POOL_RENT_S[] = 1.0e6              # earned by rent alone
+    SC._POOL_STARTUP_S[] = 1.0e3           # but the queue empties in well under 1000 s
+    pool = SC.campaign_process_pool()
+    before = copy(pool.workers)
+    try
+        features = SC.campaign_route_features(samples=40, density_family="exponential", mission_time_s=1000.0)
+        tuning = PP.OuterRouteTuning(process_max_workers=4)
+        r = SC._dispatch_earned(x -> (sleep(0.02); x), collect(1:40), min(4, T), 4, features, tuning;
+                                fail_fast=false)
+        @test [s.value for s in r.samples] == 1:40
+        @test r.route !== :process
+        @test pool.workers == before
+        @test SC._POOL_RENT_S[] >= 1.0e6      # a start would have reset the rent
+    finally
+        SC._POOL_RENT_S[], SC._POOL_STARTUP_S[] = saved
+    end
+end
+
 @testset "a forced campaign plan replaces the decision" begin
     r = PP.with_forced_plan(campaign="threads@w1") do
         SC.run_monte_carlo(x -> x, 1:6)

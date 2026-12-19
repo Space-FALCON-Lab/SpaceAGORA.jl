@@ -475,7 +475,8 @@ const control_model_threadsafe = gnc_model_threadsafe
 # The guidance tick is the same kernel family on the same state: it writes only
 # index `i` of `AerobrakingEnergyDepletionState` (including its
 # `targeting_diagnostics` slot), borrows a call-scoped prediction context, and
-# keeps its heat-load buffers in task-local storage.
+# allocates its heat-load buffers per call (task-local once SpaceAGORAEDG #26
+# lands), so no buffer is shared between spacecraft.
 @inline gnc_model_threadsafe(::_simulation_model_module.AerobrakingEnergyDepletionGuidanceModel)::Bool = true
 
 # Whether the model's tick queries the run's density model, so that a

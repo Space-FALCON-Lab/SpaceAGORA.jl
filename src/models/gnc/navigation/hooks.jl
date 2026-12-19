@@ -42,6 +42,8 @@ module NavigationHooks
     the declaration control effectors share, also written `control_model_threadsafe`);
     then they may run at the same time on different threads, and state that several
     spacecraft share needs a lock.
+    `SPACEAGORA_CONTROL_CALLBACK_ASSUME_THREADSAFE=1` also lets undeclared
+    models' calls run at the same time; it is meant for experiments.
 
     Before integration starts, `run_simulation` checks that every navigation
     effector has a method of this function for these arguments and stops with

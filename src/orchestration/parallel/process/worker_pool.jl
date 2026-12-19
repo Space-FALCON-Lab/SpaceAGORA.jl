@@ -24,10 +24,15 @@ mutable struct ProcessPool
     project_path::String
     lock::ReentrantLock
     threads_per_worker::Int
+    # True once a caller sized the pool itself (`ensure_process_workers!` or
+    # `adopt_process_workers!`). Only the caller's setup (loaded study files,
+    # custom kernels) is on those workers, so the campaign router must not add
+    # workers that lack it.
+    caller_sized::Bool
 end
 
 ProcessPool(project_path::AbstractString) = ProcessPool(
-    Int[], String(project_path), ReentrantLock(), 1)
+    Int[], String(project_path), ReentrantLock(), 1, false)
 
 const _CAMPAIGN_PROCESS_POOL = ProcessPool(Base.active_project())
 
@@ -347,6 +352,12 @@ const PROCESS_WARMUP = Base.ScopedValues.ScopedValue{Any}(nothing)
 Grow `pool` to at least `n` bootstrapped workers (spawning new `addprocs`
 workers only for the shortfall) and return its current worker ids.
 
+Calling this marks the pool as sized by the caller: the campaign router then
+uses the pool as it is and never adds workers, because the workers it would add
+do not have whatever setup the caller gave these (study files loaded, custom
+kernels furnished). Without a call, the router grows the pool itself, to what
+a campaign can use. [`shutdown_process_pool!`](@ref) clears the mark.
+
 `threads_per_worker` starts new workers with `--threads=T`, for a
 processes-by-threads hybrid: campaign dispatch then runs up to `T` samples at
 once on every worker, each on its own thread. `nothing` (the default) keeps
@@ -385,10 +396,17 @@ dispatch. Everything `warmup_fn` references must already be resolvable on the
 worker (ordinary Distributed closure-shipping rule -- see the campaign
 dispatch closures this same pool already ships for real work).
 """
-function ensure_process_workers!(pool::ProcessPool, n::Int;
-                                 threads_per_worker::Union{Nothing, Integer}=nothing,
-                                 warmup_fn=nothing,
-                                 warmup_concurrent::Bool=true)::Vector{Int}
+function ensure_process_workers!(pool::ProcessPool, n::Int; kwargs...)::Vector{Int}
+    lock(() -> (pool.caller_sized = true), pool.lock)
+    return _grow_process_pool!(pool, n; kwargs...)
+end
+
+# The growth itself, without the caller-sized mark: what the campaign router
+# calls when it grows the pool on its own.
+function _grow_process_pool!(pool::ProcessPool, n::Int;
+                             threads_per_worker::Union{Nothing, Integer}=nothing,
+                             warmup_fn=nothing,
+                             warmup_concurrent::Bool=true)::Vector{Int}
     desired = max(1, n)
     threads_per_worker === nothing || threads_per_worker >= 1 || throw(ArgumentError(
         "threads_per_worker must be at least 1; got $(threads_per_worker)."))
@@ -453,10 +471,13 @@ or validated here: the caller vouches for the workers.
 Written for the paper benchmark harness, which starts its own workers with
 its study files loaded and then measures the adaptive profiles through the
 shipped campaign runner; without adoption that runner would add its own
-workers, doubling the pool's memory and oversubscribing the cores.
+workers, doubling the pool's memory and oversubscribing the cores. Adopting
+marks the pool as sized by the caller, so the router never adds workers to it
+(see [`ensure_process_workers!`](@ref)).
 """
 function adopt_process_workers!(pool::ProcessPool, worker_ids::AbstractVector{<:Integer})::Vector{Int}
     lock(pool.lock) do
+        pool.caller_sized = true
         for w in worker_ids
             Int(w) in pool.workers || push!(pool.workers, Int(w))
         end
@@ -473,6 +494,7 @@ calls by design.
 """
 function shutdown_process_pool!(pool::ProcessPool)::Nothing
     lock(pool.lock) do
+        pool.caller_sized = false
         isempty(pool.workers) && return nothing
         rmprocs(pool.workers)
         empty!(pool.workers)

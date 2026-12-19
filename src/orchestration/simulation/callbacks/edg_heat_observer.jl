@@ -123,19 +123,36 @@ function _edg_observe_heat_callbacks(callbacks::CallbackSet, num_sats::Int)
         end
         return _edg_observed_boundary_side(u, p, t, idx).inside
     end
+    # `wrap_initialize` records the initial sides after every wrapped
+    # initializer, which is callbacks x spacecraft side evaluations at solve
+    # start. The side is a pure function of a spacecraft's position, velocity and
+    # the time (see `pre_effect_sides`), so it is kept with those inputs and
+    # recomputed only when one of them differs. Held as `Any` so the closures do
+    # not carry the types; cleared by `initialize_observer!`, since a new solve
+    # may bring different run parameters.
+    initial_side_memo = Any[nothing for _ in 1:num_sats]
+    function initial_side(u, t, p, idx)
+        position, velocity = _edg_pos_vel(u, idx)
+        memo = initial_side_memo[idx]
+        if memo !== nothing && memo.t == t && memo.position == position && memo.velocity == velocity
+            return memo.inside
+        end
+        initial = _edg_observed_boundary_side(u, p, t, idx)
+        # Preserve the reviewed startup convention for a supplied EI state:
+        # transform-level altitude residue uses normal velocity to choose
+        # its initial side. This never captures heat or resets a plan, and
+        # the band is not used for subsequent generic event crossings.
+        roundoff = 64eps(Float64) * max(1.0, norm(position), abs(p.args.environment_model.planet.Rp_e))
+        distance = _edg_observer_distance(u, p, t, idx)
+        inside = abs(distance) <= roundoff ?
+            _edg_heat_boundary_vertical_speed(u, p, Float64(t), idx) <= 0.0 : initial.inside
+        initial_side_memo[idx] = (; t, position, velocity, inside)
+        return inside
+    end
     function record_initial_side!(u, t, integrator)
         u = state_view(u, integrator.p)
         for idx in 1:num_sats
-            initial = _edg_observed_boundary_side(u, integrator.p, t, idx)
-            # Preserve the reviewed startup convention for a supplied EI state:
-            # transform-level altitude residue uses normal velocity to choose
-            # its initial side. This never captures heat or resets a plan, and
-            # the band is not used for subsequent generic event crossings.
-            position = CallbackServices._state_position_ii(u, idx)
-            roundoff = 64eps(Float64) * max(1.0, norm(position), abs(integrator.p.args.environment_model.planet.Rp_e))
-            distance = _edg_observer_distance(u, integrator.p, t, idx)
-            initial_inside = abs(distance) <= roundoff ?
-                _edg_heat_boundary_vertical_speed(u, integrator.p, Float64(t), idx) <= 0.0 : initial.inside
+            initial_inside = initial_side(u, t, integrator.p, idx)
             for state in _edg_heat_states(integrator.p.args)
                 # This records the initial side, without inventing an entry or
                 # altering a guidance plan already constructed at solve start.
@@ -148,6 +165,7 @@ function _edg_observe_heat_callbacks(callbacks::CallbackSet, num_sats::Int)
         u = state_view(u, integrator.p)
         processed_t[] = Float64(t)
         fill!(declared_events, nothing)
+        fill!(initial_side_memo, nothing)
         initializing[] = true
         remaining_initializers[] = num_callbacks
         record_initial_side!(u,t,integrator)

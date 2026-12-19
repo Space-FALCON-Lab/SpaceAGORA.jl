@@ -46,6 +46,15 @@ _pool_earned(rent_s::Float64, startup_s::Float64)::Bool = rent_s >= startup_s
 _pool_rent(elapsed_s::Float64, remaining::Int, rate::Float64)::Float64 =
     _POOL_RENT_S[] + elapsed_s + remaining / rate
 
+# A pool the caller sized is used as it is, even at one worker (a hybrid worker
+# of several threads is a pool); otherwise one worker is no better than a thread.
+_min_pool_workers(pool::ProcessPool)::Int = pool.caller_sized ? 1 : 2
+
+# The workers the router would add lack the setup the caller gave its own (see
+# `ProcessPool.caller_sized`), so a caller-sized pool is not grown.
+_router_pool_cap(pool::ProcessPool, wanted::Int)::Int =
+    pool.caller_sized ? min(wanted, lock(() -> length(pool.workers), pool.lock)) : wanted
+
 function _pool_startup_estimate(pool::ProcessPool, workers::Int)::Float64
     lock(() -> length(pool.workers), pool.lock) >= workers && return 0.0
     measured = _POOL_STARTUP_S[]
@@ -209,13 +218,19 @@ function _earned_join!(d::_EarnedDispatch, f, workers::Int, features::OuterRoute
     warm = PROCESS_WARMUP[]
     warmup_fn = (warm === nothing || warm === false) ? nothing : warm
     ids = try
-        ensure_process_workers!(pool, workers; warmup_fn=warmup_fn, warmup_concurrent=true)
+        _grow_process_pool!(pool, workers; warmup_fn=warmup_fn, warmup_concurrent=true)
     catch err
         @warn "The process pool could not start; the campaign continues on threads." exception=(err, catch_backtrace())
         lock(() -> (d.phase = :final), d.lock)
         return nothing
     end
     grows && (_POOL_STARTUP_S[] = _seconds_since(t0))
+    runner = _make_dispatch_runner(f)
+    # See `_runner_unreadable`: feeders on workers that cannot read the runner stall.
+    if (err = _runner_unreadable(ids[1:min(workers, length(ids))], runner)) !== nothing
+        _pool_failed!(d, err)
+        return nothing
+    end
     lock(d.lock) do
         if d.finished || !isready(d.jobs)
             d.phase = :final
@@ -223,7 +238,6 @@ function _earned_join!(d::_EarnedDispatch, f, workers::Int, features::OuterRoute
         end
         # The remainder at decision time is stale by the start's duration.
         active = ids[1:min(workers, length(ids), Base.n_avail(d.jobs))]
-        runner = _make_dispatch_runner(f)
         slots = pool.threads_per_worker
         remote = slots > 1 ? _spawn_on_worker(runner) : runner
         caching_pool = CachingPool(repeat(active, slots))
@@ -259,7 +273,7 @@ function _dispatch_earned(f, seeds::Vector, locals::Int, pool_cap::Int,
     trace = _dispatch_trace_enabled()
     local step
     start_pool = (remaining, rate) -> begin
-        pool_cap >= 2 || return false
+        pool_cap >= _min_pool_workers(pool) || return false
         startup = _pool_startup_estimate(pool, pool_cap)
         rent = _pool_rent(_seconds_since(d.started_ns), remaining, rate)
         earned = _pool_earned(rent, startup)
@@ -287,7 +301,7 @@ function _dispatch_earned(f, seeds::Vector, locals::Int, pool_cap::Int,
     end
     foreach(wait, pool_tasks)
     elapsed_s = _seconds_since(d.started_ns)
-    pool_cap >= 2 && unearned && Base.Threads.atomic_add!(_POOL_RENT_S, elapsed_s)
+    pool_cap >= _min_pool_workers(pool) && unearned && Base.Threads.atomic_add!(_POOL_RENT_S, elapsed_s)
     if d.caching_pool !== nothing
         Distributed.clear!(d.caching_pool)
         _collect_on_workers(d.workers)
@@ -340,20 +354,21 @@ function _run_campaign_earned(f, seeds::Vector, features::OuterRouteFeatures,
         threads_available=nthreads > 1, parallel_enabled=true)
     # `pool_cap` counts worker processes. The route's limits count concurrent
     # samples, and a hybrid pool runs `threads_per_worker` of them per worker.
-    slots_per_worker = campaign_process_pool().threads_per_worker
+    pool = campaign_process_pool()
+    slots_per_worker = pool.threads_per_worker
     pool_cap = :process in candidates ?
-        cld(min(ParallelProfiles.effective_process_workers(features, tuning), n), slots_per_worker) : 0
+        _router_pool_cap(pool, cld(min(ParallelProfiles.effective_process_workers(features, tuning), n), slots_per_worker)) : 0
     locals = min(n, nthreads)
     # Lock-bound native GRAM serializes its density calls across threads, so its
     # first sample already tells the earn check all it needs.
     serialized = ParallelProfiles._native_gram_lock_bound(features)
-    if n == 1 || (locals == 1 && pool_cap < 2)
+    if n == 1 || (locals == 1 && pool_cap < _min_pool_workers(pool))
         return run_monte_carlo(f, MonteCarloSpec(seeds=seeds, threads=1, fail_fast=fail_fast))
     end
     route = ParallelProfiles.default_outer_route(
         features; tuning=tuning, machine_class=ParallelProfiles._machine_parallel_class(),
         threads_available=nthreads > 1, parallel_enabled=true)
-    if _starts_on_warm_pool(route, pool_cap, _pool_startup_estimate(campaign_process_pool(), pool_cap))
+    if _starts_on_warm_pool(route, pool_cap, _pool_startup_estimate(pool, pool_cap))
         # The static runner reads `threads` as concurrent samples and converts
         # back to workers itself.
         concurrent = min(pool_cap * slots_per_worker, n)

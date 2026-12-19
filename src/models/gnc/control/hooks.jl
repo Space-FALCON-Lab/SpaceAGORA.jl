@@ -198,8 +198,10 @@ module ControlHooks
     seconds, once for each spacecraft in its declared scope. Checkpoint segments
     and resume retain that clock rather than starting a new period. The calls for
     different spacecraft run one after another unless the effector's type is
-    declared thread-safe (`SimulationModel.SimulationCallbacks.control_model_threadsafe(::MyEffector) = true`)
-    or the run sets `SPACEAGORA_CONTROL_CALLBACK_ASSUME_THREADSAFE=1`; then they
+    declared thread-safe (`SimulationModel.SimulationCallbacks.concurrency(::MyEffector) = PerSpacecraft()`; the older `gnc_model_threadsafe` and `control_model_threadsafe` methods still work)
+    or the run sets `SPACEAGORA_CONTROL_CALLBACK_ASSUME_THREADSAFE=1`
+    (`BaseThrusterModel` and `AerobrakingEnergyDepletionControlModel` are declared; the
+    latter stays serial in a run whose density model depends on query order); then they
     may run at the same time on different threads, and state that several
     spacecraft share needs a lock. `BaseThrusterModel` considers new maneuver
     requests on its control ticks, after guidance due at the same time. Startup

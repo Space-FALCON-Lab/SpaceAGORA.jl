@@ -553,6 +553,32 @@ function _affinity_physical_cores(total_physical::Int)::Int
     return min(max(1, length(cores)), max(1, total_physical))
 end
 
+# Distinct physical cores per package (socket) from (cpu, package, core)
+# triples, SMT siblings collapsed. Returns (sockets, cores_on_largest_socket);
+# (0, 0) for no triples.
+function _package_core_counts(triples)::Tuple{Int, Int}
+    per_package = Dict{Int, Set{Int}}()
+    for (_, pkg, core) in triples
+        push!(get!(() -> Set{Int}(), per_package, pkg), core)
+    end
+    isempty(per_package) && return (0, 0)
+    return (length(per_package), maximum(length, values(per_package)))
+end
+
+# Sockets and largest-socket physical cores among the CPUs this process may
+# use. Without a topology map there is nothing to split, so the node counts as
+# one socket of `total_physical` cores and behavior is unchanged.
+function _affinity_socket_cores(total_physical::Int)::Tuple{Int, Int}
+    map = _sysfs_core_map()
+    isempty(map) && (map = _proc_cpuinfo_core_map())
+    isempty(map) && return (1, total_physical)
+    allowed = allowed_cpus()
+    triples = [(cpu, pc[1], pc[2]) for (cpu, pc) in map if isempty(allowed) || cpu in allowed]
+    sockets, largest = _package_core_counts(triples)
+    sockets == 0 && return (1, total_physical)
+    return (sockets, min(largest, max(1, total_physical)))
+end
+
 """
     machine_topology(; refresh = false) -> NamedTuple
 
@@ -561,6 +587,9 @@ cached:
 
   - `cpu_threads`       `Sys.CPU_THREADS`, the number every current caller uses.
   - `physical_cores`    distinct physical cores, SMT siblings collapsed.
+  - `sockets`           packages (sockets) among the CPUs the affinity mask
+                        allows; `1` when the topology cannot be read.
+  - `physical_cores_per_socket`  physical cores on the largest of those sockets.
   - `affinity_cores`    physical cores reachable under the affinity mask, or
                         `-1` when no mask could be read.
   - `cgroup_quota`      fractional core quota, or `-1.0` when unlimited.
@@ -589,6 +618,7 @@ function machine_topology(; refresh::Bool = false)::NamedTuple
         threads = max(1, Sys.CPU_THREADS)
         physical = physical_core_count()
         affinity = _affinity_physical_cores(physical)
+        sockets, cores_per_socket = _affinity_socket_cores(physical)
         quota = cgroup_cpu_quota()
         total_mem = _total_memory_bytes()
         cg_mem = cgroup_memory_limit()
@@ -623,6 +653,8 @@ function machine_topology(; refresh::Bool = false)::NamedTuple
         snapshot = (
             cpu_threads = threads,
             physical_cores = physical,
+            sockets = sockets,
+            physical_cores_per_socket = cores_per_socket,
             affinity_cores = affinity,
             cgroup_quota = quota,
             usable_cores = max(1, usable),

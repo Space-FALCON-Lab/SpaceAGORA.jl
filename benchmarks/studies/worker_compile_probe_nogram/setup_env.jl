@@ -17,6 +17,6 @@ else
     Pkg.activate(env)
     Pkg.develop(path=target)
     Pkg.add(url="https://github.com/Space-FALCON-Lab/SpaceAGORAEDG.jl", rev="dd852304da22233cef3a3a9ceabf8467dff3a7b3")
-    Pkg.add(["CSV", "DataFrames"])
+    Pkg.add(["CSV", "DataFrames", "StaticArrays"])
 end
 Pkg.precompile()

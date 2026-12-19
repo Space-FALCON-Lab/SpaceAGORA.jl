@@ -121,11 +121,18 @@ function _slots_for_gc_share(share::Float64, start::Int, budget::Int)::Int
     return clamp(slots, 1, max(1, budget))
 end
 
+# The first samples to finish run ahead of the contended ones: on the 12-thread
+# smoke run (8 samples of 8 spacecraft at once) the first took 12.7 s and the
+# rest about 27 s, so the rate after them is optimistic by about 2x. ASSUMED:
+# the same factor for other workloads.
+# ponytail: one factor; measure the rate over a full wave if it misprices.
+const _JOIN_MARGIN = 2.0
+
 # Workers the pool can start for a campaign whose queue holds `remaining`
 # samples at the threads' `rate`: those that will find a sample when they are
 # ready, `startup_s` from now.
 function _joinable_workers(remaining::Int, rate::Float64, startup_s::Float64, slots::Int, pool_cap::Int)::Int
-    left = remaining - rate * startup_s
+    left = remaining - rate * startup_s * _JOIN_MARGIN
     left > 0 || return 0
     return min(pool_cap, cld(floor(Int, left), slots))
 end
@@ -261,7 +268,11 @@ function _earned_step!(d::_EarnedDispatch, start_pool)
     lock(d.lock) do
         if d.phase === :threads && d.done[] >= d.first_check
             remaining = Base.n_avail(d.jobs)
-            rate = d.done[] / _seconds_since(d.started_ns)
+            # A check before the first full wave (lock-bound native GRAM checks
+            # after one sample) must still count the samples in flight, or the
+            # rate is one sample's worth and the queue looks locals-fold longer.
+            running = max(d.done[], min(d.locals, d.done[] + remaining))
+            rate = running / _seconds_since(d.started_ns)
             d.threads_rate = rate
             start_pool(remaining, rate) && (d.phase = :starting)
         elseif d.phase === :joined && d.worker_done[] >= length(d.workers)
@@ -314,6 +325,9 @@ function _earned_join!(d::_EarnedDispatch, f, workers::Int, slots_per_worker::In
     end
     lock(d.lock) do
         if d.finished || !isready(d.jobs)
+            _dispatch_trace_enabled() && println(
+                "[earned] pool discarded: the queue was empty when $(length(ids)) workers were ready " *
+                "startup=$(round(_seconds_since(t0); digits=2))s")
             d.phase = :final
             return nothing
         end

@@ -208,10 +208,22 @@ end
 end
 
 @testset "a pool starts only for workers that will find a queued sample" begin
-    @test SC._joinable_workers(100, 1.0, 15.0, 8, 7) == 7      # 85 left when ready
-    @test SC._joinable_workers(30, 1.0, 15.0, 8, 7) == 2       # 15 left: two workers' worth
-    @test SC._joinable_workers(15, 1.0, 15.0, 8, 7) == 0       # drained as the pool is ready
+    @test SC._joinable_workers(100, 1.0, 15.0, 8, 7) == 7      # 70 left when ready, allowing for contention
+    @test SC._joinable_workers(45, 1.0, 15.0, 8, 7) == 2       # 15 left: two workers' worth
+    @test SC._joinable_workers(30, 1.0, 15.0, 8, 7) == 0       # drained as the pool is ready
     @test SC._joinable_workers(10, 1.0, 0.0, 8, 7) == 2        # a warm pool takes what is queued
+end
+
+@testset "a check after one sample counts every sample in flight" begin
+    d = SC._EarnedDispatch(collect(1:20), 4; first_check=1)
+    sleep(0.5)                                             # one sample took 0.5 s
+    d.done[] = 1
+    take!(d.jobs)
+    seen = Ref{Any}(nothing)
+    SC._earned_step!(d, (rem, rate) -> (seen[] = (rem, rate); false))
+    @test seen[][2] > 3.0                                  # 4 in flight: about 8/s, not 2/s
+    # 19 queued drain in about 2.4 s, before a 3 s start: no worker could join.
+    @test SC._joinable_workers(seen[]..., 3.0, 4, 4) == 0
 end
 
 @testset "the earn check starts no pool the campaign would outlast" begin

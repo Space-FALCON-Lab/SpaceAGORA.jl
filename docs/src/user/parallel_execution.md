@@ -33,7 +33,14 @@ No process runs more than eight samples at once when the workload prefers
 processes, because many concurrently allocating samples in one process spend
 their time in garbage collection; the pool the router starts is single-thread
 workers, one per remaining core, and has several threads per worker only when
-memory limits the number of processes. The workers then join the same queue, and the pool is
+memory limits the number of processes. A campaign that prefers threads but could use
+the pool starts eight samples wide in its own process. Once its first sample has
+finished, it predicts the garbage-collection share at all its threads from the
+share it measured (linearly in width). A cheap campaign widens to all its threads; a
+heavy one (predicted share above 15%) starts single-thread workers at once for the
+other cores, and when they join the coordinator keeps one sample. Single-thread processes are used
+because they were the only layout without rare long GC stalls in the measurements,
+whatever the mean share. The workers then join the same queue, and the pool is
 kept only if the campaign runs faster with it. A short campaign therefore never pays for a
 pool, and a pool already running from an earlier campaign is used at once.
 Nothing needs configuring:
@@ -203,7 +210,8 @@ run_monte_carlo(sample, seeds; route_features=features)           # finds the po
 
 The call is optional: without it, or when it returns `nothing` (the campaign
 would run on threads, or the pool already exists), `run_monte_carlo` behaves as
-before. The pool stays the router's. `warmup` takes the place of
+before. A warm pool the call started runs beside the coordinator's own samples, as a
+pool that joins a running campaign does. The pool stays the router's. `warmup` takes the place of
 [`PROCESS_WARMUP`](@ref), which a background start cannot see.
 
 ### GRAM atmosphere models in threaded campaigns

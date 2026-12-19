@@ -7,8 +7,8 @@
 #       -- bash benchmarks/studies/mars_mixed_regime_constellation/expanse/mc_campaign.sh
 #   DRY=1 bash .../mc_campaign.sh        # prints the commands, runs no Julia
 #
-# Sizing (trx50, 2026-12-17, 64 samples of 1 orbit, logs/2026-12-15_mars-mixed-regime-
-# constellation.md): 16 x 4 took 91.7 s (with #681) and 93.9 s, peak 38.7 / 38.6 GB, mean
+# Sizing (trx50, 2026-12-17, 64 samples of 1 orbit,
+# measured during the study): 16 x 4 took 91.7 s (with #681) and 93.9 s, peak 38.7 / 38.6 GB, mean
 # sample 56.2 / 59.1 s. Derived for 32 x 4: ~77 GB (2 x 38.7); 2048 samples on 128 slots,
 # 16 rounds of ~60 s, ~16 min plus worker start-up. --mem 200G and --time 02:00:00 leave
 # margin for Expanse's slower cores and 128-way contention (ASSUMED).

@@ -59,10 +59,10 @@ const INITIAL_TIME = InitialTime(year=2001, month=11, day=6, hour=19, minute=0, 
 const EI_KM = 160.0
 const CONTROL_PERIOD_S = 1 / 3          # the EDG example's 3 Hz tick; the attitude loop shares it (ASSUMED)
 # Guidance and control tick only while a spacecraft is below the entry interface
-# (Evan, 2026-12-15). MARS_MMC_GNC_GATE=always restores 3 Hz ticks for the whole run.
+# (study design choice, 2026-12-15). MARS_MMC_GNC_GATE=always restores 3 Hz ticks for the whole run.
 const GNC_GATE = Symbol(get(ENV, "MARS_MMC_GNC_GATE", "in_atmosphere"))
 # Outside the atmosphere the attitude hold ticks at this period with its coast
-# gains, so the bus stays near LVLH between passes (Evan, 2026-12-15). EDG ticks
+# gains, so the bus stays near LVLH between passes (study design choice, 2026-12-15). EDG ticks
 # only in the pass. 30 fast periods; ASSUMED.
 const COAST_PERIOD_S = 30 * CONTROL_PERIOD_S
 const COAST_WN_RAD_S = 0.02   # wn*dt = 0.2 at the coast tick, near the 3 Hz loop's 0.17; ASSUMED

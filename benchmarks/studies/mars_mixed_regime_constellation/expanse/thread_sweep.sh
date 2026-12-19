@@ -12,7 +12,7 @@
 # STEPS_AT (default 128) to $OUT/steps_t<STEPS_AT>.csv. PROFILE=1 adds one profiled solve
 # at 16 and at 128 threads (profile_t<N>.txt in $OUT), off by default.
 #
-# Sizing (each number's source is logs/2026-12-15_mars-mixed-regime-constellation.md):
+# Sizing (measured during the study's development runs):
 # 128 + 896 over 300 s took 243.12 s forced serial and 160.17 s auto at 8 threads
 # (sf3, mmc-diag128b), so serial at 1200 s is ~972 s (derived, 4 x 243.12). trx50 32 + 992
 # at 1200 s (pre-#664 build) took 258.65-389.20 s at 16-128 threads. Upper bound: the four

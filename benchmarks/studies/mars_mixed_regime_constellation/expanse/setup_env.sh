@@ -4,7 +4,7 @@
 #       -- bash benchmarks/studies/mars_mixed_regime_constellation/expanse/setup_env.sh
 # Builds the jobs' environment next to this script: the tree's SpaceAGORA developed in
 # place, the EDG provider pinned to dd852304d (EDG PR 26, the version every trx50 sizing
-# used; Evan 2026-12-17), the driver's CSV/DataFrames, and GRAMSuite's own
+# used; chosen 2026-12-17), the driver's CSV/DataFrames, and GRAMSuite's own
 # dependencies (GRAMSuite is loaded from data/GRAMSuite.jl on LOAD_PATH, so its
 # packages must resolve from this environment). Then it checks that native GRAM
 # builds, that Mars GRAM instances may run concurrently (the thread-safe libGRAM),

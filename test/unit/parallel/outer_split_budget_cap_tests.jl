@@ -149,3 +149,36 @@ end
         PP._TOPOLOGY_CACHE[] = saved
     end
 end
+
+@testset "an automatic inner budget stays on one socket" begin
+    PP = SpaceAGORA.ParallelProfiles
+    n = Base.Threads.nthreads()
+    if n < 4
+        @test_skip "needs julia --threads>=4"
+    else
+        saved = PP._TOPOLOGY_CACHE[]
+        try
+            # Two sockets of n/2 cores: the whole pool is physical, one socket is half.
+            half = n ÷ 2
+            two = merge(PP.machine_topology(), (physical_cores = n, sockets = 2, physical_cores_per_socket = half))
+            one = merge(two, (sockets = 1, physical_cores_per_socket = n))
+            floor1 = "SPACEAGORA_AUTO_THREAD_MIN_BUDGET" => "1"
+            PP._TOPOLOGY_CACHE[] = two
+            withenv("SPACEAGORA_INNER_THREAD_BUDGET" => nothing, floor1) do
+                @test PPolCap.effective_inner_thread_budget() == half
+            end
+            withenv("SPACEAGORA_INNER_THREAD_BUDGET" => string(n), floor1) do
+                @test PPolCap.effective_inner_thread_budget() == n
+            end
+            withenv("SPACEAGORA_INNER_THREAD_BUDGET" => string(half + 1), floor1) do
+                @test PPolCap.effective_inner_thread_budget() == half + 1
+            end
+            PP._TOPOLOGY_CACHE[] = one
+            withenv("SPACEAGORA_INNER_THREAD_BUDGET" => nothing, floor1) do
+                @test PPolCap.effective_inner_thread_budget() == n
+            end
+        finally
+            PP._TOPOLOGY_CACHE[] = saved
+        end
+    end
+end

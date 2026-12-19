@@ -36,6 +36,7 @@ function _edg_test_context(;
     density_model=_EDG_SM.ExponentialAtmosphereModel(density_reference_kg_m3, 100e3, 20e3; temperature_k=150.0),
     planning_horizon_s=5_000.0,
     heat_load_security_mode=true,
+    ephemerides_model=_EDG_SM.SimpleEphemeridesModel(),
 )
     planet = _EDG_SM.Mars()
     planet.L_PI .= @SMatrix [1.0 0.0 0.0; 0.0 1.0 0.0; 0.0 0.0 1.0]
@@ -109,7 +110,7 @@ function _edg_test_context(;
             planet=planet,
             EI=160.0,
             density_model=density_model,
-            ephemerides_model=_EDG_SM.SimpleEphemeridesModel(),
+            ephemerides_model=ephemerides_model,
             topography=false,
             topo_degree=0,
             topo_order=0,

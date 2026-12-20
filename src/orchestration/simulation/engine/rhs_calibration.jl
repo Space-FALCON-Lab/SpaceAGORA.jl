@@ -1853,9 +1853,24 @@ function _time_callback_block(cb, stub, n_calls::Int)::Float64
     return _rhs_reduce_samples(samples)
 end
 
-# Accepted steps the solve will take, by the same crude estimate the in-run
-# identification length gate uses (evaluations / stages).
-@inline _estimated_accepted_steps(p)::Float64 = _rhs_estimated_evaluations(p) / 7.0
+# Accepted steps the solve will take: the in-run identification length gate's
+# crude estimate (evaluations / stages), or the periodic GNC ticks if there are
+# more. Every tick is a solver stop, so a run whose fastest clock ticks every T
+# seconds takes at least mission_time / T steps however large dt_max is. The
+# Mars study's 3 Hz ticks give 49176 of the 52373 steps it took, where dt_max
+# alone gives 821, which left the density width verdict with 1/60 of the callback
+# time it was to be worth and so ended it before it could find a width.
+function _estimated_accepted_steps(p)::Float64
+    args = p.args
+    period = Inf
+    for rates in (args.guidance_model.guidance_rates, args.navigation_model.navigation_rates,
+                  args.control_model.control_rates), rate in rates
+        0 < rate < period && (period = Float64(rate))
+    end
+    mission_s = Float64(args.mission_configuration.mission_time)
+    ticks = isfinite(period) && isfinite(mission_s) && mission_s > 0 ? mission_s / period : 0.0
+    return max(_rhs_estimated_evaluations(p) / 7.0, ticks)
+end
 
 function _calibrate_density_callback_width!(p, u0, args)::Nothing
     sb = p.shared_buffers

@@ -29,10 +29,14 @@ worker processes in the background when the rest of the campaign is long enough
 to repay the pool's startup: at once for workloads that prefer processes (native
 GRAM point density), otherwise once its first samples have measured the
 campaign. A pool starts only if samples will still be queued when it is ready.
-No process runs more than eight samples at once when the workload prefers
-processes, because many concurrently allocating samples in one process spend
-their time in garbage collection; the pool the router starts is single-thread
-workers, one per remaining core, and has several threads per worker only when
+Many concurrently allocating samples in one process spend their time in garbage
+collection, so the coordinator runs at most eight samples at once when the
+workload prefers processes. On Julia 1.12.5 and later the router sizes its pool
+by trading the start-up of each extra process against the garbage collection
+of each extra thread per process: for 128 samples on 64 cores it starts 8
+workers of 8 threads. On Julia 1.12.0 to 1.12.4, whose multi-threaded processes
+can stall in garbage collection (JuliaLang/julia#59861), the pool is
+single-thread workers, one per core, with several threads per worker only when
 memory limits the number of processes. The workers then join the same queue, and the pool is
 kept only if the campaign runs faster with it. A short campaign therefore never pays for a
 pool, and a pool already running from an earlier campaign is used at once.
@@ -191,10 +195,8 @@ dispatching, for example with `remotecall_wait` on the ids that
 A cold campaign starts its worker pool inside `run_monte_carlo`, and each
 worker then compiles its first sample. Do not warm the coordinator up with a
 solve of its own before such a campaign: when the router starts a pool it runs
-one sample on the coordinator while the pool starts and none once the pool fills
-the cores, so a warm-up only adds serial time before the call (on a 64-core
-machine, 128 Mars samples took about the same end to end as a hand-set pool of
-64 single-thread workers without it, and 12% longer with it). A script that does
+no samples on the coordinator while the pool starts or once the pool fills the
+cores, so a warm-up only adds serial time before the call. A script that does
 other setup first (building the scenario) can also hide the pool's start by
 starting it at the top, with the same description of the campaign it will pass
 to `run_monte_carlo`:

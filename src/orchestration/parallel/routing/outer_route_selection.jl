@@ -195,10 +195,15 @@ process, with native GRAM's per-spacecraft footprint added to each worker's
 estimate. `0` or `1` means the route is not worth offering.
 """
 function effective_process_workers(f::OuterRouteFeatures, t::OuterRouteTuning)::Int
-    t.memory_aware || return t.process_max_workers
+    return min(t.process_max_workers, process_memory_cap(f, t))
+end
+
+# Worker processes that fit in memory, apart from the tuning's own cap; no bound
+# when the tuning is not memory-aware.
+function process_memory_cap(f::OuterRouteFeatures, t::OuterRouteTuning)::Int
+    t.memory_aware || return typemax(Int)
     extra = _is_native_gram_point_density(f) ? native_gram_worker_extra_bytes(f.n_sats) : 0
-    return min(t.process_max_workers,
-               memory_worker_cap(extra_per_worker=extra, resident=t.process_workers_resident))
+    return memory_worker_cap(extra_per_worker=extra, resident=t.process_workers_resident)
 end
 
 @inline function _process_route_fits(f::OuterRouteFeatures, t::OuterRouteTuning)::Bool

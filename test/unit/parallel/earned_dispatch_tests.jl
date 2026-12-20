@@ -296,12 +296,26 @@ process_features(samples=128) = SC.campaign_route_features(
     @test cold.route === :process
     @test cold.serialized
     @test (cold.locals, cold.workers, cold.slots) ==
-          let c = SC._campaign_layout(128, T, PP._outer_process_core_cap(), true, 0, 1, false;
-                                      serialized=true, memory_workers=PP.effective_process_workers(f, tuning))
+          let cores = PP._outer_process_core_cap(), cap = PP.process_memory_cap(f, tuning),
+              bound = cap < min(cores, tuning.process_max_workers),
+              c = SC._campaign_layout(128, T, bound ? cores : tuning.process_max_workers, true, 0, 1, false;
+                                      serialized=true, memory_workers=bound ? cap : typemax(Int))
               (c.locals, c.workers, c.slots)
           end
     held = SC._router_layout(128, f, tuning, 3, 2, false)   # a held pool is used as it is
     @test held.slots == 2
+end
+
+@testset "a low process_max_workers is the caller's cap, not a memory bound" begin
+    f = process_features()
+    base = SC._campaign_route_tuning()
+    with(; kw...) = PP.OuterRouteTuning(; NamedTuple{fieldnames(PP.OuterRouteTuning)}(
+        ntuple(i -> getfield(base, i), fieldcount(PP.OuterRouteTuning)))..., kw...)
+    # The withheld process route of `_monte_carlo_tuning`: no pool, as on main.
+    one = SC._router_layout(128, f, with(process_max_workers=1, memory_aware=false), 0, 1, false)
+    @test one.workers < SC._min_pool_workers(SC.campaign_process_pool(), one.slots)
+    four = SC._router_layout(128, f, with(process_max_workers=4, memory_aware=false), 0, 1, false)
+    @test (four.workers, four.slots) == (4, 1)
 end
 
 @testset "an early pool start does nothing a campaign would not do" begin

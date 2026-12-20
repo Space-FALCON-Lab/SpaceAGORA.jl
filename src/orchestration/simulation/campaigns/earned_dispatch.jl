@@ -510,12 +510,15 @@ function _router_layout(n::Int, features::OuterRouteFeatures, tuning::OuterRoute
     route = ParallelProfiles.default_outer_route(
         features; tuning=tuning, machine_class=ParallelProfiles._machine_parallel_class(),
         threads_available=nthreads > 1, parallel_enabled=true)
-    # The core limit and the memory cap on processes stay apart:
-    # `effective_process_workers` is their minimum, which would turn a
-    # memory-bound pool into fewer samples instead of multi-thread workers.
-    memory_workers = :process in candidates ? ParallelProfiles.effective_process_workers(features, tuning) : 0
+    # Only a memory cap below both the core count and the tuning's own worker cap
+    # turns the pool into multi-thread workers that fill the cores. A low
+    # `process_max_workers` is the caller's limit (or the withheld process route
+    # of `_monte_carlo_tuning`) and is kept as the number of concurrent samples.
     cores = ParallelProfiles._outer_process_core_cap()
-    concurrent = :process in candidates ? (memory_workers < cores ? cores : tuning.process_max_workers) : 0
+    memory_cap = ParallelProfiles.process_memory_cap(features, tuning)
+    memory_bound = memory_cap < min(cores, tuning.process_max_workers)
+    memory_workers = memory_bound ? memory_cap : typemax(Int)
+    concurrent = :process in candidates ? (memory_bound ? cores : tuning.process_max_workers) : 0
     # Lock-bound native GRAM serializes its density calls across threads, so its
     # first sample already tells the earn check all it needs.
     serialized = ParallelProfiles._native_gram_lock_bound(features)

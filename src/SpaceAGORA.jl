@@ -1010,6 +1010,20 @@ using PrecompileTools: @compile_workload, @setup_workload
 include(joinpath(@__DIR__, "precompile_workload.jl"))
 
 ## 6. Runtime Initialization
+# Julia 1.12.0 through 1.12.4 can compile the same methods badly when several
+# threads compile them at once (JuliaLang/julia#59861, introduced by #56880 and
+# fixed in 1.12.5 by #60689). Which process gets the bad code varies run to run,
+# and the affected code allocates on every call, so threaded campaigns saw
+# garbage-collection pauses of minutes. The lower bound includes 1.12 prereleases.
+_threaded_inference_bug(v::VersionNumber)::Bool = v"1.12.0-" <= v < v"1.12.5"
+
+function _warn_threaded_inference_bug()
+	if _threaded_inference_bug(VERSION) && Threads.nthreads() > 1
+		@warn "Multi-threaded runs on Julia $VERSION can compile code that allocates heavily and causes long garbage-collection pauses (JuliaLang/julia#59861). Upgrade to Julia 1.12.5 or later, for example with `juliaup update` or `juliaup add 1.12`."
+	end
+	return nothing
+end
+
 # Runtime wiring that must not be baked into the precompiled image: these Refs
 # hold closures over EnvironmentModels functions, so assigning them at include
 # time would serialize a closure from an earlier world age. __init__ runs on
@@ -1018,6 +1032,7 @@ function __init__()
 	# Nothing measured about the precompiling host may stand in for this one
 	# (see `_reset_process_local_state!` in precompile_workload.jl).
 	_reset_process_local_state!()
+	ccall(:jl_generating_output, Cint, ()) == 1 || _warn_threaded_inference_bug()
 	try
 		SimulationModel.SimulationCallbacks._install_density_service_hooks!()
 	catch err

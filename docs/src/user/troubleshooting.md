@@ -46,6 +46,19 @@ other releases rather than run an untested combination.
   keeps its compiled caches in its own `~/.julia/compiled/v1.x` directory, so
   an earlier attempt on the wrong release needs no cleanup.
 
+## Long garbage-collection pauses in threaded runs
+
+**Symptom:** A multi-threaded run allocates far more memory than an identical
+run in another process, or spends minutes in garbage collection, and SpaceAGORA
+printed a warning about the Julia version at load.
+
+**Cause:** Julia 1.12.0 through 1.12.4 can compile code badly when several
+threads compile the same methods at once (JuliaLang/julia#59861). Which process
+gets the bad code varies from run to run.
+
+**Resolution:** Upgrade to Julia 1.12.5 or later (`juliaup update` or
+`juliaup add 1.12`).
+
 ## Wrong working directory
 
 **Symptom:** A documented command fails on a path it cannot find, for example

@@ -35,6 +35,12 @@ docs and the Odyssey example) declare `julia = "~1.12"`, which excludes Julia
 instantiating any of them (with juliaup: `juliaup add 1.12` and
 `juliaup default 1.12`) and confirm it with `julia --version`.
 
+Use Julia 1.12.5 or later for multi-threaded runs. Releases 1.12.0 through
+1.12.4 can compile code badly when several threads compile the same methods at
+once (JuliaLang/julia#59861), which makes the affected code allocate on every
+call and causes long garbage-collection pauses. SpaceAGORA warns when it loads
+on one of those releases with more than one thread.
+
 An unsupported release fails in one of two ways:
 
 - Resolving an environment, which the Odyssey example setup and every

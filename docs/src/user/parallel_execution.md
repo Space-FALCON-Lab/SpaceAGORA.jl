@@ -196,7 +196,13 @@ A cold campaign starts its worker pool inside `run_monte_carlo`, and each
 worker then compiles its first sample. Do not warm the coordinator up with a
 solve of its own before such a campaign: when the router starts a pool it runs
 no samples on the coordinator while the pool starts or once the pool fills the
-cores, so a warm-up only adds serial time before the call. A script that does
+cores, so a warm-up only adds serial time before the call. For the same reason,
+start a campaign that runs on the pool (native GRAM point density) with
+`julia -t 1`: a coordinator with idle threads still slows its pool's start (on a
+64-core machine, 128 Mars samples took 223.7 s end to end at `-t 64` and 221.7 s
+at `-t 1`, against 220.8 s for a hand-set pool of 8 workers of 8 threads). A
+campaign that runs on threads (analytic density) still wants `-t` set to the
+cores. A script that does
 other setup first (building the scenario) can also hide the pool's start by
 starting it at the top, with the same description of the campaign it will pass
 to `run_monte_carlo`:

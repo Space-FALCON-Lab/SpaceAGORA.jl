@@ -14,11 +14,14 @@
 # as workers have finished, the mixed allocation's rate over one more round is
 # compared with the threads-only rate, and the pool is withdrawn if it is slower.
 #
-# No Julia process runs more than `_MAX_SAMPLES_PER_PROCESS` samples at once
-# when the process route is preferred. The pool the router sizes is single-thread
-# workers, one per core beside the coordinator, and becomes a hybrid of
-# multi-thread workers only when memory limits the number of processes (see
-# `_campaign_layout`). When the route rule prefers
+# On a Julia with the threaded-inference GC bug (`_threaded_inference_bug`,
+# julia#59861, 1.12.0 up to 1.12.5) no process runs more than
+# `_MAX_SAMPLES_PER_PROCESS` samples at once when the process route is
+# preferred, and the pool the router sizes is single-thread workers, one per
+# core, becoming hybrid workers only when memory limits the number of
+# processes. On a fixed Julia the router sizes the pool by `_fixed_julia_workers`
+# instead (fewer processes, several threads each, when that is cheaper), still
+# within memory (see `_campaign_layout`). When the route rule prefers
 # processes and the pool is cold, the pool starts at once beside the
 # coordinator's samples, since waiting for a first sample only delays it (a
 # first sample took 35-40 s on trx50 and the start another 66 s), provided it
@@ -81,16 +84,41 @@ _min_pool_workers(pool::ProcessPool, slots::Int)::Int = (pool.caller_sized || sl
 # another workload disagrees.
 const _MAX_SAMPLES_PER_PROCESS = 8
 
+# Fixed-Julia pool sizing (`_fixed_julia_workers`): per-process start-up and
+# per-thread GC cost, both from one workload. Measured on trx50 (64 cores,
+# Julia 1.12.7, Mars Monte Carlo, 128 samples; record:
+# JAIS-2026-SpaceAGORA data/raw/trx50_jv127_policy_20261220): campaign walls
+# with the pool up were equal (64x1 151.6 s, 16x4 151.6 s, 8x8 155.9 s) while
+# whole-process walls were 8x8 218.2 s, 16x4 221.0 s, 64x1 248.2 s, so start-up
+# grows by about 0.6 s per process (8 to 64 processes: +35 s); median GC time
+# per sample was 1.25 s at 1 thread per process, 2.30 s at 4 and 4.09 s at 8,
+# about 0.4 s per extra thread in the process.
+# ponytail: one workload's slopes; measure them per run (the pool start already
+# records `_POOL_STARTUP_S`) if another workload disagrees.
+const _STARTUP_PER_PROCESS_S = 0.6
+const _GC_PER_SAMPLE_PER_THREAD_S = 0.4
+
+# The worker count with the least estimated end-to-end time on a fixed Julia:
+# start-up grows with processes, GC time per sample with threads per process.
+# Ties go to fewer processes.
+function _fixed_julia_workers(n_pool::Int, concurrent::Int, max_workers::Int)::Int
+    waves = n_pool / concurrent
+    cost(w) = _STARTUP_PER_PROCESS_S * w +
+              waves * _GC_PER_SAMPLE_PER_THREAD_S * (cld(concurrent, w) - 1)
+    return argmin(cost, 1:min(concurrent, max_workers))
+end
+
 # Coordinator samples beside a joined router-sized pool on a process-preferred
-# route. The long GC tails on trx50 all came from processes running several
-# samples at once, 8 per process included; 64 x 1 had none. Before the join the
+# route. On a Julia with the GC bug, the long GC tails on trx50 all came from
+# processes running several samples at once, 8 per process included; 64 x 1 had
+# none. Before the join the
 # coordinator keeps its layout width, so a pool that never joins leaves the
 # campaign on its threads.
 const _JOINED_LOCALS = 1
 
 """
     _campaign_layout(n, nthreads, concurrent, process_route, held, held_slots, caller_sized;
-                     serialized=false, memory_workers=typemax(Int)) -> (locals, workers, slots)
+                     serialized=false, memory_workers=typemax(Int), julia_version=VERSION) -> (locals, workers, slots)
 
 Where a campaign of `n` samples runs: `locals` samples on the coordinator's
 threads, and a pool of `workers` processes with `slots` samples each.
@@ -101,10 +129,13 @@ and `held_slots` are the workers the pool already holds and their thread count.
 
 A pool that holds workers, or that the caller sized, is used as it is. A pool
 the router sizes itself, on a process-preferred route, keeps the coordinator at
-most `_MAX_SAMPLES_PER_PROCESS` samples and gives the rest of `concurrent` to
-single-thread workers. Only when `memory_workers` is below that count do the
-workers take `cld(count, memory_workers)` slots each, hybrid workers, with the
-count itself held to `_MAX_SAMPLES_PER_PROCESS` per process. When threads are
+most `_MAX_SAMPLES_PER_PROCESS` samples and gives `concurrent` to the pool.
+On a Julia with the GC bug (`_threaded_inference_bug(julia_version)`) the pool
+is single-thread workers; only when `memory_workers` is below `concurrent` do
+the workers take `cld(count, memory_workers)` slots each, hybrid workers, with
+the count itself held to `_MAX_SAMPLES_PER_PROCESS` per process. On a fixed
+Julia `_fixed_julia_workers` picks the worker count (at most `memory_workers`)
+and the slots are `cld(concurrent, workers)`, with no per-process cap. When threads are
 preferred the coordinator keeps all its threads and the pool, if the earn check
 starts it, is single-thread workers that replace them. With no candidate there
 is no alternative layout, so the threads are not capped. On a process-preferred
@@ -115,7 +146,8 @@ A `serialized` (lock-bound native GRAM) coordinator is held to one by
 """
 function _campaign_layout(n::Int, nthreads::Int, concurrent::Int, process_route::Bool,
                           held::Int, held_slots::Int, caller_sized::Bool;
-                          serialized::Bool=false, memory_workers::Int=typemax(Int))
+                          serialized::Bool=false, memory_workers::Int=typemax(Int),
+                          julia_version::VersionNumber=VERSION)
     wanted = min(concurrent, n)
     locals = min(n, nthreads)
     process_route && wanted > 0 && (locals = min(locals, _MAX_SAMPLES_PER_PROCESS))
@@ -131,6 +163,10 @@ function _campaign_layout(n::Int, nthreads::Int, concurrent::Int, process_route:
     (pool_concurrent > 0 && n > locals) || return (locals=locals, workers=0, slots=1)
     process_route || return (locals=locals, workers=pool_concurrent, slots=1)
     memory_workers = clamp(memory_workers, 1, pool_concurrent)  # also keeps the product below from overflowing
+    if !parentmodule(@__MODULE__)._threaded_inference_bug(julia_version)  # defined in SpaceAGORA.jl, after this file loads
+        workers = _fixed_julia_workers(n - locals, pool_concurrent, memory_workers)
+        return (locals=locals, workers=workers, slots=cld(pool_concurrent, workers))
+    end
     pool_concurrent = min(pool_concurrent, _MAX_SAMPLES_PER_PROCESS * memory_workers)
     workers = min(pool_concurrent, memory_workers)
     return (locals=locals, workers=workers, slots=cld(pool_concurrent, workers))

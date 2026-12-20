@@ -182,9 +182,10 @@ end
     @test d.locals == 4
 end
 
-@testset "the router sizes its pool as single-thread workers unless memory limits processes" begin
+@testset "on a Julia with the GC bug the router sizes its pool as single-thread workers unless memory limits processes" begin
     layout(n, t, c; route=true, held=0, held_slots=1, caller=false, serialized=false, mem=typemax(Int)) =
-        SC._campaign_layout(n, t, c, route, held, held_slots, caller; serialized=serialized, memory_workers=mem)
+        SC._campaign_layout(n, t, c, route, held, held_slots, caller; serialized=serialized, memory_workers=mem,
+                            julia_version=v"1.12.1")
     # The coordinator keeps 8 until the pool joins and one after, so the pool takes the whole limit.
     @test layout(128, 64, 64) == (locals=8, workers=64, slots=1)
     @test layout(128, 64, 64; serialized=true) == (locals=8, workers=64, slots=1)
@@ -204,6 +205,24 @@ end
     # A pool that holds workers, or the caller sized, is used as it is.
     @test layout(128, 64, 64; held=4, held_slots=4) == (locals=8, workers=16, slots=4)
     @test layout(128, 64, 64; held=2, held_slots=4, caller=true) == (locals=8, workers=2, slots=4)
+end
+
+@testset "on a fixed Julia the router picks the pool's processes by estimated end-to-end time" begin
+    layout(n, t, c; route=true, held=0, held_slots=1, caller=false, mem=typemax(Int)) =
+        SC._campaign_layout(n, t, c, route, held, held_slots, caller; memory_workers=mem, julia_version=v"1.12.7")
+    # Fewer processes of several threads beat one per core: start-up grows per process, GC per extra thread.
+    @test layout(128, 64, 64) == (locals=8, workers=8, slots=8)
+    @test layout(1024, 64, 64) == (locals=8, workers=32, slots=2)   # more samples per core, fewer threads per process
+    @test layout(24, 12, 12) == (locals=8, workers=3, slots=4)      # fewer samples, fewer processes
+    @test layout(128, 12, 12) == (locals=8, workers=12, slots=1)    # single-thread when it is cheapest
+    # Memory still caps the processes, and a slot count above the old per-process cap is allowed.
+    @test layout(128, 64, 64; mem=4) == (locals=8, workers=4, slots=16)
+    # Held, caller-sized, threads-preferred and candidate-less layouts are as on any Julia.
+    @test layout(128, 64, 64; held=4, held_slots=4) == (locals=8, workers=16, slots=4)
+    @test layout(128, 64, 64; held=2, held_slots=4, caller=true) == (locals=8, workers=2, slots=4)
+    @test layout(128, 64, 64; route=false) == (locals=64, workers=64, slots=1)
+    @test layout(128, 64, 0) == (locals=64, workers=0, slots=1)
+    @test layout(6, 64, 64) == (locals=6, workers=0, slots=1)
 end
 
 @testset "a pool starts only for workers that will find a queued sample" begin

@@ -225,10 +225,10 @@ end
     @test SC._joinable_workers(seen[]..., 3.0, 4, 4) == 0
 end
 
-@testset "a cold pool starts at once only if the queue outlasts its start" begin
-    @test SC._workers_at_once(128, 8, 15.0, 8, 7) == 7      # 120 queued against 8 per 15 s
-    @test SC._workers_at_once(128, 8, 60.0, 8, 7) == 7
-    @test SC._workers_at_once(24, 8, 15.0, 8, 7) == 0       # 16 queued drain before it is ready
+@testset "a cold pool started at once covers every sample queued behind the coordinator" begin
+    @test SC._workers_at_once(128, 8, 15.0, 8, 7) == 7      # capped by the pool
+    @test SC._workers_at_once(64, 8, 15.0, 1, 64) == 56     # trx50 Mars: 40 left 8 samples for a second wave
+    @test SC._workers_at_once(24, 8, 15.0, 8, 7) == 2       # 16 queued, 8 per worker
     @test SC._workers_at_once(8, 8, 15.0, 8, 7) == 0        # the coordinator takes every sample
     @test SC._workers_at_once(128, 8, 0.0, 8, 7) == 0       # warm: the static runner starts it
 end

@@ -398,13 +398,17 @@ _warm_local_slots(join_cap::Int, features::OuterRouteFeatures, tuning::OuterRout
 _joined_locals(locals::Int, route::Symbol, caller_sized::Bool)::Int =
     route === :process && !caller_sized ? min(locals, _JOINED_LOCALS) : locals
 
-# Workers to start before any sample has run: those that will find a queued
-# sample when ready. No rate is measured yet, so one sample per thread per
-# startup is assumed (ASSUMED); the compare phase measures the real rate. A warm
-# pool (zero startup) is handled by the static runner, not here.
+# Workers to start before any sample has run: one per sample queued behind the
+# coordinator's first wave. No rate is measured yet, and guessing one undersized
+# the pool: on trx50 (Mars, 64 samples of 8 spacecraft, 8 coordinator samples)
+# the guess of one sample per thread per startup, halved by `_JOIN_MARGIN`,
+# started 40 workers for 56 queued samples, and the 8 left over ran as a second
+# wave (164.7 s against 92.6 s for a warm 64x1 pool). A worker that finds the
+# queue empty costs only its start, on a core the coordinator does not use, and
+# the compare step withdraws it. A warm pool (zero startup) is handled by the
+# static runner, not here.
 _workers_at_once(n::Int, locals::Int, startup_s::Float64, slots::Int, pool_cap::Int)::Int =
-    startup_s > 0.0 && n > locals ?
-        _joinable_workers(n - locals, locals / startup_s, startup_s, slots, pool_cap) : 0
+    startup_s > 0.0 && n > locals ? min(pool_cap, cld(n - locals, slots)) : 0
 
 function _dispatch_earned(f, seeds::Vector, locals::Int, pool_cap::Int,
                           features::OuterRouteFeatures, tuning::OuterRouteTuning;

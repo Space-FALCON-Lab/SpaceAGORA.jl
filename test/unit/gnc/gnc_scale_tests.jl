@@ -164,6 +164,14 @@ for (T, Abstract, tick, safe) in ((:ThreadedGd, :AbstractGuidanceModel, :update_
     end
 end
 
+# A thread-safe guidance model whose tick costs nothing.
+struct CheapGd <: AbstractGuidanceModel
+    threads::Vector{Int}
+end
+CheapGd(n::Int) = CheapGd(zeros(Int, n))
+SpaceAGORA.update_guidance!(m::CheapGd, u, p, t::Float64, i::Int) = (m.threads[i] = Threads.threadid(); nothing)
+CB.gnc_model_threadsafe(::CheapGd) = true
+
 const PLANET = SM.make_no_gram_planet(:earth)
 
 # `n` spacecraft, each declaring `per_spacecraft` (a guidance, navigation and
@@ -395,6 +403,98 @@ end
         if Threads.nthreads() > 1
             @test length(unique(ran_on[:threaded_gd])) > 1
             @test length(unique(ran_on[:threaded_nav])) > 1
+        end
+    end
+
+    @testset "a tick threads by the spacecraft due, not the scope" begin
+        n = 16
+        slot = SM.GNCScopeSlot("test", AllSpacecraft(), collect(1:n))
+        stand_in = (; is_active=trues(n), shared_buffers=(; rhs_env_config=Ref{Any}(nothing)))   # parameters of no run
+        # Ticks of the guidance model for the spacecraft in `due_set`, directly, with
+        # the thread each ran on (0: not ticked).
+        function tick_due(due_set)
+            model = ThreadedGd(n)
+            withenv_plan("SPACEAGORA_CONTROL_CALLBACK_THREAD_THRESHOLD" => "8", "SPACEAGORA_AUTO_THREAD_MIN_BUDGET" => "2";
+                         control=:auto) do
+                CB._gnc_tick_scope!(SpaceAGORA.update_guidance!, model, nothing, stand_in, 0.0, n, slot, in(due_set))
+            end
+            return model.threads
+        end
+        few = tick_due((2, 3))                   # below the threshold of 8
+        @test findall(>(0), few) == [2, 3]
+        @test length(unique(filter(>(0), few))) == 1
+        many = tick_due(Tuple(1:2:n))            # at the threshold
+        @test findall(>(0), many) == collect(1:2:n)
+        Threads.nthreads() > 1 && @test length(unique(filter(>(0), many))) > 1
+        @test CB._due_positions(slot, 1:n, in((3, 7))) == [3, 7]
+        @test @allocated(CB._due_positions(slot, 1:n, in((3, 7)))) == 0
+    end
+
+    @testset "a tick below the threshold threads only when timing says it pays" begin
+        n = 16
+        stand_in = (; is_active=trues(n), shared_buffers=(; rhs_env_config=Ref{Any}(nothing)))
+        # `ticks` ticks of `model` over the spacecraft 2 and 3, each time on a fresh
+        # `due` set, in one slot: long enough for the slot's trial to decide.
+        function decided_route(model, ticks)
+            slot = SM.GNCScopeSlot("test", AllSpacecraft(), collect(1:n))
+            withenv_plan("SPACEAGORA_CONTROL_CALLBACK_THREAD_THRESHOLD" => "8", "SPACEAGORA_AUTO_THREAD_MIN_BUDGET" => "2";
+                         control=:auto) do
+                for _ in 1:ticks
+                    CB._gnc_tick_scope!(SpaceAGORA.update_guidance!, model, nothing, stand_in, 0.0, n, slot, in((2, 3)))
+                end
+            end
+            return slot.trials[2].decision      # the bucket of two due spacecraft
+        end
+        # Two ticks of 2 ms each (a sleep, so the two overlap on any thread count).
+        Threads.nthreads() > 1 && @test decided_route(ThreadedGd(n), 20) === :pool
+        # Two ticks of microseconds never repay a dispatch.
+        @test decided_route(CheapGd(n), 20) === :serial
+        # Only the due spacecraft ran, whichever route the trial handed out.
+        model = ThreadedGd(n)
+        decided_route(model, 20)
+        @test findall(>(0), model.threads) == [2, 3]
+    end
+
+    @testset "the step estimate counts the GNC ticks, which are solver stops" begin
+        estimate(rates; dt_max=20.0, mission_time=16392.0) = SpaceAGORA.SimulationEngine._estimated_accepted_steps((;
+            args=(; mission_configuration=(; mission_time),
+                integration_tolerances=(; dt_max_orbit=dt_max),
+                guidance_model=(; guidance_rates=rates[1]), navigation_model=(; navigation_rates=rates[2]),
+                control_model=(; control_rates=rates[3]))))
+        @test estimate(([1 / 3], Float64[], [1 / 3])) ≈ 16392 * 3     # the ticks: 49176, not mission / dt_max = 819.6
+        @test estimate((Float64[], Float64[], [1.0, 0.5])) ≈ 16392 * 2  # the fastest clock counts
+        @test estimate((Float64[], Float64[], Float64[])) ≈ 16392 / 20.0   # no clocks: the step bound
+    end
+
+    @testset "two due ticks on the spin pool overlap and leave its width alone" begin
+        # Needs a pool of at least two workers; with fewer there is no width to keep.
+        if Threads.nthreads() >= 3
+            PP = SpaceAGORA.SimulationModel.ParallelPolicy
+            nt = Threads.nthreads()
+            withenv("SPACEAGORA_HARMONICS_BATCH_SPIN_BARRIER" => "on", "SPACEAGORA_INNER_THREAD_BUDGET" => string(nt)) do
+                p = (; shared_buffers=(; rhs_env_config=Ref{Any}(SpaceAGORA.SimulationEngine._snapshot_rhs_plan_env_config())))
+                try
+                    PP.threaded_foreach_worker_spin((_, _) -> nothing, :rhs_harmonics_batch, nt, nt)   # an RHS dispatch
+                    pool = PP._spin_barrier_pool_for(:rhs_harmonics_batch)
+                    width = pool.width[]
+                    @test width >= 2
+                    ran = zeros(Int, 2)
+                    ids = zeros(Int, 2)
+                    CB._callback_foreach(p, :control_callback, 2, nt) do i
+                        ran[i] += 1
+                        ids[i] = Threads.threadid()
+                        t0 = time_ns()
+                        while time_ns() - t0 < 2_000_000 end
+                    end
+                    @test ran == [1, 1]
+                    @test ids[1] != ids[2]
+                    # Narrowing it would park the other workers, and the RHS's next dispatch
+                    # would pay their wake-ups, every step.
+                    @test pool.width[] == width
+                finally
+                    PP.release_spin_barrier_pool!(:rhs_harmonics_batch)
+                end
+            end
         end
     end
 

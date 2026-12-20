@@ -324,6 +324,7 @@ module Planets
     # none did). Written at planet construction under the SPICE body lock.
     const _GM_MATCH = Ref{@NamedTuple{de::String, kernel::Union{Nothing, String}}}((de = "", kernel = nothing))
     const _GM_WARNED = Set{Tuple{String, String}}()
+    const _GM_WARNED_LOCK = ReentrantLock()
 
     function _gm_kernel_name(planetary_kernel::AbstractString)::Union{Nothing, String}
         de = match(r"^de(\d+)", lowercase(basename(planetary_kernel)))
@@ -359,8 +360,10 @@ module Planets
     function _warn_gm_fallback(body::String, value_m3s2::Float64)
         de = _GM_MATCH[].de
         key = (body, de)
-        key in _GM_WARNED && return nothing
-        push!(_GM_WARNED, key)
+        first = lock(_GM_WARNED_LOCK) do
+            key in _GM_WARNED ? false : (push!(_GM_WARNED, key); true)
+        end
+        first || return nothing
         @warn "No GM kernel matches $(isempty(de) ? "the loaded ephemeris" : de) for $body; " *
             "using $value_m3s2 m^3/s^2 (a built-in value, not from a GM kernel)."
         return nothing

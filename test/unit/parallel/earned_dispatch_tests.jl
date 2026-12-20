@@ -186,17 +186,17 @@ end
     layout(n, t, c; route=true, held=0, held_slots=1, caller=false, serialized=false, mem=typemax(Int)) =
         SC._campaign_layout(n, t, c, route, held, held_slots, caller; serialized=serialized, memory_workers=mem)
     # The coordinator keeps 8 until the pool joins and one after, so the pool takes the whole limit.
-    @test layout(128, 64, 64) == (locals=8, workers=64, slots=1)
-    @test layout(128, 64, 64; serialized=true) == (locals=8, workers=64, slots=1)
-    @test layout(128, 32, 32) == (locals=8, workers=32, slots=1)
-    @test layout(128, 12, 12) == (locals=8, workers=12, slots=1)
-    @test layout(128, 2, 2) == (locals=2, workers=2, slots=1)      # limit within the coordinator's width
-    @test layout(20, 64, 64) == (locals=8, workers=20, slots=1)    # starts are bounded by what is queued when the pool is ready
+    @test layout(128, 64, 64) == (locals=1, workers=64, slots=1)
+    @test layout(128, 64, 64; serialized=true) == (locals=1, workers=64, slots=1)
+    @test layout(128, 32, 32) == (locals=1, workers=32, slots=1)
+    @test layout(128, 12, 12) == (locals=1, workers=12, slots=1)
+    @test layout(128, 2, 2) == (locals=1, workers=2, slots=1)      # limit within the coordinator's width
+    @test layout(20, 64, 64) == (locals=1, workers=20, slots=1)    # starts are bounded by what is queued when the pool is ready
     @test layout(6, 64, 64) == (locals=6, workers=0, slots=1)      # the coordinator takes them all
     # Memory limits the processes: the same samples run as multi-thread workers.
-    @test layout(128, 64, 64; mem=8) == (locals=8, workers=8, slots=8)
-    @test layout(128, 64, 64; mem=1) == (locals=8, workers=1, slots=8)   # at most S samples per process
-    @test layout(128, 64, 64; mem=64) == (locals=8, workers=64, slots=1)
+    @test layout(128, 64, 64; mem=8) == (locals=1, workers=8, slots=8)
+    @test layout(128, 64, 64; mem=1) == (locals=1, workers=1, slots=8)   # at most S samples per process
+    @test layout(128, 64, 64; mem=64) == (locals=1, workers=64, slots=1)
     # Threads preferred: the coordinator keeps its threads, and single-thread workers replace them if earned.
     @test layout(128, 64, 64; route=false) == (locals=64, workers=64, slots=1)
     # No process candidate: threads only, uncapped.

@@ -118,7 +118,14 @@ function _campaign_layout(n::Int, nthreads::Int, concurrent::Int, process_route:
                           serialized::Bool=false, memory_workers::Int=typemax(Int))
     wanted = min(concurrent, n)
     locals = min(n, nthreads)
-    process_route && wanted > 0 && (locals = min(locals, _MAX_SAMPLES_PER_PROCESS))
+    if process_route && wanted > 0
+        locals = min(locals, _MAX_SAMPLES_PER_PROCESS)
+        # A cold router pool takes every queued sample, so the coordinator runs
+        # its joined share from the start: on trx50 (Mars, 64 samples) its 8
+        # samples beside 56 starting workers took 352-360 s each, about 220 s of
+        # it in GC, against a 92.6 s campaign for a warm 64x1 pool.
+        held == 0 && !caller_sized && wanted > 1 && n > locals && (locals = _JOINED_LOCALS)
+    end
     if held > 0 || caller_sized
         workers = cld(wanted, held_slots)
         return (locals=locals, workers=caller_sized ? min(workers, held) : workers, slots=held_slots)

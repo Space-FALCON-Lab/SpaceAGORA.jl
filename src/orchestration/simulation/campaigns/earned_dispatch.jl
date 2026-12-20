@@ -535,7 +535,7 @@ const _EARLY_POOL_START = Ref{Union{Nothing, Task}}(nothing)
     start_campaign_pool(features::OuterRouteFeatures; warmup=nothing) -> Union{Nothing, NamedTuple}
 
 Start, in the background, the worker pool that [`run_monte_carlo`](@ref) would
-build for a campaign described by `features` (from [`campaign_route_features`](@ref),
+build for a campaign described by `features` (from `SpaceAGORA.SimulationCampaigns.campaign_route_features`,
 with `samples` set), so the workers load and warm up while the script does its
 own setup. Call it at the top of the script. The later `run_monte_carlo` call
 with the same `features` waits for the start if it is still running and uses

@@ -703,6 +703,22 @@ function _with_density_model_epoch(args::SimulationConfiguration)
         environment_model=aligned_environment)
 end
 
+# The central body's GM follows the gravity coefficient file when one is loaded
+# (its header, or the explicit `gm_m3s2`), so that the point-mass term, orbital
+# elements, energy and guidance all use the GM the harmonic potential was solved
+# with. The planet's own GM comes from the loaded ephemeris (see Planets).
+function _with_central_gravity_gm(args::SimulationConfiguration)
+    effectors = args.dynamics_model.dynamic_effectors
+    i = findfirst(e -> e isa SimulationModel.GravitationalHarmonicsModel && e.include_central, effectors)
+    i === nothing && return args
+    planet = args.environment_model.planet
+    gm = effectors[i].gm_m3s2
+    planet.μ == gm && return args
+    environment = SimulationModel.SimConfig._with_fields(args.environment_model;
+        planet=SimulationModel.SimConfig._with_fields(planet; μ=gm))
+    return SimulationModel.SimConfig._with_configuration(args; environment_model=environment)
+end
+
 _declares_gnc(sc) = !(isempty(sc.guidance.guidance_effectors) &&
                       isempty(sc.navigation.navigation_effectors) &&
                       isempty(sc.control.control_effectors))
@@ -1046,6 +1062,7 @@ function run_simulation(
     # builds the viewer page once the results are written (see SceneVisualization).
     args = visualization ? SimulationModel.SceneVisualization.with_visualization_scene(args, true) : args
     args = _with_density_model_epoch(args)
+    args = _with_central_gravity_gm(args)
     # Isolate mutable campaign/model state by default so repeated/concurrent runs
     # do not alias shared in-memory objects.
     args = isolate_state ? deepcopy(args) : args

@@ -491,7 +491,7 @@ end
                             end
                         end
                     end
-                    @test made[:mars].μ == 0.4282837285418775e5 * 1e9
+                    @test made[:mars].μ == bodvrd("MARS", "GM")[1] * 1e9  # the loaded DE's GM kernel
                     @test made[:titan].Rp_e == titan_radii[1]
                     @test made[:titan].Rp_p == titan_radii[3]
                     @test made[:titan].Rp_m == sum(titan_radii) / 3.0

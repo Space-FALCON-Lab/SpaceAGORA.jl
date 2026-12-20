@@ -10,6 +10,7 @@ module PCKOrderFixture
     const _PCK_OVERRIDE_PATHS = Ref{Union{Nothing, Vector{String}}}(nothing)
     const _PCK_APPLIED_KERNEL_COUNT = Ref(-1)
     const MOON_BODY_FIXED_FRAME = Ref("MOON_PA_DE421")
+    const _GM_MATCH = Ref((de = "", kernel = nothing))
     const loaded = String[]
     const calls = String[]
     const _EARTH_CACHE = Dict{Tuple{String, String}, Any}()
@@ -23,9 +24,10 @@ module PCKOrderFixture
     Venus(; kwargs...) = :venus
     Titan(; kwargs...) = :titan
     _furnsh_planetary_kernel(dir) = _furnsh_required(dir, "spk/planets/de430.bsp")
-    _gravity_constants_kernel_if_available(dir) = _furnsh_required(dir, "pck/gm_de440.tpc")
+    _gravity_constants_kernel_if_available(dir, planetary_kernel) = _furnsh_required(dir, "pck/gm_de440.tpc")
     _furnsh_mars_pck(dir) = _furnsh_required(dir, "pck/pck00011.tpc")
     _spice_backed_planet_kwargs(_) = (;)
+    _gm_or_fallback(_) = 0.0
     function furnsh(path)
         push!(calls, path)
         push!(loaded, path)

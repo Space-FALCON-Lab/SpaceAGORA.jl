@@ -14,8 +14,12 @@ states it, `tide_system`. The coefficients are normalized to exactly that GM and
 radius, so the harmonic potential, including its n = 0 term, is computed with
 them and not with the planet's own `μ` or `Rp_e`. `GravitationalHarmonicsModel`
 reads both from the header; a file that lacks either is an error unless the
-caller passes `reference_radius_m` and `gm_m3s2`. Point-mass gravity, two-body
-propagation and third-body terms use the planet's `μ` instead (Earth: JPL DE430).
+caller passes `reference_radius_m` and `gm_m3s2`. A run whose central-body
+harmonics model includes the central term (`include_central=true`, the default)
+also uses that GM for the planet's `μ`, so two-body propagation, orbital
+elements, energy and guidance agree with the potential. Without such a model,
+and for third bodies, GMs come from the GM kernel of the loaded planetary
+ephemeris (`data/planets/spice/README.md`).
 
 Header values, each checked against the model's primary distribution
 (ICGEM `.gfc` for EGM96 and GGM05C, PDS Geosciences Node for GMM-2B, MGNP180U,

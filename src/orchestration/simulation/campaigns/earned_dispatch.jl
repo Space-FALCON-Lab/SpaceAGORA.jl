@@ -15,7 +15,7 @@
 # compared with the threads-only rate, and the pool is withdrawn if it is slower.
 #
 # On a Julia with the threaded-inference GC bug (`_threaded_inference_bug`,
-# julia#59861, 1.12.0 up to 1.12.5) no process runs more than
+# julia#59861, 1.12.0 to 1.12.4) no process runs more than
 # `_MAX_SAMPLES_PER_PROCESS` samples at once when the process route is
 # preferred, and the pool the router sizes is single-thread workers, one per
 # core, becoming hybrid workers only when memory limits the number of
@@ -87,12 +87,12 @@ const _MAX_SAMPLES_PER_PROCESS = 8
 # Fixed-Julia pool sizing (`_fixed_julia_workers`): per-process start-up and
 # per-thread GC cost, both from one workload. Measured on trx50 (64 cores,
 # Julia 1.12.7, Mars Monte Carlo, 128 samples; record:
-# JAIS-2026-SpaceAGORA data/raw/trx50_jv127_policy_20261220): campaign walls
-# with the pool up were equal (64x1 151.6 s, 16x4 151.6 s, 8x8 155.9 s) while
-# whole-process walls were 8x8 218.2 s, 16x4 221.0 s, 64x1 248.2 s, so start-up
-# grows by about 0.6 s per process (8 to 64 processes: +35 s); median GC time
-# per sample was 1.25 s at 1 thread per process, 2.30 s at 4 and 4.09 s at 8,
-# about 0.4 s per extra thread in the process.
+# JAIS-2026-SpaceAGORA data/raw/trx50_jv127_20261220, e5campaign, medians of 3
+# runs): campaign walls with the pool up were equal (64x1 151.6 s, 16x4 151.6 s,
+# 8x8 155.9 s) while whole-process walls were 8x8 218.2 s, 16x4 221.0 s, 64x1
+# 248.2 s, so start-up grows by about 0.6 s per process (8 to 64 processes:
+# +35 s); median GC time per sample (first run of each) was 1.25 s at 1 thread
+# per process, 2.30 s at 4 and 4.09 s at 8, about 0.4 s per extra thread.
 # ponytail: one workload's slopes; measure them per run (the pool start already
 # records `_POOL_STARTUP_S`) if another workload disagrees.
 const _STARTUP_PER_PROCESS_S = 0.6

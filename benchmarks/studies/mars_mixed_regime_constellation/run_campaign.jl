@@ -29,7 +29,7 @@
 # first samples, as the router's own cold start does; early (the default) starts
 # and warms them at the top. --early-pool=on (with --workers=0) calls
 # start_campaign_pool right after the GRAM environment is set, so the router's pool
-# starts while the coordinator warms up; off lets run_monte_carlo start it.
+# starts at once and the coordinator skips its own warm-up; off lets run_monte_carlo start it.
 # campaign_call_wall_s is the wall time of the campaign call: from just before
 # prepare_workers! (--worker-start=campaign) or run_monte_carlo to its return.
 # Each worker and the coordinator run one short untimed solve first (--no-warmup
@@ -150,7 +150,12 @@ function main(opts)
     ids = workers >= 1 && worker_start_early ? prepare_workers!(workers, threads_per_worker) : Int[]
     solve = CampaignSolve(n_aero, n_vac, companions, links, parse(Float64, opts["orbits"]), smoke, outdir)
 
-    if opts["no-warmup"] != "true"
+    # With --early-pool=on the coordinator skips its own warm-up: the pool's warm-up
+    # hook warms every worker, a warm router pool that fills the cores leaves the
+    # coordinator no sample, and its warm-up solve would compete with the 64 worker
+    # bootstraps it serves as Distributed master (trx50, 2026-12-19: the pool took
+    # 104 s to start beside it against 76 s for --workers=64 under -t 1).
+    if opts["no-warmup"] != "true" && opts["early-pool"] != "on"
         warm = CampaignSolve(n_aero, n_vac, companions, links, 1.0, 120.0, joinpath(outdir, "warmup"))
         warm_job = (0, mode === :constellation ? 0 : 1)
         @sync begin

@@ -9,6 +9,7 @@ module PCKOrderFixture
     const _SPICE_KERNEL_POOL_GENERATION = Ref{UInt}(0)
     const _PCK_OVERRIDE_PATHS = Ref{Union{Nothing, Vector{String}}}(nothing)
     const _PCK_APPLIED_KERNEL_COUNT = Ref(-1)
+    const MOON_BODY_FIXED_FRAME = Ref("MOON_PA_DE421")
     const loaded = String[]
     const calls = String[]
     const _EARTH_CACHE = Dict{Tuple{String, String}, Any}()
@@ -38,7 +39,8 @@ module PCKOrderFixture
     source = Meta.parse(read(joinpath(@__DIR__, "..", "..", "..", "src", "models", "environment", "ephemerides", "planets.jl"), String))
     wanted = Set([:_reset_furnished_kernels!, :_furnsh_once, :_furnsh_required, :_furnsh_first_existing_if_available,
                   :_furnsh_first_existing, :_check_pck_override_policy!, :_furnsh_pck_overrides,
-                  :_furnsh_satellite_system_kernel, :_furnsh_mars_system_kernel, :Earth, :Moon, :Mars, :Venus, :Titan])
+                  :_furnsh_satellite_system_kernel, :_furnsh_mars_system_kernel,
+                  :_lunar_orientation_for, :_furnsh_lunar_orientation!, :Earth, :Moon, :Mars, :Venus, :Titan])
     found = Set{Symbol}()
     for expr in source.args[3].args
         unwrapped = expr

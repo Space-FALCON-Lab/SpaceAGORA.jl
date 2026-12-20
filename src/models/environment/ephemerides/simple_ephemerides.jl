@@ -135,7 +135,7 @@ const _IAU_BODY_FIXED_FRAMES = Dict{String, String}(
 
 @inline function _spice_body_fixed_frame(planet)::String
     name = planet.name
-    name == "Moon" && return "MOON_PA_DE421"
+    name == "Moon" && return MOON_BODY_FIXED_FRAME[]
     name == "Earth" && return _EARTH_HIGH_PREC_BODY_FIXED_FRAME
     return get(_IAU_BODY_FIXED_FRAMES, name) do
         "IAU_" * uppercase(name)

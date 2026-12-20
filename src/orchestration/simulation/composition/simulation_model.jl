@@ -147,6 +147,7 @@ include(joinpath(@__DIR__, "..", "..", "..", "models", "dynamics", "external_pro
 module FrameTransforms
 using ..Geodesy
 using ..OrbitalGeometry
+using ..Planets: MOON_BODY_FIXED_FRAME
 using ..EphemeridesModels: ephemerides_requires_spice, ephemerides_frame_lpi
 include(joinpath(@__DIR__, "..", "..", "..", "foundation", "core", "interfaces", "reference_system.jl"))
 export _EARTH_HIGH_PREC_BODY_FIXED_FRAME, _EARTH_FALLBACK_BODY_FIXED_FRAME

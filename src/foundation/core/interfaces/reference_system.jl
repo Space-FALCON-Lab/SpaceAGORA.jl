@@ -3,9 +3,10 @@ using AstroTime
 using StaticArrays
 using SPICE
 
-# The enclosing aggregator supplies Geodesy and OrbitalGeometry. This leaf
-# owns frame operations, not dependency loading; standalone test sandboxes
-# use test/helpers/reference_system_sandbox.jl to supply the same source owners.
+# The enclosing aggregator supplies Geodesy, OrbitalGeometry and the Ref
+# MOON_BODY_FIXED_FRAME (owned by Planets). This leaf owns frame operations,
+# not dependency loading; standalone test sandboxes use
+# test/helpers/reference_system_sandbox.jl to supply the same source owners.
 
 const _EARTH_HIGH_PREC_BODY_FIXED_FRAME = "ITRF93"
 const _EARTH_FALLBACK_BODY_FIXED_FRAME = "IAU_EARTH"
@@ -61,7 +62,7 @@ function r_pintor_i(r_p::SVector{3, Float64}, v_p::SVector{3, Float64}, planet::
 end
 
 @inline function _spice_body_fixed_frame(planet)::String
-    return planet.name == "Moon" ? "MOON_PA_DE421" : (planet.name == "Earth" ? _EARTH_HIGH_PREC_BODY_FIXED_FRAME : "IAU_" * uppercase(planet.name))
+    return planet.name == "Moon" ? MOON_BODY_FIXED_FRAME[] : (planet.name == "Earth" ? _EARTH_HIGH_PREC_BODY_FIXED_FRAME : "IAU_" * uppercase(planet.name))
 end
 
 # Process-wide count of `sxform` calls; see `direct_spice_call_counts` in

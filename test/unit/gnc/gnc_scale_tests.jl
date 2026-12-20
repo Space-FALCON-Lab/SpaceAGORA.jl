@@ -430,6 +430,16 @@ end
         @test @allocated(CB._due_positions(slot, 1:n, in((3, 7)))) == 0
     end
 
+    @testset "a tick's route trial is kept apart for each spin-pool arm" begin
+        slot = SM.GNCScopeSlot("test", AllSpacecraft(), collect(1:4))
+        channel = CB._tick_trial(slot, 2, false)
+        spin = CB._tick_trial(slot, 2, true)
+        @test channel !== spin
+        @test CB._tick_trial(slot, 2, false) === channel
+        @test CB._tick_trial(slot, 3, false) === CB._tick_trial(slot, 2, false)   # same bucket
+        @test CB._tick_trial(slot, 4, false) !== channel                          # next bucket
+    end
+
     @testset "a tick below the threshold threads only when timing says it pays" begin
         n = 16
         stand_in = (; is_active=trues(n), shared_buffers=(; rhs_env_config=Ref{Any}(nothing)))
@@ -443,7 +453,7 @@ end
                     CB._gnc_tick_scope!(SpaceAGORA.update_guidance!, model, nothing, stand_in, 0.0, n, slot, in((2, 3)))
                 end
             end
-            return slot.trials[2].decision      # the bucket of two due spacecraft
+            return slot.trials[(2, false)].decision      # two due spacecraft, callbacks off the spin pool
         end
         # Two ticks of 2 ms each (a sleep, so the two overlap on any thread count).
         Threads.nthreads() > 1 && @test decided_route(ThreadedGd(n), 20) === :pool

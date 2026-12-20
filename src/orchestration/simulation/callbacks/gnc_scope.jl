@@ -130,12 +130,15 @@ end
 # `f` for each of the due `positions` as `decision` says (`_foreach_due`), or,
 # when it asks for a trial, as the slot's `TimedChoice` between a serial and a
 # pooled tick hands out, timing each. The trial is bucketed by the power of two
-# of the due count, since what a pool saves depends on how many ticks it splits.
+# of the due count, since what a pool saves depends on how many ticks it splits,
+# and by whether the callbacks are on the spin pool: the spin-barrier arm can
+# change mid-run, and a pooled tick is a different route on each arm (a verdict
+# timed on one says nothing about the other).
 # It ends after a few ticks and the verdict stays: serial unless the pool is at
 # least `TRIAL_MARGIN` faster. Either route gives the same results. Returns
 # whether the ticks ran on the pool.
 @inline function _run_due!(f::F, decision, p, slot, positions) where {F}
-    trial = decision.trial ? _tick_trial(slot, length(positions)) : nothing
+    trial = decision.trial ? _tick_trial(slot, length(positions), _callback_spin_active(p)) : nothing
     if trial === nothing
         _foreach_due(f, decision, p, positions)
         return decision.use_threads
@@ -148,9 +151,9 @@ end
     return pooled
 end
 
-@inline function _tick_trial(slot::GNCScopeSlot, num_due::Int)
+@inline function _tick_trial(slot::GNCScopeSlot, num_due::Int, spin::Bool)
     bucket = 8 * sizeof(Int) - leading_zeros(num_due)
-    return get!(slot.trials, bucket) do
+    return get!(slot.trials, (bucket, spin)) do
         ParallelPolicy.TimedChoice([:serial, :pool]; samples=5, warmup=2)
     end::ParallelPolicy.TimedChoice{Symbol}
 end

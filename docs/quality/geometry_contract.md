@@ -48,8 +48,10 @@ Production code loads one `Geodesy` and one `OrbitalGeometry` module, in
 `src/orchestration/simulation/composition/simulation_model.jl`, and
 `FrameTransforms` imports both. The frame file
 `src/foundation/core/interfaces/reference_system.jl` expects its enclosing module
-to supply them and loads nothing itself. Standalone test sandboxes include
-`test/helpers/reference_system_sandbox.jl` instead: it includes the same
+to supply them, plus the `MOON_BODY_FIXED_FRAME` ref owned by `Planets`, and
+loads nothing itself. Standalone test sandboxes include
+`test/helpers/reference_system_sandbox.jl` instead: it defines a stand-in
+`MOON_BODY_FIXED_FRAME`, includes the same
 `geodesy.jl` and `orbital_geometry.jl` and then the frame file into the
 including module, without loading SpaceAGORA or `RuntimeServices`. That keeps
 the includer's own `args` visible and leaves the missing-lock probe in

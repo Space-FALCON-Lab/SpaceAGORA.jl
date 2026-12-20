@@ -7,6 +7,7 @@ using SPICE
 
 using ...RuntimeServices: SPICE_LOCK, tracked_lock
 using ..AbstractTypes: AbstractEphemeridesModel
+using ..Planets: MOON_BODY_FIXED_FRAME
 
 export SpiceEphemeridesModel, SimpleEphemeridesModel
 export ephemerides_frame_lpi, ephemerides_sun_ii, ephemerides_epoch_seconds

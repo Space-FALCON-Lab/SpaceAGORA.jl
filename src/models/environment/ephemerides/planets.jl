@@ -33,6 +33,10 @@ module Planets
     # planetary-kernel override replaces every planet's position.
     # Reads and writes are protected by the shared SPICE lock.
     const _SPICE_KERNEL_POOL_GENERATION = Ref{UInt}(0)
+    # Lunar body-fixed frame of the lunar kernels the Moon constructor furnished.
+    # Written during setup under the SPICE body lock, then only read, including
+    # allocation-free from the solve's frame lookups in other modules.
+    const MOON_BODY_FIXED_FRAME = Ref("MOON_PA_DE421")
     const _PCK_OVERRIDE_PATHS = Ref{Union{Nothing, Vector{String}}}(nothing)
     const _PCK_APPLIED_KERNEL_COUNT = Ref(-1)
 
@@ -452,7 +456,7 @@ module Planets
     end
 
     @inline function _spice_body_fixed_frame(planet_name::String)::String
-        return planet_name == "Moon" ? "MOON_PA_DE421" : lock(_SPICE_BODY_LOCK) do
+        return planet_name == "Moon" ? MOON_BODY_FIXED_FRAME[] : lock(_SPICE_BODY_LOCK) do
             _, resolved_frame = cnmfrm(planet_name)
             resolved_frame
         end
@@ -584,6 +588,54 @@ module Planets
         end
     end
 
+    # Lunar orientation must come from the same DE as the planetary SPK, because
+    # each DE carries its own lunar libration. NAIF publishes principal-axes
+    # kernels for DE403, DE418, DE421 and DE440 only (fk/satellites and pck
+    # listings, retrieved 2026-12-20); a loaded SPK without one gets the
+    # fallback below and a warning. The GRAM bundle holds the DE403, DE421 and
+    # DE440 binary kernels and the DE403 and DE421 frame kernels; the DE440
+    # frame kernel ships in data/planets/spice.
+    #
+    # Returns the kernel paths relative to the GRAM SPICE directory (`fk_in_repo`
+    # false) or to data/planets/spice (true), the frame name, and whether the
+    # DE has an exact match.
+    function _lunar_orientation_for(planetary_kernel::AbstractString)
+        de = match(r"^de(\d+)", lowercase(basename(planetary_kernel)))
+        number = de === nothing ? 0 : parse(Int, de[1])
+        de421 = (bpc = "spk/satellites/SPICELunaCurrentKernel.bpc", fk = "tf/SPICELunaFrameKernel.tf",
+                 fk_in_repo = false, frame = "MOON_PA_DE421")
+        de440 = (bpc = "spk/satellites/moon_pa_de440_200625.bpc", fk = "moon_de440_250416.tf",
+                 fk_in_repo = true, frame = "MOON_PA_DE440")
+        de403 = (bpc = "spk/satellites/moon_pa_de403_1950-2198.bpc", fk = "tf/moon_060721.tf",
+                 fk_in_repo = false, frame = "MOON_PA_DE403")
+        number == 421 && return (; de421..., exact = true)
+        number == 440 && return (; de440..., exact = true)
+        number == 403 && return (; de403..., exact = true)
+        # NAIF has no DE405 lunar PCK; DE403's is the one from that generation.
+        number == 405 && return (; de403..., exact = false)
+        # NAIF describes DE442 as an update of DE440, so DE440 is its nearest match.
+        number == 442 && return (; de440..., exact = false)
+        # NAIF has no DE430 lunar PCK, and calls DE421 the former lunar
+        # recommendation that DE430 agrees with (IOM 335-JW,DB,WF-20130722-016),
+        # so DE430 takes the DE421 pair without a warning: it is the default
+        # planetary kernel, and every process of a campaign would print one.
+        number == 430 && return (; de421..., exact = true)
+        # Unrecognized files keep the numbers that predate frame matching.
+        return (; de421..., exact = false)
+    end
+
+    function _furnsh_lunar_orientation!(spice_path::String, planetary_kernel::AbstractString)
+        orientation = _lunar_orientation_for(planetary_kernel)
+        orientation.exact || @warn "No NAIF lunar orientation kernel matches $(basename(planetary_kernel)); " *
+            "using $(orientation.frame), the nearest available." maxlog = 1
+        _furnsh_required(spice_path, orientation.bpc)
+        frame_kernel_dir = orientation.fk_in_repo ?
+            normpath(joinpath(@__DIR__, "..", "..", "..", "..", "data", "planets", "spice")) : spice_path
+        _furnsh_required(frame_kernel_dir, orientation.fk)
+        MOON_BODY_FIXED_FRAME[] = orientation.frame
+        return nothing
+    end
+
     function Moon(topo_harmonics_file::String, spice_path::String="data/GRAMSuite.jl/GRAM Suite 2.0/SPICE")
         key = (topo_harmonics_file, spice_path)
         return lock(_SPICE_BODY_LOCK) do
@@ -594,10 +646,9 @@ module Planets
             end
             _furnsh_required(spice_path, "pck/pck00011.tpc")
             _furnsh_required(spice_path, "lsk/naif0012.tls")
-            _furnsh_planetary_kernel(spice_path)
+            planetary_kernel = _furnsh_planetary_kernel(spice_path)
             _gravity_constants_kernel_if_available(spice_path)
-            _furnsh_required(spice_path, "spk/satellites/SPICELunaCurrentKernel.bpc")
-            _furnsh_required(spice_path, "tf/SPICELunaFrameKernel.tf")
+            _furnsh_lunar_orientation!(spice_path, planetary_kernel)
             _furnsh_pck_overrides(spice_path)
             moon = Moon(; _spice_backed_planet_kwargs("Moon")...)
             _MOON_CACHE[key] = moon

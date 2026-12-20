@@ -29,11 +29,13 @@
 # first samples, as the router's own cold start does; early (the default) starts
 # and warms them at the top. --early-pool=on (with --workers=0) calls
 # start_campaign_pool right after the GRAM environment is set, so the router's pool
-# starts at once and the coordinator skips its own warm-up; off lets run_monte_carlo start it.
+# starts at once; off lets run_monte_carlo start it. With --workers=0 and no --plan the
+# coordinator skips its own warm-up (the router picks the layout, as in a default script).
 # campaign_call_wall_s is the wall time of the campaign call: from just before
 # prepare_workers! (--worker-start=campaign) or run_monte_carlo to its return.
-# Each worker and the coordinator run one short untimed solve first (--no-warmup
-# skips it), so compilation is not in the timed campaign.
+# Each worker the script starts, and the coordinator of a hand-set or forced layout,
+# run one short untimed solve first (--no-warmup skips it), so compilation is not in
+# the timed campaign.
 using SpaceAGORA
 using SpaceAGORAEDG
 using CSV
@@ -150,12 +152,16 @@ function main(opts)
     ids = workers >= 1 && worker_start_early ? prepare_workers!(workers, threads_per_worker) : Int[]
     solve = CampaignSolve(n_aero, n_vac, companions, links, parse(Float64, opts["orbits"]), smoke, outdir)
 
-    # With --early-pool=on the coordinator skips its own warm-up: the pool's warm-up
-    # hook warms every worker, a warm router pool that fills the cores leaves the
-    # coordinator no sample, and its warm-up solve would compete with the 64 worker
-    # bootstraps it serves as Distributed master (trx50, 2026-12-19: the pool took
-    # 104 s to start beside it against 76 s for --workers=64 under -t 1).
-    if opts["no-warmup"] != "true" && opts["early-pool"] != "on"
+    # When the router picks the layout (no --workers, no --plan) the coordinator skips
+    # its own warm-up, as a default script would: the router runs one coordinator
+    # sample while its pool starts and none once the pool fills the cores, so the
+    # warm-up only adds serial time before the call. On trx50 (128 samples,
+    # 2026-12-19/20) it was 32 s of auto's 274 s, and auto without it took 243.7 and
+    # 245.5 s against 237.3 and 244.6 s for --workers=64. With --early-pool=on the
+    # warm-up also competed with the worker bootstraps (104 s to start beside it
+    # against 76 s for --workers=64 under -t 1).
+    router_layout = workers == 0 && plan === nothing
+    if opts["no-warmup"] != "true" && !router_layout
         warm = CampaignSolve(n_aero, n_vac, companions, links, 1.0, 120.0, joinpath(outdir, "warmup"))
         warm_job = (0, mode === :constellation ? 0 : 1)
         @sync begin

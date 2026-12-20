@@ -189,15 +189,20 @@ dispatching, for example with `remotecall_wait` on the ids that
 ### Starting the pool early
 
 A cold campaign starts its worker pool inside `run_monte_carlo`, and each
-worker then compiles its first sample. A script that does its own setup first
-(building the scenario, warming the coordinator) can hide that cost by starting
-the pool at the top, with the same description of the campaign it will pass
+worker then compiles its first sample. Do not warm the coordinator up with a
+solve of its own before such a campaign: when the router starts a pool it runs
+one sample on the coordinator while the pool starts and none once the pool fills
+the cores, so a warm-up only adds serial time before the call (on a 64-core
+machine, 128 Mars samples took about the same end to end as a hand-set pool of
+64 single-thread workers without it, and 12% longer with it). A script that does
+other setup first (building the scenario) can also hide the pool's start by
+starting it at the top, with the same description of the campaign it will pass
 to `run_monte_carlo`:
 
 ```julia
 features = SpaceAGORA.SimulationCampaigns.campaign_route_features(samples=length(seeds), n_sats=8)
 start_campaign_pool(features; warmup=() -> sample(first(seeds)))  # returns at once
-# ... build the scenario, warm up the coordinator ...
+# ... build the scenario ...
 run_monte_carlo(sample, seeds; route_features=features)           # finds the pool warm
 ```
 

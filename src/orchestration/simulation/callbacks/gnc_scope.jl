@@ -115,11 +115,44 @@ end
     scope = spacecraft_scope(model)
     _check_run_scope(slot, scope, num_sats)
     positions = _due_positions(slot, _run_tick_positions(slot, scope, num_sats), due)
-    decision = _gnc_tick_thread_decision(p, model, length(positions))
-    _foreach_due(decision, p, positions) do sat_idx
+    decision = _gnc_tick_thread_decision(p, model, length(positions), _trial_floor(slot))
+    _run_due!(decision, p, slot, positions) do sat_idx
         _gnc_tick_in_scope!(tick!, model, u, p, t, sat_idx)
     end
     return nothing
+end
+
+# The fewest due spacecraft a tick times a pooled route for: a slot, which holds
+# the trial, makes two the floor; outside a run the control threshold stands.
+@inline _trial_floor(::Nothing) = typemax(Int)
+@inline _trial_floor(::GNCScopeSlot) = 2
+
+# `f` for each of the due `positions` as `decision` says (`_foreach_due`), or,
+# when it asks for a trial, as the slot's `TimedChoice` between a serial and a
+# pooled tick hands out, timing each. The trial is bucketed by the power of two
+# of the due count, since what a pool saves depends on how many ticks it splits.
+# It ends after a few ticks and the verdict stays: serial unless the pool is at
+# least `TRIAL_MARGIN` faster. Either route gives the same results. Returns
+# whether the ticks ran on the pool.
+@inline function _run_due!(f::F, decision, p, slot, positions) where {F}
+    trial = decision.trial ? _tick_trial(slot, length(positions)) : nothing
+    if trial === nothing
+        _foreach_due(f, decision, p, positions)
+        return decision.use_threads
+    end
+    route = ParallelPolicy.next_option(trial)::Symbol
+    pooled = route === :pool
+    started_ns = time_ns()
+    _foreach_due(f, (use_threads=pooled, allotment=decision.allotment), p, positions)
+    ParallelPolicy.record!(trial, route, (time_ns() - started_ns) * 1e-9)
+    return pooled
+end
+
+@inline function _tick_trial(slot::GNCScopeSlot, num_due::Int)
+    bucket = 8 * sizeof(Int) - leading_zeros(num_due)
+    return get!(slot.trials, bucket) do
+        ParallelPolicy.TimedChoice([:serial, :pool]; samples=5, warmup=2)
+    end::ParallelPolicy.TimedChoice{Symbol}
 end
 
 # `f` for each of the due `positions`: in order, or on the pool when `decision`

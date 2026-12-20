@@ -409,12 +409,12 @@ function _periodic_control_tick!(integrator, control_model, producers, num_sats:
     _check_run_scope(slot, scope, num_sats)
     positions = _run_tick_positions(slot, scope, num_sats)
     due_positions = _due_positions(slot, positions, due)
-    decision = _gnc_tick_thread_decision(integrator.p, control_model, length(due_positions))
+    decision = _gnc_tick_thread_decision(integrator.p, control_model, length(due_positions), _trial_floor(slot))
     started_ns = time_ns()
-    _apply_control_ticks!(integrator, control_model, due_positions, period, decision)
+    pooled = _apply_control_ticks!(integrator, control_model, due_positions, period, decision, slot)
     _register_control_stops!(integrator, control_model, positions)
     _external_after_control_tick!(integrator)
-    decision.policy_applied && _record_control_tick_policy!(integrator, decision, length(due_positions), started_ns)
+    decision.policy_applied && _record_control_tick_policy!(integrator, decision, pooled, length(due_positions), started_ns)
     return nothing
 end
 
@@ -443,12 +443,11 @@ end
 
 # Step 2, for every spacecraft at `due_positions`, the positions of the model's
 # scope that are due this tick. The spacecraft index is passed explicitly, apart
-# from the effector's index.
-function _apply_control_ticks!(integrator, control_model, due_positions, period::Float64, decision)
-    _foreach_due(decision, integrator.p, due_positions) do sat_idx
+# from the effector's index. Returns whether the ticks ran on the pool.
+function _apply_control_ticks!(integrator, control_model, due_positions, period::Float64, decision, slot)
+    return _run_due!(decision, integrator.p, slot, due_positions) do sat_idx
         _apply_control_and_mounted!(integrator, control_model, sat_idx, period)
     end
-    return nothing
 end
 
 # Step 3. The solver's stop list belongs to the integrator that all spacecraft
@@ -461,12 +460,12 @@ function _register_control_stops!(integrator, control_model, positions)
     return nothing
 end
 
-function _record_control_tick_policy!(integrator, decision, num_items::Int, started_ns)
+function _record_control_tick_policy!(integrator, decision, use_threads::Bool, num_items::Int, started_ns)
     ParallelPolicy.record_policy_observation!(
         :control_callback;
         mode=decision.mode,
         num_items=num_items,
-        use_threads=decision.use_threads,
+        use_threads=use_threads,
         elapsed_ns=(time_ns() - started_ns),
         env=_policy_env_config(integrator.p),
         ctx=ParallelPolicy.policy_context_hint(integrator.p)

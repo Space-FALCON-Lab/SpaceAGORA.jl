@@ -164,6 +164,14 @@ for (T, Abstract, tick, safe) in ((:ThreadedGd, :AbstractGuidanceModel, :update_
     end
 end
 
+# A thread-safe guidance model whose tick costs nothing.
+struct CheapGd <: AbstractGuidanceModel
+    threads::Vector{Int}
+end
+CheapGd(n::Int) = CheapGd(zeros(Int, n))
+SpaceAGORA.update_guidance!(m::CheapGd, u, p, t::Float64, i::Int) = (m.threads[i] = Threads.threadid(); nothing)
+CB.gnc_model_threadsafe(::CheapGd) = true
+
 const PLANET = SM.make_no_gram_planet(:earth)
 
 # `n` spacecraft, each declaring `per_spacecraft` (a guidance, navigation and
@@ -420,6 +428,31 @@ end
         Threads.nthreads() > 1 && @test length(unique(filter(>(0), many))) > 1
         @test CB._due_positions(slot, 1:n, in((3, 7))) == [3, 7]
         @test @allocated(CB._due_positions(slot, 1:n, in((3, 7)))) == 0
+    end
+
+    @testset "a tick below the threshold threads only when timing says it pays" begin
+        n = 16
+        stand_in = (; is_active=trues(n), shared_buffers=(; rhs_env_config=Ref{Any}(nothing)))
+        # `ticks` ticks of `model` over the spacecraft 2 and 3, each time on a fresh
+        # `due` set, in one slot: long enough for the slot's trial to decide.
+        function decided_route(model, ticks)
+            slot = SM.GNCScopeSlot("test", AllSpacecraft(), collect(1:n))
+            withenv_plan("SPACEAGORA_CONTROL_CALLBACK_THREAD_THRESHOLD" => "8", "SPACEAGORA_AUTO_THREAD_MIN_BUDGET" => "2";
+                         control=:auto) do
+                for _ in 1:ticks
+                    CB._gnc_tick_scope!(SpaceAGORA.update_guidance!, model, nothing, stand_in, 0.0, n, slot, in((2, 3)))
+                end
+            end
+            return slot.trials[2].decision      # the bucket of two due spacecraft
+        end
+        # Two ticks of 2 ms each (a sleep, so the two overlap on any thread count).
+        Threads.nthreads() > 1 && @test decided_route(ThreadedGd(n), 20) === :pool
+        # Two ticks of microseconds never repay a dispatch.
+        @test decided_route(CheapGd(n), 20) === :serial
+        # Only the due spacecraft ran, whichever route the trial handed out.
+        model = ThreadedGd(n)
+        decided_route(model, 20)
+        @test findall(>(0), model.threads) == [2, 3]
     end
 
     @testset "threaded ticks visit the same spacecraft" begin

@@ -466,6 +466,38 @@ end
         @test estimate((Float64[], Float64[], Float64[])) ≈ 16392 / 20.0   # no clocks: the step bound
     end
 
+    @testset "two due ticks on the spin pool overlap and leave its width alone" begin
+        # Needs a pool of at least two workers; with fewer there is no width to keep.
+        if Threads.nthreads() >= 3
+            PP = SpaceAGORA.SimulationModel.ParallelPolicy
+            nt = Threads.nthreads()
+            withenv("SPACEAGORA_HARMONICS_BATCH_SPIN_BARRIER" => "on", "SPACEAGORA_INNER_THREAD_BUDGET" => string(nt)) do
+                p = (; shared_buffers=(; rhs_env_config=Ref{Any}(SpaceAGORA.SimulationEngine._snapshot_rhs_plan_env_config())))
+                try
+                    PP.threaded_foreach_worker_spin((_, _) -> nothing, :rhs_harmonics_batch, nt, nt)   # an RHS dispatch
+                    pool = PP._spin_barrier_pool_for(:rhs_harmonics_batch)
+                    width = pool.width[]
+                    @test width >= 2
+                    ran = zeros(Int, 2)
+                    ids = zeros(Int, 2)
+                    CB._callback_foreach(p, :control_callback, 2, nt) do i
+                        ran[i] += 1
+                        ids[i] = Threads.threadid()
+                        t0 = time_ns()
+                        while time_ns() - t0 < 2_000_000 end
+                    end
+                    @test ran == [1, 1]
+                    @test ids[1] != ids[2]
+                    # Narrowing it would park the other workers, and the RHS's next dispatch
+                    # would pay their wake-ups, every step.
+                    @test pool.width[] == width
+                finally
+                    PP.release_spin_barrier_pool!(:rhs_harmonics_batch)
+                end
+            end
+        end
+    end
+
     @testset "threaded ticks visit the same spacecraft" begin
         counts = map(("off", "on")) do mode
             law = ThreadedCtl(6)

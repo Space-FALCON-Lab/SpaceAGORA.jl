@@ -32,10 +32,28 @@ end
 
 # `f(i)` for i in 1:num_items, on the spin pool (the RHS's pool, same key) when
 # the arm is on, else on the callback's own channel pool.
+#
+# A spin dispatch sets the pool's width to the workers it signals, and the
+# workers above it park after 64 polls; the RHS's next dispatch, at its own
+# width, wakes them again through a condition variable. A tick of two heavy
+# spacecraft on a pool of 31 workers would park 30 of them every step and cost
+# the RHS their wake-ups (about 4 us a worker, measured at 8 threads: 175 us
+# against 155 us for the seven RHS dispatches of a step). So a callback that has
+# fewer items than the pool is wide pads its dispatch to the pool's width with
+# no-op items: static slicing gives item `i` to worker `i`, the extra workers
+# have nothing to do and stay awake.
 @inline function _callback_foreach(f::F, p, source::Symbol, num_items::Int, allotment::Int) where {F <: Function}
     if _callback_spin_active(p)
+        padded = max(num_items, _spin_pool_slots(:rhs_harmonics_batch))
         return ParallelPolicy.threaded_foreach_worker_spin(
-            (_, i) -> f(i), :rhs_harmonics_batch, num_items, allotment)
+            (_, i) -> i <= num_items && f(i), :rhs_harmonics_batch, padded, max(allotment, padded))
     end
     return ParallelPolicy.threaded_foreach_persistent(f, source, num_items, allotment)
+end
+
+# The slots (pool workers and the coordinator) the pool's latest dispatch used;
+# 1 when no pool of this scope exists.
+@inline function _spin_pool_slots(source::Symbol)::Int
+    pool = ParallelPolicy._spin_barrier_pool_for(source)
+    return pool === nothing ? 1 : pool.width[] + 1
 end

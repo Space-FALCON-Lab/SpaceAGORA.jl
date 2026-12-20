@@ -12,10 +12,12 @@ module Planets
     # so that a run whose "lock cost" is really kernel loading reads as such.
     const _SPICE_BODY_LOCK =
         parentmodule(parentmodule(@__MODULE__)).RuntimeServices.tracked_lock(:spice_body)
+    # Last-resort GMs, used only when no GM kernel matches the loaded DE (see
+    # `_gm_or_fallback`). The third-body table reads EARTH_MU_M3S2 the same way.
     const MARS_MU_M3S2 = 0.4282837285418775e5 * 1e9
     # Earth GM, JPL DE430: BODY399_GM = 398600.435436096 km^3/s^2 in NAIF gm_de431.tpc
     # (DE430 and DE431 share GM values; the DE430 header header.430_572 gives the
-    # same number via GMB and EMRAT). Single home: the third-body table reads it too.
+    # same number via GMB and EMRAT).
     const EARTH_MU_M3S2 = 3.98600435436096e14
 
     # Planet constructors (Earth(), Mars(), ...) are called once per case setup, but
@@ -68,6 +70,7 @@ module Planets
             empty!(_VENUS_CACHE)
             empty!(_TITAN_CACHE)
             empty!(_MOON_CACHE)
+            _GM_MATCH[] = (de = "", kernel = nothing)
             _SPICE_KERNEL_POOL_GENERATION[] += UInt(1)
         end
         return nothing
@@ -305,15 +308,45 @@ module Planets
         return gm_km3s2[1] * 1e9
     end
 
-    function _gravity_constants_kernel_if_available(spice_path::String)
-        for relpath in (
-            "pck/de_403_masses.tpc",
-            # "spk/planets/de_403_masses.tpc",
-            "pck/gm_de440.tpc",
-            "pck/gm_de441.tpc",
-            "pck/gm_de431.tpc",
-            "pck/gm_de430.tpc"
-        )
+    # The GM set that belongs to each planetary ephemeris, by DE number. DE431
+    # shares DE430's constants and DE441 DE440's. DE421 and DE442 have no NAIF
+    # GM kernel here, and DE430/DE431 and DE440/DE441 kernels are the only ones
+    # NAIF publishes in the `gm_deXXX.tpc` form, so those DEs take the fallback.
+    const _GM_KERNEL_FOR_DE = Dict{Int, String}(
+        403 => "de_403_masses.tpc",
+        430 => "gm_de431.tpc", 431 => "gm_de431.tpc",
+        440 => "gm_de440.tpc", 441 => "gm_de440.tpc",
+    )
+    # Public NAIF GM kernels bundled with the repository, for SPICE trees that
+    # lack them (the GRAM bundle has only de_403_masses.tpc).
+    const _BUNDLED_GM_DIR = normpath(joinpath(@__DIR__, "..", "..", "..", "..", "data", "planets", "spice"))
+    # The loaded DE's basename and the GM kernel that matched it (`nothing` when
+    # none did). Written at planet construction under the SPICE body lock.
+    const _GM_MATCH = Ref{@NamedTuple{de::String, kernel::Union{Nothing, String}}}((de = "", kernel = nothing))
+    const _GM_WARNED = Set{Tuple{String, String}}()
+
+    function _gm_kernel_name(planetary_kernel::AbstractString)::Union{Nothing, String}
+        de = match(r"^de(\d+)", lowercase(basename(planetary_kernel)))
+        return de === nothing ? nothing : get(_GM_KERNEL_FOR_DE, parse(Int, de[1]), nothing)
+    end
+
+    # Furnish the GM kernel that matches `planetary_kernel`. With no match, furnish
+    # the first legacy kernel found, as before, and record that nothing matched.
+    function _gravity_constants_kernel_if_available(spice_path::String, planetary_kernel::AbstractString)
+        name = _gm_kernel_name(planetary_kernel)
+        if name !== nothing
+            for dir in (joinpath(spice_path, "pck"), _BUNDLED_GM_DIR)
+                kernel_path = joinpath(dir, name)
+                if isfile(kernel_path)
+                    _furnsh_once(kernel_path)
+                    _GM_MATCH[] = (de = basename(planetary_kernel), kernel = kernel_path)
+                    return kernel_path
+                end
+            end
+        end
+        _GM_MATCH[] = (de = basename(planetary_kernel), kernel = nothing)
+        for relpath in ("pck/de_403_masses.tpc", "pck/gm_de440.tpc", "pck/gm_de441.tpc",
+                        "pck/gm_de431.tpc", "pck/gm_de430.tpc")
             kernel_path = joinpath(spice_path, relpath)
             if isfile(kernel_path)
                 _furnsh_once(kernel_path)
@@ -323,27 +356,66 @@ module Planets
         return nothing
     end
 
+    function _warn_gm_fallback(body::String, value_m3s2::Float64)
+        de = _GM_MATCH[].de
+        key = (body, de)
+        key in _GM_WARNED && return nothing
+        push!(_GM_WARNED, key)
+        @warn "No GM kernel matches $(isempty(de) ? "the loaded ephemeris" : de) for $body; " *
+            "using $value_m3s2 m^3/s^2 (a built-in value, not from a GM kernel)."
+        return nothing
+    end
+
+    # GM (m^3/s^2) of a SPICE body id from the kernel pool, or `nothing` when the
+    # loaded DE has no matching GM kernel or the pool lacks the body.
+    function _matched_gm_m3s2(body_id::String)::Union{Nothing, Float64}
+        _GM_MATCH[].kernel === nothing && return nothing
+        return try
+            lock(_SPICE_BODY_LOCK) do
+                bodvrd(body_id, "GM")[1] * 1e9
+            end
+        catch
+            nothing
+        end
+    end
+
+    # GM of the planet that follows the loaded DE, else the built-in value with a warning.
+    function _gm_or_fallback(planet_name::String)::Float64
+        gm = _matched_gm_m3s2(_spice_body_pool_name(planet_name))
+        gm === nothing || return gm
+        gm = if planet_name == "Earth"
+            EARTH_MU_M3S2
+        elseif planet_name == "Mars"
+            MARS_MU_M3S2
+        else
+            something(try _spice_body_gm_m3s2(planet_name) catch; nothing end,
+                      getfield(@__MODULE__, Symbol(planet_name))().μ)
+        end
+        _warn_gm_fallback(planet_name, gm)
+        return gm
+    end
+
+    # NAIF ids of the bodies a third-body force can name. The planets beyond Earth
+    # are queried as barycenters, so they take the barycenter GM.
+    const _THIRD_BODY_GM_ID = Dict{String, String}(
+        "sun" => "10", "mercury" => "199", "venus" => "299", "earth" => "399", "moon" => "301",
+        "mars" => "4", "jupiter" => "5", "saturn" => "6", "uranus" => "7", "neptune" => "8",
+        "pluto" => "9", "titan" => "606",
+    )
+
+    # Third-body GM (m^3/s^2) of `key` (lowercase body name) from the loaded DE's
+    # GM kernel, or `nothing` when none matched.
+    _third_body_gm_m3s2(key::String)::Union{Nothing, Float64} =
+        haskey(_THIRD_BODY_GM_ID, key) ? _matched_gm_m3s2(_THIRD_BODY_GM_ID[key]) : nothing
+
     function _spice_backed_planet_kwargs(planet_name::String)
         rp_e, rp_p_2, rp_p = _spice_body_radii_m(planet_name)
-        kwargs = Dict{Symbol, Any}(
+        return Dict{Symbol, Any}(
             :Rp_e => rp_e,
             :Rp_p => rp_p,
-            :Rp_m => (rp_e + rp_p_2 + rp_p) / 3.0
+            :Rp_m => (rp_e + rp_p_2 + rp_p) / 3.0,
+            :μ => _gm_or_fallback(planet_name),
         )
-        if planet_name == "Mars"
-            kwargs[:μ] = MARS_MU_M3S2
-        elseif planet_name == "Earth"
-            # Pinned to DE430 whichever GM kernel is found (the bundled
-            # de_403_masses.tpc carries the DE403 value, gm_de440.tpc the DE440 one).
-            kwargs[:μ] = EARTH_MU_M3S2
-        else
-            try
-                kwargs[:μ] = _spice_body_gm_m3s2(planet_name)
-            catch
-                # GM constants require a dedicated kernel in addition to the standard PCK.
-            end
-        end
-        return kwargs
     end
 
     @inline function _planetary_kernel_override_relpath()::String
@@ -498,8 +570,8 @@ module Planets
             end
             _furnsh_required(spice_path, "pck/pck00011.tpc")
             _furnsh_required(spice_path, "lsk/naif0012.tls")
-            _furnsh_planetary_kernel(spice_path)
-            _gravity_constants_kernel_if_available(spice_path)
+            planetary_kernel = _furnsh_planetary_kernel(spice_path)
+            _gravity_constants_kernel_if_available(spice_path, planetary_kernel)
             # The starter-pack SPICE bundle shipped in-repo may omit the high-precision
             # Earth orientation kernels. When they are absent, runtime frame transforms
             # fall back to the generic IAU_EARTH frame from pck00011.tpc.
@@ -516,7 +588,8 @@ module Planets
                 )
             )
             _furnsh_pck_overrides(spice_path)
-            earth = Earth()
+            # Only the GM comes from the pool: Earth's radii are the struct's own.
+            earth = Earth(; μ=_gm_or_fallback("Earth"))
             # TopographyHarmonicsWorkspace!(topo_harmonics_file, earth)
             _EARTH_CACHE[key] = earth
             return earth
@@ -533,9 +606,9 @@ module Planets
             end
             _furnsh_mars_pck(spice_path)
             _furnsh_required(spice_path, "lsk/naif0012.tls")
-            _furnsh_planetary_kernel(spice_path)
+            planetary_kernel = _furnsh_planetary_kernel(spice_path)
             _furnsh_mars_system_kernel(spice_path)
-            _gravity_constants_kernel_if_available(spice_path)
+            _gravity_constants_kernel_if_available(spice_path, planetary_kernel)
             _furnsh_pck_overrides(spice_path)
             mars = Mars(; _spice_backed_planet_kwargs("Mars")...)
             # TopographyHarmonicsWorkspace!(topo_harmonics_file, mars)
@@ -554,8 +627,8 @@ module Planets
             end
             _furnsh_required(spice_path, "pck/pck00011.tpc")
             _furnsh_required(spice_path, "lsk/naif0012.tls")
-            _furnsh_planetary_kernel(spice_path)
-            _gravity_constants_kernel_if_available(spice_path)
+            planetary_kernel = _furnsh_planetary_kernel(spice_path)
+            _gravity_constants_kernel_if_available(spice_path, planetary_kernel)
             _furnsh_pck_overrides(spice_path)
             venus = Venus(; _spice_backed_planet_kwargs("Venus")...)
             # TopographyHarmonicsWorkspace!(topo_harmonics_file, venus)
@@ -577,8 +650,8 @@ module Planets
             # constants and can invalidate IAU_MARS in the shared SPICE pool.
             _furnsh_required(spice_path, "pck/pck00011.tpc")
             _furnsh_required(spice_path, "lsk/naif0012.tls")
-            _furnsh_planetary_kernel(spice_path)
-            _gravity_constants_kernel_if_available(spice_path)
+            planetary_kernel = _furnsh_planetary_kernel(spice_path)
+            _gravity_constants_kernel_if_available(spice_path, planetary_kernel)
             _furnsh_satellite_system_kernel(spice_path, ("spk/satellites/sat441.bsp", "spk/satellites/sat441_GRAM.bsp"))
             _furnsh_pck_overrides(spice_path)
             titan = Titan(; _spice_backed_planet_kwargs("Titan")...)
@@ -647,7 +720,7 @@ module Planets
             _furnsh_required(spice_path, "pck/pck00011.tpc")
             _furnsh_required(spice_path, "lsk/naif0012.tls")
             planetary_kernel = _furnsh_planetary_kernel(spice_path)
-            _gravity_constants_kernel_if_available(spice_path)
+            _gravity_constants_kernel_if_available(spice_path, planetary_kernel)
             _furnsh_lunar_orientation!(spice_path, planetary_kernel)
             _furnsh_pck_overrides(spice_path)
             moon = Moon(; _spice_backed_planet_kwargs("Moon")...)

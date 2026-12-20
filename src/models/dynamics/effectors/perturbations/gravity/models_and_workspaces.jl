@@ -10,6 +10,7 @@ const _SPICE_FORCE_BARYCENTER_BODIES = (
     "neptune",
     "pluto",
 )
+# Fallback GMs, used only when no GM kernel matches the loaded ephemeris.
 const _THIRD_BODY_MU = Dict{String, Float64}(
     "sun" => 1.32712440041279419e20,
     "mercury" => 2.2032e13,
@@ -84,7 +85,12 @@ end
 end
 @inline function _resolve_third_body_mu(name::String)::Float64
     key = _mu_lookup_name(name)
+    # Third-body GMs follow the ephemeris that places the bodies, never a central
+    # body's gravity file.
+    gm = _third_body_gm_m3s2(key)
+    gm === nothing || return gm
     μ = get(_THIRD_BODY_MU, key, NaN)
+    isfinite(μ) && _warn_gm_fallback(key, μ)
     isfinite(μ) || throw(ArgumentError("Unsupported third body '$name' for NBodyGravityModel. Add its GM to _THIRD_BODY_MU in Perturbations.jl."))
     return μ
 end

@@ -1,6 +1,6 @@
 # The harmonic potential uses the GM and reference radius the coefficient file
 # declares (not the planet's), a file without them is an error, and Earth's GM
-# is the single JPL DE430 value everywhere point-mass gravity uses it.
+# is the JPL DE430 value wherever no GM kernel of a loaded ephemeris supplies it.
 module HarmonicsFileParametersTests
 
 using Test, StaticArrays, SpaceAGORA
@@ -56,17 +56,20 @@ end
     end
 end
 
-@testset "Earth GM is DE430 in one place" begin
+@testset "Earth GM is DE430 without a GM kernel" begin
     @test SM.Earth().μ == DE430_EARTH_GM
-    @test PE._resolve_third_body_mu("Earth") == DE430_EARTH_GM
+    # With the DE430 GM kernel furnished by an earlier SPICE-backed planet in the
+    # same process, the value is the kernel's, which differs in the last digit.
+    @test PE._resolve_third_body_mu("Earth") ≈ DE430_EARTH_GM rtol=1e-13
 end
 
-# The bundled de_403_masses.tpc has BODY399_GM = 398600.436 km^3/s^2; a SPICE-backed Earth
-# must still carry the DE430 value.
-@testset "SPICE-backed Earth keeps the DE430 GM" begin
+# The GRAM bundle's de_403_masses.tpc has BODY399_GM = 398600.436 km^3/s^2; with the
+# default DE430 planetary kernel a SPICE-backed Earth carries the DE430 value
+# from gm_de431.tpc instead.
+@testset "SPICE-backed Earth takes the DE430 GM" begin
     spice = joinpath(@__DIR__, "..", "..", "..", "data", "GRAMSuite.jl", "GRAM Suite 2.0", "SPICE")
     if isfile(joinpath(spice, "pck", "pck00011.tpc"))
-        @test SM.Earth("", spice).μ == DE430_EARTH_GM
+        @test SM.Earth("", spice).μ ≈ DE430_EARTH_GM rtol=1e-13
     else
         @info "SPICE kernels not linked; skipping the SPICE-backed Earth GM test"
     end

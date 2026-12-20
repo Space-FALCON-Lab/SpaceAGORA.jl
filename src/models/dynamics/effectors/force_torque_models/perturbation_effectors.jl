@@ -4,7 +4,7 @@ module PerturbationEffectors
     using ...EffectorSampling: StateSample, EnvironmentSample, ThirdBodyEphemerisSample, EffectorEnvironmentRequirements, LinkStateSample
     using ..DynamicEffectors: facet_wrench_sum
     import ...EffectorSampling: link_wrench_capable, link_wrench
-    using ...Planets: Earth, Mars, Venus, Moon, Titan, EARTH_MU_M3S2
+    using ...Planets: Earth, Mars, Venus, Moon, Titan, EARTH_MU_M3S2, _third_body_gm_m3s2, _warn_gm_fallback
     using ...EphemeridesModels: spice_position_j2000_m, ephemerides_frame_lpi, ephemerides_sun_ii
     using ...ParallelPolicy
     using ....RuntimeServices: SPICE_LOCK

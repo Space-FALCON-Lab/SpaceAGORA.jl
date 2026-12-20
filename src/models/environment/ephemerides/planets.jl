@@ -615,9 +615,12 @@ module Planets
         number == 405 && return (; de403..., exact = false)
         # NAIF describes DE442 as an update of DE440, so DE440 is its nearest match.
         number == 442 && return (; de440..., exact = false)
-        # DE430 and unrecognized files: DE421 keeps the numbers that predate
-        # frame matching. NAIF has no DE430 lunar PCK, and calls DE421 the
-        # former lunar recommendation that DE430 agrees with (IOM 335-JW,DB,WF-20130722-016).
+        # NAIF has no DE430 lunar PCK, and calls DE421 the former lunar
+        # recommendation that DE430 agrees with (IOM 335-JW,DB,WF-20130722-016),
+        # so DE430 takes the DE421 pair without a warning: it is the default
+        # planetary kernel, and every process of a campaign would print one.
+        number == 430 && return (; de421..., exact = true)
+        # Unrecognized files keep the numbers that predate frame matching.
         return (; de421..., exact = false)
     end
 

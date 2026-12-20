@@ -25,11 +25,10 @@ const SPICE_PATH = joinpath(REPO_ROOT, "data", "GRAMSuite.jl", "GRAM Suite 2.0",
         @test (o.bpc, o.fk, o.frame, o.exact) ==
               ("spk/satellites/moon_pa_de403_1950-2198.bpc", "tf/moon_060721.tf", "MOON_PA_DE403", exact)
     end
-    # No NAIF lunar PCK exists for these; DE430 and unknown files keep the DE421
-    # numbers, DE442 uses the DE440 kernels it updates.
-    for name in ("de430.bsp", "custom_ephemeris.bsp")
-        @test (orientation(name).frame, orientation(name).exact) == ("MOON_PA_DE421", false)
-    end
+    # No NAIF lunar PCK exists for these. DE430 takes DE421's, which NAIF says it
+    # agrees with, silently; unknown files keep DE421 and DE442 uses DE440, both warned.
+    @test (orientation("de430.bsp").frame, orientation("de430.bsp").exact) == ("MOON_PA_DE421", true)
+    @test (orientation("custom_ephemeris.bsp").frame, orientation("custom_ephemeris.bsp").exact) == ("MOON_PA_DE421", false)
     @test (orientation("de442s.bsp").frame, orientation("de442s.bsp").exact) == ("MOON_PA_DE440", false)
 end
 
@@ -79,7 +78,7 @@ end
 
     result, log = run_probe(nothing)  # the default planetary kernel, DE430
     @test result == "MOON_PA_DE421,MOON_PA_DE421,MOON_PA_DE421 true"
-    @test occursin("No NAIF lunar orientation kernel matches de430.bsp", log)
+    @test !occursin("No NAIF lunar orientation kernel", log)
 end
 
 @testset "Moon frame lookup does not allocate" begin

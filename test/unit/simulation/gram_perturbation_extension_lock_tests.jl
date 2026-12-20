@@ -33,6 +33,9 @@ GRAMAtmosphereModel(core, lock) = GRAMAtmosphereModel(core, lock, Threads.Atomic
 # `_gram_call_lock` keeps an unsafe model on the process-wide lock whatever the scope.
 const CONCURRENT_SAFE = Ref(true)
 _gram_concurrent_instances_safe(::Any) = CONCURRENT_SAFE[]
+# Whether the library keeps its CSPICE to itself (Linux, thread-safe libGRAM).
+const SPICE_ISOLATED = Ref(false)
+_gram_native_spice_isolated(::Any) = SPICE_ISOLATED[]
 function _gram_walk_sample end
 function _gram_walk_reseed! end
 function _gram_walk_wind_delta end
@@ -232,6 +235,39 @@ end
     @test_throws ErrorException lock(() -> error("boom"), _gram_update_lock(m))
     @test m.first_update_pending[]
     @test isempty(LOCK_STACK)
+end
+
+@testset "Extracted production GRAM call lock: no gate when the library isolates its CSPICE" begin
+    EM.LOCK_SCOPE[] = :model
+    EM.CONCURRENT_SAFE[] = true
+    EM.SPICE_ISOLATED[] = true
+    try
+        m = new_model()
+        @test m.first_update_pending[]
+        @test _gram_call_lock(m) === m.instance_lock
+        @test !m.first_update_pending[]     # asked once, not on every call
+        m = new_model()
+        @test _gram_update_lock(m) === m.instance_lock
+        empty!(EVENTS)
+        EM._gram_walk_sample(m, -100.0, 0.2, -0.3, 12.0)
+        @test EVENTS[1].lock === :model
+        @test !any(e -> e.lock === :gram_setup, EVENTS)
+        # An explicit first update (pool and per-satellite warm-ups) is isolated too.
+        m = new_model()
+        empty!(EVENTS)
+        EM._gram_walk_sample(m, -100.0, 0.2, -0.3, 12.0; first_update=true)
+        @test EVENTS[1].lock === :model
+        # The global scope still wins over isolation.
+        EM.LOCK_SCOPE[] = :global
+        @test _gram_call_lock(new_model()) isa TrackedLock
+        @test _gram_call_lock(new_model()).site === :gram_density
+    finally
+        EM.SPICE_ISOLATED[] = false
+        EM.LOCK_SCOPE[] = :model
+    end
+    # Not isolated: the gate stays.
+    @test _gram_call_lock(new_model()) isa _FirstUpdateGate
+    @test _gram_update_lock(new_model()) isa _FirstUpdateGate
 end
 
 @testset "Extracted production GRAM walk methods: wind displacement and unsafe-model lock" begin

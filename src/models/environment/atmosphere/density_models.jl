@@ -171,7 +171,9 @@ under the default `SPACEAGORA_GRAM_LOCK_SCOPE=model` (see
 fresh lock. `first_update_pending` is true from construction (and from every
 reseed) until the instance has completed one native update: that update runs
 GRAM's one-time initialization, which can reach CSPICE, so it is taken under the
-process-wide lock instead of `instance_lock`.
+process-wide lock instead of `instance_lock` unless the library keeps its CSPICE
+to itself ([`_gram_native_spice_isolated`](@ref)), in which case the first call
+clears the flag.
 
 Keyword construction records a private copy of the supplied options, resolved
 native paths, planet and initial epoch. Copying or serializing such a wrapper
@@ -440,7 +442,8 @@ only on the wrapper's own `instance_lock`, so distinct
 [`GRAMAtmosphereModel`](@ref) instances evaluate concurrently; `:global`
 (`SPACEAGORA_GRAM_LOCK_SCOPE=global`) contends on the single
 `RuntimeServices.GRAM_LOCK` process-wide. An instance's first native update
-always takes the process-wide lock (`GRAMAtmosphereModel.first_update_pending`).
+takes the process-wide lock (`GRAMAtmosphereModel.first_update_pending`) unless
+the library keeps its CSPICE to itself (`_gram_native_spice_isolated`).
 `:model` relies on the same safety premise as the isolated-pool
 batch path (`SPACEAGORA_GRAM_ISOLATED_POOL`): independent GRAM model instances
 may be called concurrently as long as each single instance is serialized. That holds because
@@ -516,6 +519,13 @@ function _gram_library_reports_thread_safe(core)::Bool
         end
     end
 end
+# On Linux libGRAM hides its statically linked CSPICE symbols, so a library that
+# reports thread safety shares no CSPICE state with SpaceAGORA's SPICE.jl and
+# its own CSPICE calls sit behind an internal mutex. Elsewhere (macOS) the
+# symbols clash with SPICE.jl and GRAM's first update must take the SPICE lock.
+@inline _gram_native_spice_isolated(core)::Bool =
+    Sys.islinux() && _gram_library_reports_thread_safe(core)
+
 @inline _gram_concurrent_instances_safe(model::GRAMAtmosphereModelSurrogate)::Bool =
     _gram_concurrent_instances_safe(model.base_model)
 

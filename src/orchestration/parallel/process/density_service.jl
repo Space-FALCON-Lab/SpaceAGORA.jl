@@ -2,14 +2,14 @@
 # native GRAM instance and answer batched density queries for a single
 # propagation loop.
 #
-# Why processes rather than more threads. Native GRAM serializes every call on a
-# process-wide lock that GRAMSuite refuses to release while `Threads.nthreads() > 1`
-# (`gram_use_global_lock`, which returns `true` regardless once threaded). So N
-# threads sharing one instance convoy, and N *instances* on N threads still
-# convoy, because the lock is below the instance. A worker process started with
-# `--threads=1` takes that lock uncontended, and separate processes have separate
-# copies of it -- along with separate CSPICE global state, which is the other
-# thing that makes concurrent GRAM unsafe in one address space.
+# Why processes. Each worker owns one native GRAM instance behind its own lock
+# and runs with `--threads=1`, so it never contends, and its address space shares
+# no CSPICE state with the driver or the other workers. Threads sharing a process
+# get the same per-instance locks (`SPACEAGORA_GRAM_LOCK_SCOPE=model`) and save
+# nothing on locks over processes; processes remain a routing choice for
+# workloads that threads do not scale, and for libraries that cannot run
+# instances concurrently (stock Mars-GRAM, whose calls stay on the process-wide
+# lock).
 #
 # Why this only works batched. A native GRAM point call costs ~245 us (measured:
 # `atmo256_gram_live_10min`, 37.67 s serial over ~154k calls). A Distributed

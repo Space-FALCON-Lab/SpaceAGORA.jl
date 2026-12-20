@@ -33,7 +33,9 @@ include(joinpath("SpaceAGORAGRAMSuiteExt", "gram_near_surface_atmosphere.jl"))
 # Until an instance has completed its first native update since construction or
 # reseed, its calls go through a `_FirstUpdateGate`: that update runs GRAM's
 # one-time initialization, which on Earth reaches CSPICE (see
-# `_gram_walk_sample`), and CSPICE is not thread-safe.
+# `_gram_walk_sample`), and CSPICE is not thread-safe. Where the library keeps
+# its CSPICE to itself (`EM._gram_native_spice_isolated`) there is nothing to
+# serialize against and the gate is skipped.
 #
 # The gate decides, and clears the flag, while holding the process-wide lock, so
 # on a model shared by several threads no caller can take the instance lock
@@ -73,14 +75,25 @@ function Base.lock(f, gate::_FirstUpdateGate)
     return ran ? result : lock(f, _gram_scoped_lock(model))
 end
 
+# Whether a pending instance still needs the gate. An isolated library never
+# does, so its flag is cleared on the first call: asking the library takes a
+# process-wide lock, which every later call would otherwise pay.
+function _gram_needs_first_update_gate!(model::EM.GRAMAtmosphereModel)::Bool
+    EM._gram_native_spice_isolated(model.core) || return true
+    model.first_update_pending[] = false
+    return false
+end
+
 # For calls that do not run a native update (winds, last state, reseed).
 @inline function _gram_call_lock(model::EM.GRAMAtmosphereModel)
-    return model.first_update_pending[] ? _FirstUpdateGate(model, false) : _gram_scoped_lock(model)
+    return model.first_update_pending[] && _gram_needs_first_update_gate!(model) ?
+        _FirstUpdateGate(model, false) : _gram_scoped_lock(model)
 end
 
 # For the calls that run a native update, the only ones that may clear the flag.
 @inline function _gram_update_lock(model::EM.GRAMAtmosphereModel)
-    return model.first_update_pending[] ? _FirstUpdateGate(model, true) : _gram_scoped_lock(model)
+    return model.first_update_pending[] && _gram_needs_first_update_gate!(model) ?
+        _FirstUpdateGate(model, true) : _gram_scoped_lock(model)
 end
 
 function __init__()
@@ -89,12 +102,15 @@ function __init__()
     EM._CLEAR_GRAM_STATIC_GRID_CACHE_FN[] = () -> GRAMSuite.clear_gram_static_grid_cache!()
     EM._CLEAR_GRAM_OFFLINE_SURROGATE_CACHE_FN[] = () -> GRAMSuite.clear_gram_offline_surrogate_cache!()
     GRAMSuite._GRAM_EPHEMERIS_STATE_FN[] = _gram_spice_ephemeris_state
-    # See the comment on RuntimeServices.GRAM_LOCK/SPICE_LOCK: libGRAM.dylib's
-    # statically-linked CSPICE globally exports the same internal symbol names
-    # as SpaceAGORA's own SPICE.jl bindings, so GRAM model construction (the
-    # only unlocked-by-default native-call path inside GRAMSuite.jl) must
-    # serialize against the same process-wide lock as every other CSPICE-
-    # touching call, not just against other GRAM construction calls.
+    # See the comment on RuntimeServices.GRAM_LOCK/SPICE_LOCK: where libGRAM's
+    # statically-linked CSPICE symbols are not hidden (macOS, and older Linux
+    # builds), it exports the same internal symbol names as SpaceAGORA's own
+    # SPICE.jl bindings, so GRAM model construction (the only unlocked-by-default
+    # native-call path inside GRAMSuite.jl) must serialize against the same
+    # process-wide lock as every other CSPICE-touching call. Construction stays
+    # on this lock everywhere: the library is not known until the first
+    # construction has loaded it, and loading the native wrapper mutates
+    # process-global Julia state.
     GRAMSuite._GRAM_DEFAULT_LOCK_HOOK[] = GRAM_LOCK
     EM._COLLECT_UNREFERENCED_GRAM_ATMOSPHERES_FN[] = _collect_unreferenced_native_atmospheres!
 end
@@ -826,11 +842,13 @@ function EM._gram_walk_sample(
     # one-time initialization branch, which on Earth reaches CSPICE
     # (EarthAtmosphere.cpp `if (initializing)` -> getDayOfYear / getStartTime ->
     # timout_c). CSPICE is not thread-safe and shares its state with SpaceAGORA's
-    # own SPICE.jl (GRAM_LOCK === SPICE_LOCK), so that update runs under the
-    # process-wide lock even with SPACEAGORA_GRAM_LOCK_SCOPE=model, as the pool
-    # and per-satellite warm-ups do. No throwaway query is added: the walk's random
-    # stream is the same either way. Later updates use the model's own call lock.
-    lock_obj = first_update ? _tl(:gram_setup) : _gram_update_lock(model)
+    # own SPICE.jl (GRAM_LOCK === SPICE_LOCK), so unless the library keeps its
+    # CSPICE to itself that update runs under the process-wide lock even with
+    # SPACEAGORA_GRAM_LOCK_SCOPE=model, as the pool and per-satellite warm-ups
+    # do. No throwaway query is added: the walk's random stream is the same
+    # either way. Later updates use the model's own call lock.
+    lock_obj = first_update && !EM._gram_native_spice_isolated(model.core) ?
+        _tl(:gram_setup) : _gram_update_lock(model)
     return GRAMSuite._with_gram_lock(lock_obj) do
         GRAMSuite._gram_density_state_native(model.core, max(h, -30.0), lat, lon, el_time, false)
         state = _gram_density_state_tuple(model.core)

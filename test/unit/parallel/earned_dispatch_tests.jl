@@ -85,10 +85,11 @@ end
     SC._POOL_STARTUP_S[] = 1.0e9
     try
         tuning = PP.OuterRouteTuning(process_max_workers=2)
+        # The earn check's path (a pool that starts at once beside a long queue
+        # is a different decision, see `_workers_at_once`).
         features = SC.campaign_route_features(samples=16, density_family="exponential", mission_time_s=1000.0)
-        r = withenv("SPACEAGORA_PERF_HARDWARE_CLASS" => "large") do
-            SC._run_campaign_adaptive(x -> x, 1:16; fail_fast=false, features=features, tuning=tuning)
-        end
+        r = SC._dispatch_earned(x -> x, collect(1:16), min(4, T), 2, features, tuning;
+                                fail_fast=false, slots=1)
         if T > 1 && length(SC.campaign_process_pool().workers) < 2
             @test SC._POOL_RENT_S[] == r.elapsed_s
         else
@@ -119,15 +120,16 @@ end
 end
 
 @testset "a campaign starts on the pool only when it is warm and the route rule prefers processes" begin
-    @test SC._starts_on_warm_pool(:process, 8, 0.0)
-    @test !SC._starts_on_warm_pool(:process, 8, 2.5)      # cold pool: threads first
-    @test !SC._starts_on_warm_pool(:threads, 8, 0.0)      # threads preferred
-    @test !SC._starts_on_warm_pool(:process, 1, 0.0)      # no second worker
+    @test SC._starts_on_warm_pool(:process, 8, 0.0, 2)
+    @test !SC._starts_on_warm_pool(:process, 8, 2.5, 2)      # cold pool: threads first
+    @test !SC._starts_on_warm_pool(:threads, 8, 0.0, 2)      # threads preferred
+    @test !SC._starts_on_warm_pool(:process, 1, 0.0, 2)      # no second single-thread worker
+    @test SC._starts_on_warm_pool(:process, 1, 0.0, 1)       # one hybrid worker is a pool
     # Native GRAM point density is routed to processes by the rule itself.
     gram = PP.OuterRouteFeatures(category="montecarlo", montecarlo_samples=64, density_family="gram_point")
     route = PP.default_outer_route(gram; machine_class=:small)
     @test route === :process
-    @test SC._starts_on_warm_pool(route, 8, 0.0)
+    @test SC._starts_on_warm_pool(route, 8, 0.0, 2)
 end
 
 # Drives the compare phase with fabricated rates: a pool slower than the
@@ -178,6 +180,217 @@ end
     SC._earned_step!(d, (rem, rate) -> (asked[] = (rem, rate); true))
     @test asked[][1] == 19
     @test d.locals == 4
+end
+
+@testset "the router sizes its pool as single-thread workers unless memory limits processes" begin
+    layout(n, t, c; route=true, held=0, held_slots=1, caller=false, serialized=false, mem=typemax(Int)) =
+        SC._campaign_layout(n, t, c, route, held, held_slots, caller; serialized=serialized, memory_workers=mem)
+    # The coordinator keeps 8 until the pool joins and one after, so the pool takes the whole limit.
+    @test layout(128, 64, 64) == (locals=8, workers=64, slots=1)
+    @test layout(128, 64, 64; serialized=true) == (locals=8, workers=64, slots=1)
+    @test layout(128, 32, 32) == (locals=8, workers=32, slots=1)
+    @test layout(128, 12, 12) == (locals=8, workers=12, slots=1)
+    @test layout(128, 2, 2) == (locals=2, workers=2, slots=1)      # limit within the coordinator's width
+    @test layout(20, 64, 64) == (locals=8, workers=20, slots=1)    # starts are bounded by what is queued when the pool is ready
+    @test layout(6, 64, 64) == (locals=6, workers=0, slots=1)      # the coordinator takes them all
+    # Memory limits the processes: the same samples run as multi-thread workers.
+    @test layout(128, 64, 64; mem=8) == (locals=8, workers=8, slots=8)
+    @test layout(128, 64, 64; mem=1) == (locals=8, workers=1, slots=8)   # at most S samples per process
+    @test layout(128, 64, 64; mem=64) == (locals=8, workers=64, slots=1)
+    # Threads preferred: the coordinator keeps its threads, and single-thread workers replace them if earned.
+    @test layout(128, 64, 64; route=false) == (locals=64, workers=64, slots=1)
+    # No process candidate: threads only, uncapped.
+    @test layout(128, 64, 0) == (locals=64, workers=0, slots=1)
+    # A pool that holds workers, or the caller sized, is used as it is.
+    @test layout(128, 64, 64; held=4, held_slots=4) == (locals=8, workers=16, slots=4)
+    @test layout(128, 64, 64; held=2, held_slots=4, caller=true) == (locals=8, workers=2, slots=4)
+end
+
+@testset "a pool starts only for workers that will find a queued sample" begin
+    @test SC._joinable_workers(100, 1.0, 15.0, 8, 7) == 7      # 70 left when ready, allowing for contention
+    @test SC._joinable_workers(45, 1.0, 15.0, 8, 7) == 2       # 15 left: two workers' worth
+    @test SC._joinable_workers(30, 1.0, 15.0, 8, 7) == 0       # drained as the pool is ready
+    @test SC._joinable_workers(10, 1.0, 0.0, 8, 7) == 2        # a warm pool takes what is queued
+end
+
+@testset "a check after one sample counts every sample in flight" begin
+    d = SC._EarnedDispatch(collect(1:20), 4; first_check=1)
+    sleep(0.5)                                             # one sample took 0.5 s
+    d.done[] = 1
+    take!(d.jobs)
+    seen = Ref{Any}(nothing)
+    SC._earned_step!(d, (rem, rate) -> (seen[] = (rem, rate); false))
+    @test seen[][2] > 3.0                                  # 4 in flight: about 8/s, not 2/s
+    # 19 queued drain in about 2.4 s, before a 3 s start: no worker could join.
+    @test SC._joinable_workers(seen[]..., 3.0, 4, 4) == 0
+end
+
+@testset "a cold pool started at once covers every sample queued behind the coordinator" begin
+    @test SC._workers_at_once(128, 8, 15.0, 8, 7) == 7      # capped by the pool
+    @test SC._workers_at_once(64, 8, 15.0, 1, 64) == 56     # trx50 Mars: 40 left 8 samples for a second wave
+    @test SC._workers_at_once(24, 8, 15.0, 8, 7) == 2       # 16 queued, 8 per worker
+    @test SC._workers_at_once(8, 8, 15.0, 8, 7) == 0        # the coordinator takes every sample
+    @test SC._workers_at_once(128, 8, 0.0, 8, 7) == 0       # warm: the static runner starts it
+end
+
+@testset "a failed pool restores the coordinator's layout width" begin
+    d = SC._EarnedDispatch(collect(1:20), 8; join_cap=1)
+    d.allowed_locals[] = 1          # as the start-at-once branch leaves it
+    d.workers_open[] = false        # the runner was unreadable before any feeder opened
+    SC._pool_failed!(d, ErrorException("worker lost before the join"))
+    @test d.allowed_locals[] == 8
+    @test d.phase === :final
+end
+
+@testset "the threads' rate is kept while a pool started at once is starting" begin
+    d = SC._EarnedDispatch(collect(1:20), 4)
+    d.phase = :starting
+    sleep(0.2)
+    d.done[] = 4
+    SC._earned_step!(d, (_, _) -> error("not asked while starting"))
+    @test d.phase === :starting
+    @test d.threads_rate > 0.0    # the compare phase needs it
+end
+
+@testset "a hybrid pool's slots are charged as cores, its processes as memory" begin
+    T > 1 || return
+    f = PP.OuterRouteFeatures(category="montecarlo", montecarlo_samples=128, density_family="gram_point",
+                              n_sats=8, gram_lock_bound=false)
+    tuning = PP.OuterRouteTuning(memory_aware=true, mixed_dispatch=true)
+    withenv("SPACEAGORA_PERF_WORKER_MEMORY_GB" => "4", "SPACEAGORA_GRAM_SAT_MEMORY_MB" => "100",
+            "SPACEAGORA_MEMORY_AVAILABLE_GB" => "1000") do
+        PP.with_forced_plan(cores=24, memory_gb=60.0) do
+            # Two processes of 8 slots take 16 of 24 cores; their memory is two
+            # footprints plus 14 more working sets, which leaves room for locals.
+            @test PP.mixed_local_slots(f, tuning, 2; slots_per_worker=8) == min(T - 1, 8)
+            # Counted as 16 processes the same pool would not fit: this was the
+            # coordinator dropping to no local slot.
+            @test PP.mixed_local_slots(f, tuning, 16) == 0
+            @test PP.mixed_local_slots(f, tuning, 2; slots_per_worker=16) == 0   # no cores left
+        end
+    end
+end
+
+@testset "the earn check starts no pool the campaign would outlast" begin
+    T > 1 || return
+    saved = (SC._POOL_RENT_S[], SC._POOL_STARTUP_S[])
+    SC._POOL_RENT_S[] = 1.0e6              # earned by rent alone
+    SC._POOL_STARTUP_S[] = 1.0e3           # but the queue empties in well under 1000 s
+    pool = SC.campaign_process_pool()
+    before = copy(pool.workers)
+    try
+        features = SC.campaign_route_features(samples=40, density_family="exponential", mission_time_s=1000.0)
+        tuning = PP.OuterRouteTuning(process_max_workers=4)
+        r = SC._dispatch_earned(x -> (sleep(0.02); x), collect(1:40), min(4, T), 4, features, tuning;
+                                fail_fast=false)
+        @test [s.value for s in r.samples] == 1:40
+        @test r.route !== :process
+        @test pool.workers == before
+        @test SC._POOL_RENT_S[] >= 1.0e6      # a start would have reset the rent
+    finally
+        SC._POOL_RENT_S[], SC._POOL_STARTUP_S[] = saved
+    end
+end
+
+# Native GRAM point density serializes on the process lock, so it is the workload
+# whose route is the process route.
+process_features(samples=128) = SC.campaign_route_features(
+    samples=samples, n_sats=8, density_family="gram_point", mission_time_s=20000.0)
+
+@testset "the router layout is the layout its campaign and an early start both use" begin
+    T > 1 || return
+    f = process_features()
+    tuning = SC._campaign_route_tuning()
+    cold = SC._router_layout(128, f, tuning, 0, 1, false)
+    @test cold.route === :process
+    @test cold.serialized
+    @test (cold.locals, cold.workers, cold.slots) ==
+          let cores = PP._outer_process_core_cap(), cap = PP.process_memory_cap(f, tuning),
+              bound = cap < min(cores, tuning.process_max_workers),
+              c = SC._campaign_layout(128, T, bound ? cores : tuning.process_max_workers, true, 0, 1, false;
+                                      serialized=true, memory_workers=bound ? cap : typemax(Int))
+              (c.locals, c.workers, c.slots)
+          end
+    held = SC._router_layout(128, f, tuning, 3, 2, false)   # a held pool is used as it is
+    @test held.slots == 2
+end
+
+@testset "a low process_max_workers is the caller's cap, not a memory bound" begin
+    f = process_features()
+    base = SC._campaign_route_tuning()
+    with(; kw...) = PP.OuterRouteTuning(; NamedTuple{fieldnames(PP.OuterRouteTuning)}(
+        ntuple(i -> getfield(base, i), fieldcount(PP.OuterRouteTuning)))..., kw...)
+    # The withheld process route of `_monte_carlo_tuning`: no pool, as on main.
+    one = SC._router_layout(128, f, with(process_max_workers=1, memory_aware=false), 0, 1, false)
+    @test one.workers < SC._min_pool_workers(SC.campaign_process_pool(), one.slots)
+    four = SC._router_layout(128, f, with(process_max_workers=4, memory_aware=false), 0, 1, false)
+    @test (four.workers, four.slots) == (4, 1)
+end
+
+@testset "an early pool start does nothing a campaign would not do" begin
+    pool = SC.campaign_process_pool()
+    before = (copy(pool.workers), SC._EARLY_POOL_START[])
+    # Threads-preferred: too few samples of analytic density for the process route.
+    @test SC.start_campaign_pool(SC.campaign_route_features(
+        samples=8, density_family="exponential", mission_time_s=1000.0, gram_lock_bound=false)) === nothing
+    @test SC.start_campaign_pool(process_features(0)) === nothing   # no sample count
+    if T > 1
+        # Caller-sized: the router never adds workers to it.
+        lock(() -> (pool.caller_sized = true), pool.lock)
+        try
+            @test SC.start_campaign_pool(process_features()) === nothing
+        finally
+            lock(() -> (pool.caller_sized = false), pool.lock)
+        end
+        # Held: a pool that already has workers is used as it is.
+        lock(() -> push!(pool.workers, typemax(Int)), pool.lock)
+        try
+            @test SC.start_campaign_pool(process_features()) === nothing
+        finally
+            lock(() -> pop!(pool.workers), pool.lock)
+        end
+        # Forced plan replaces the decision.
+        @test PP.with_forced_plan(campaign="threads@w2") do
+            SC.start_campaign_pool(process_features())
+        end === nothing
+    end
+    @test (pool.workers, SC._EARLY_POOL_START[]) == before
+end
+
+@testset "a campaign waits for a pending early pool start" begin
+    done = Ref(false)
+    SC._EARLY_POOL_START[] = Threads.@spawn (sleep(0.5); done[] = true)
+    r = SC.run_monte_carlo(x -> 2x, 1:4)
+    @test done[]                              # the campaign did not run ahead of the start
+    @test SC._EARLY_POOL_START[] === nothing
+    @test [s.value for s in r.samples] == 2 .* (1:4)
+    # A failed start warns and the campaign goes on.
+    SC._EARLY_POOL_START[] = Threads.@spawn error("start failed")
+    r = @test_logs (:warn, r"early process pool start failed") match_mode=:any SC.run_monte_carlo(x -> x, 1:4)
+    @test length(r.samples) == 4
+end
+
+@testset "the coordinator keeps one sample beside a pool the router sized on a process route" begin
+    @test SC._joined_locals(8, :process, false) == 1
+    @test SC._joined_locals(8, :process, true) == 8      # a caller's pool is used as it is
+    @test SC._joined_locals(8, :threads, false) == 8
+    @test SC._joined_locals(1, :process, false) == 1
+    d = SC._EarnedDispatch(collect(1:4), 8; join_cap=1)
+    @test (d.locals, d.join_cap, d.allowed_locals[]) == (8, 1, 8)   # the start width holds until the join
+end
+
+@testset "a warm pool leaves the coordinator its layout's samples unless every core is in use" begin
+    T > 1 || return
+    f = SC.campaign_route_features(samples=128, n_sats=1, density_family="exponential",
+                                   mission_time_s=1000.0, gram_lock_bound=false)
+    tuning = PP.OuterRouteTuning(mixed_dispatch=true, memory_aware=false)
+    budget = PP.usable_core_budget()
+    @test SC._warm_local_slots(1, f, tuning, budget, 1) == 0                 # a hand-set 64x1 or 8x8
+    @test SC._warm_local_slots(1, f, tuning, max(1, budget - 3), 1) == 1     # the joined share beside it
+    @test SC._warm_local_slots(1, f, tuning, 1, 1) <= 1                      # never above the joined share
+    lock_bound = SC.campaign_route_features(samples=128, n_sats=8, density_family="gram_point",
+                                            mission_time_s=1000.0)
+    @test SC._warm_local_slots(8, lock_bound, tuning, 1, 1) <= 1             # lock-bound: one
 end
 
 @testset "a forced campaign plan replaces the decision" begin

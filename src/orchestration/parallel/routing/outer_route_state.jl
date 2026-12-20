@@ -111,16 +111,21 @@ end
 # the whole machine. On the B13 budget grid the runtime would have spawned
 # twelve workers at a point whose budget was two, and the core-budget default
 # below would then have compared twelve against six threads and chosen wrong.
-@inline function _outer_process_worker_cap(resident::Int = 0)::Int
+@inline function _outer_process_core_cap()::Int
     cap = usable_core_budget()
     outer_route_policy_v2() || return cap
-    # Memory binds here too, at the coordinator's footprint before any workload
-    # is built; effective_process_workers re-checks per workload. `resident`
-    # pool workers are already paid for (memory_worker_cap).
-    cap = max(1, min(cap, memory_worker_cap(resident=resident)))
     raw = strip(get(ENV, "SPACEAGORA_PERF_PROCS", ""))
     isempty(raw) && return cap
     v = tryparse(Int, raw)
     (v === nothing || v <= 0) && return cap
     return max(1, min(cap, v))
+end
+
+@inline function _outer_process_worker_cap(resident::Int = 0)::Int
+    cap = _outer_process_core_cap()
+    outer_route_policy_v2() || return cap
+    # Memory binds here too, at the coordinator's footprint before any workload
+    # is built; effective_process_workers re-checks per workload. `resident`
+    # pool workers are already paid for (memory_worker_cap).
+    return max(1, min(cap, memory_worker_cap(resident=resident)))
 end

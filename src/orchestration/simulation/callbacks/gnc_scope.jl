@@ -145,6 +145,11 @@ end
     started_ns = time_ns()
     _foreach_due(f, (use_threads=pooled, allotment=decision.allotment), p, positions)
     ParallelPolicy.record!(trial, route, (time_ns() - started_ns) * 1e-9)
+    if ParallelPolicy.DIAG_ON[] && route === :pool && length(trial.samples[2]) == trial.nsamples && trial.decision === nothing
+        v = ParallelPolicy.next_option(trial)
+        ParallelPolicy.diag_event!("GNC trial ndue=$(length(positions)) verdict=$v spin=$(_callback_spin_active(p)) " *
+            "serial_samples=$(trial.samples[1]) pool_samples=$(trial.samples[2])")
+    end
     return pooled
 end
 
@@ -159,10 +164,12 @@ end
 # says so.
 @inline function _foreach_due(f::F, decision, p, positions) where {F}
     if decision.use_threads
+        ParallelPolicy.diag_route!(_callback_spin_active(p) ? 3 : 2)
         _callback_foreach(p, :control_callback, length(positions), decision.allotment) do k
             @inbounds f(positions[k])
         end
     else
+        ParallelPolicy.diag_route!(1)
         @inbounds for sat_idx in positions
             f(sat_idx)
         end

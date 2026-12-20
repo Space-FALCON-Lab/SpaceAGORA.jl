@@ -1927,6 +1927,7 @@ function _calibrate_density_callback_width!(p, u0, args)::Nothing
         return nothing
     end
     sb.density_callback_width[] = chosen
+    SimulationModel.ParallelPolicy.diag_event!("density width static=$(static.allotment) chosen=$chosen scores_ns=$(sort(collect(scores)))")
     SimulationModel.ParallelPolicy.record_callback_width_selection!(
         :density, chosen, static.allotment)
     if verbose

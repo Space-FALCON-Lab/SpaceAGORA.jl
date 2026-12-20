@@ -1437,6 +1437,7 @@ _spin_barrier_workload_key(p)::Tuple{Int, Int} =
 function _spin_barrier_start_solve!(p, t::SimulationModel.SpinBarrierTuner, enabled::Bool,
                                     key::Tuple{Int, Int})::Nothing
     _spin_barrier_tuner_reset!(t, enabled)
+    SimulationModel.ParallelPolicy.diag_event!("solve start: spin enabled=$enabled key=$key")
     carry = @lock _SPIN_BARRIER_CARRY_LOCK _SPIN_BARRIER_CARRY[]
     if enabled && carry !== nothing && carry.key == key
         if carry.arm
@@ -1453,6 +1454,7 @@ end
 
 function _spin_barrier_finish_solve!(t::SimulationModel.SpinBarrierTuner, key::Tuple{Int, Int})::Nothing
     t.enabled || return nothing
+    SimulationModel.ParallelPolicy.diag_event!("solve end: spin incumbent=$(t.incumbent) on=$(t.on) probes=$(t.probes) switches=$(t.switches) period=$(t.period) calls=$(t.calls)")
     carry = (; key, arm=t.incumbent, schedule=t.probing ? nothing : (t.period, t.calls))
     @lock _SPIN_BARRIER_CARRY_LOCK (_SPIN_BARRIER_CARRY[] = carry)
     return nothing
@@ -1460,6 +1462,7 @@ end
 
 function _spin_barrier_set_arm!(p, t::SimulationModel.SpinBarrierTuner, on::Bool)::Nothing
     t.on == on && return nothing
+    SimulationModel.ParallelPolicy.diag_event!("spin arm -> $(on ? "on" : "off") probes=$(t.probes) switches=$(t.switches) incumbent=$(t.incumbent) incumbent_ns=$(t.incumbent_ns) period=$(t.period) probing=$(t.probing)")
     t.on = on
     t.skip = _SPIN_SETTLE
     # The default plan reads the arm, so a per-step cached plan is stale.

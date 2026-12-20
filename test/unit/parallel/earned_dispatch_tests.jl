@@ -254,7 +254,7 @@ end
 
 @testset "a failed pool restores the coordinator's layout width" begin
     d = SC._EarnedDispatch(collect(1:20), 8; join_cap=1)
-    d.allowed_locals[] = 1          # as the start-at-once branch leaves it
+    d.allowed_locals[] = 0          # as the start-at-once branch leaves it
     d.workers_open[] = false        # the runner was unreadable before any feeder opened
     SC._pool_failed!(d, ErrorException("worker lost before the join"))
     @test d.allowed_locals[] == 8

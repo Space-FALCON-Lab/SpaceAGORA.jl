@@ -484,15 +484,18 @@ function _dispatch_earned(f, seeds::Vector, locals::Int, pool_cap::Int,
     if start_now
         startup = _pool_startup_estimate(pool, pool_cap)
         # The pool is sized for the coordinator's joined share, and the
-        # coordinator drops to that share while the pool starts: on trx50 (Mars,
-        # 64 samples) 8 coordinator samples beside 56 starting workers took
-        # 352-360 s each, about 220 s of it in GC, against a 92.6 s campaign for
-        # a warm 64x1 pool. Every fallback restores the layout width.
+        # coordinator runs nothing while the pool starts: on trx50 (Mars, 64
+        # samples) 8 coordinator samples beside 56 starting workers took 352-360 s
+        # each, about 220 s of it in GC, against a 92.6 s campaign for a warm
+        # 64x1 pool, and on Julia 1.12.7 (128 samples) one coordinator sample
+        # beside 8 starting workers stretched their start from about 52 s to
+        # 62-68 s while the other 127 samples waited for them. Every fallback
+        # restores the layout width.
         workers = _workers_at_once(length(seeds), join_cap, startup, slots, pool_cap)
-        trace && println("[earned] start at once startup_est=$(round(startup; digits=2))s joinable_workers=$(workers) locals=$(min(locals, join_cap))")
+        trace && println("[earned] start at once startup_est=$(round(startup; digits=2))s joinable_workers=$(workers) locals=0")
         if workers >= _min_pool_workers(pool, slots)
             d.phase = :starting
-            d.allowed_locals[] = min(locals, join_cap)
+            d.allowed_locals[] = 0
             launch(workers)
         end
     end

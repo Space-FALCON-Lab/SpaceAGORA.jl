@@ -118,14 +118,7 @@ function _campaign_layout(n::Int, nthreads::Int, concurrent::Int, process_route:
                           serialized::Bool=false, memory_workers::Int=typemax(Int))
     wanted = min(concurrent, n)
     locals = min(n, nthreads)
-    if process_route && wanted > 0
-        locals = min(locals, _MAX_SAMPLES_PER_PROCESS)
-        # A cold router pool takes every queued sample, so the coordinator runs
-        # its joined share from the start: on trx50 (Mars, 64 samples) its 8
-        # samples beside 56 starting workers took 352-360 s each, about 220 s of
-        # it in GC, against a 92.6 s campaign for a warm 64x1 pool.
-        held == 0 && !caller_sized && wanted > 1 && n > locals && (locals = _JOINED_LOCALS)
-    end
+    process_route && wanted > 0 && (locals = min(locals, _MAX_SAMPLES_PER_PROCESS))
     if held > 0 || caller_sized
         workers = cld(wanted, held_slots)
         return (locals=locals, workers=caller_sized ? min(workers, held) : workers, slots=held_slots)
@@ -221,9 +214,9 @@ function _pool_failed!(d::_EarnedDispatch, err)
     lock(d.lock) do
         d.phase = :final
         d.kept = false
+        d.allowed_locals[] = d.locals
         if d.workers_open[]
             d.workers_open[] = false
-            d.allowed_locals[] = d.locals
             @warn "A process-pool worker failed; the campaign continues on threads." exception=err
         end
     end
@@ -346,7 +339,10 @@ function _earned_join!(d::_EarnedDispatch, f, workers::Int, slots_per_worker::In
                                    warmup_fn=warmup_fn, warmup_concurrent=true)
     catch err
         @warn "The process pool could not start; the campaign continues on threads." exception=(err, catch_backtrace())
-        lock(() -> (d.phase = :final), d.lock)
+        lock(d.lock) do
+            d.phase = :final
+            d.allowed_locals[] = d.locals
+        end
         return nothing
     end
     grows && (_POOL_STARTUP_S[] = _seconds_since(t0))
@@ -362,6 +358,7 @@ function _earned_join!(d::_EarnedDispatch, f, workers::Int, slots_per_worker::In
                 "[earned] pool discarded: the queue was empty when $(length(ids)) workers were ready " *
                 "startup=$(round(_seconds_since(t0); digits=2))s")
             d.phase = :final
+            d.allowed_locals[] = d.locals
             return nothing
         end
         # The remainder at decision time is stale by the start's duration.
@@ -450,10 +447,16 @@ function _dispatch_earned(f, seeds::Vector, locals::Int, pool_cap::Int,
     step = () -> _earned_step!(d, start_pool)
     if start_now
         startup = _pool_startup_estimate(pool, pool_cap)
-        workers = _workers_at_once(length(seeds), locals, startup, slots, pool_cap)
-        trace && println("[earned] start at once startup_est=$(round(startup; digits=2))s joinable_workers=$(workers)")
+        # The pool is sized for the coordinator's joined share, and the
+        # coordinator drops to that share while the pool starts: on trx50 (Mars,
+        # 64 samples) 8 coordinator samples beside 56 starting workers took
+        # 352-360 s each, about 220 s of it in GC, against a 92.6 s campaign for
+        # a warm 64x1 pool. Every fallback restores the layout width.
+        workers = _workers_at_once(length(seeds), join_cap, startup, slots, pool_cap)
+        trace && println("[earned] start at once startup_est=$(round(startup; digits=2))s joinable_workers=$(workers) locals=$(min(locals, join_cap))")
         if workers >= _min_pool_workers(pool, slots)
             d.phase = :starting
+            d.allowed_locals[] = min(locals, join_cap)
             launch(workers)
         end
     end

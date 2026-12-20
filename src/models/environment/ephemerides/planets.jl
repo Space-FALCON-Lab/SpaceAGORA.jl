@@ -610,7 +610,9 @@ module Planets
                  fk_in_repo = false, frame = "MOON_PA_DE403")
         number == 421 && return (; de421..., exact = true)
         number == 440 && return (; de440..., exact = true)
-        number in (403, 405) && return (; de403..., exact = true)
+        number == 403 && return (; de403..., exact = true)
+        # NAIF has no DE405 lunar PCK; DE403's is the one from that generation.
+        number == 405 && return (; de403..., exact = false)
         # NAIF describes DE442 as an update of DE440, so DE440 is its nearest match.
         number == 442 && return (; de440..., exact = false)
         # DE430 and unrecognized files: DE421 keeps the numbers that predate

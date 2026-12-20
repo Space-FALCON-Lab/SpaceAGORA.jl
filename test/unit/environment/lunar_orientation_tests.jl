@@ -20,10 +20,10 @@ const SPICE_PATH = joinpath(REPO_ROOT, "data", "GRAMSuite.jl", "GRAM Suite 2.0",
         @test (o.bpc, o.fk, o.fk_in_repo, o.frame, o.exact) ==
               ("spk/satellites/moon_pa_de440_200625.bpc", "moon_de440_250416.tf", true, "MOON_PA_DE440", true)
     end
-    for name in ("de403.bsp", "de405.bsp")
+    for (name, exact) in (("de403.bsp", true), ("de405.bsp", false))
         o = orientation(name)
         @test (o.bpc, o.fk, o.frame, o.exact) ==
-              ("spk/satellites/moon_pa_de403_1950-2198.bpc", "tf/moon_060721.tf", "MOON_PA_DE403", true)
+              ("spk/satellites/moon_pa_de403_1950-2198.bpc", "tf/moon_060721.tf", "MOON_PA_DE403", exact)
     end
     # No NAIF lunar PCK exists for these; DE430 and unknown files keep the DE421
     # numbers, DE442 uses the DE440 kernels it updates.

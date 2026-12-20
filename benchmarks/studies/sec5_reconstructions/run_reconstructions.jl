@@ -12,7 +12,7 @@ using TOML
 
 const TREE = pkgdir(SpaceAGORA)
 const HERE = @__DIR__
-const ALL_RUNS = ["odyssey_tolson", "odyssey_marsgram", "vex_orvm_g115", "vex_orvm_f", "vex_orvm_gfit", "vex_orvm_vg", "vex_V5pd", "vex_orvm_fgrid"]
+const ALL_RUNS = ["odyssey_tolson", "odyssey_marsgram", "vex_orvm_g115", "vex_orvm_f", "vex_orvm_gfit", "vex_orvm_vg", "vex_V5pd", "vex_orvm_fgrid", "odyssey_tolson_passkeyed_anchored"]
 const DEFAULT_RUNS = ["odyssey_tolson", "odyssey_marsgram", "vex_orvm_g115", "vex_orvm_f"]
 
 function parse_args(args)

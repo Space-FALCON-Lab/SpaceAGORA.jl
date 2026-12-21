@@ -37,7 +37,7 @@ rpo_configuration() = make_rpo_configuration(;
 # model is declared at configuration level).
 function contract_models()
     edg = SM.AerobrakingEnergyDepletionConfig()
-    edg_state = SM.AerobrakingEnergyDepletionState(num_sats=1)
+    edg_state = SM.AerobrakingEnergyDepletionState(num_sats=2)
     apollo_state = SM.ApolloDescentState(2)
     rpo = rpo_configuration()
     burn = AlgorithmGuidance(algorithm=ApoapsisBurnPlanner(delta_v_mps=10.0), spacecraft_index=1,
@@ -50,8 +50,9 @@ function contract_models()
             shared=m -> (m.state,)),
         (model=SM.ApolloDescentControlModel(SM.ApolloDescentControlConfig(), apollo_config(), apollo_state;
             spacecraft_indices=(1,)), bind=:indexed, shared=m -> (m.state, m.actuators)),
-        (model=SM.AerobrakingEnergyDepletionGuidanceModel(edg, edg_state), bind=:refused, shared=nothing),
-        (model=SM.AerobrakingEnergyDepletionControlModel(edg, edg_state), bind=:refused, shared=nothing),
+        (model=SM.AerobrakingEnergyDepletionGuidanceModel(edg, edg_state), bind=:indexed, shared=m -> (m.config, m.state)),
+        (model=SM.AerobrakingEnergyDepletionControlModel(edg, edg_state), bind=:indexed,
+            shared=m -> (m.config, m.state, m.aoa_effector)),
         (model=only(rpo.guidance_model.guidance_effectors), bind=:refused, shared=nothing),
         (model=only(rpo.control_model.control_effectors), bind=:refused, shared=nothing),
         (model=SM.SolarPanelAngleOfAttackControlModel(), bind=:refused, shared=nothing),

@@ -4,9 +4,10 @@ module GramDensityPerturbationCallbackTests
 # mode. The walk instance is a stub type, so the per-pass reseed, the step
 # sample and the pass sweep run against known draws. The callback reads only
 # `p`, `u` and `t` off its integrator, so a NamedTuple stands in for one.
-using Test, SpaceAGORA, SpaceAGORA.SimulationModel, StaticArrays
+using Test, SpaceAGORA, SpaceAGORA.SimulationModel, StaticArrays, Serialization
 
 const SE = SpaceAGORA.SimulationEngine
+const SC = SpaceAGORA.SimulationCampaigns
 const CB = SpaceAGORA.SimulationModel.SimulationCallbacks
 const EM = SpaceAGORA.SimulationModel.EnvironmentModels
 
@@ -71,8 +72,8 @@ function perturbation_config(results_directory::String; resume::Bool=false)
     )
 end
 
-function perturbation_params(args; state_layout=nothing)
-    p = SE.ODEParams(n_sats=N_SATS, args=args, state_layout=state_layout)
+function perturbation_params(args; state_layout=nothing, n=N_SATS)
+    p = SE.ODEParams(n_sats=n, args=args, state_layout=state_layout)
     SE._initialize_heat_rate_buffers!(p)
     SE._initialize_harmonics_workspace_buffers!(p)
     SE._initialize_save_cache_buffers!(p)
@@ -232,12 +233,12 @@ end
 # Installs a state with stub walks where initialize would have cloned native ones,
 # attached to `p` as a run's first initialization at `t0` attaches it.
 function install_stub_state!(cb, p, mode::Symbol, log_path::String; pass_dt=1.0, pass_max=5.0,
-                             reseed::Bool=true, t0::Float64=0.0)
-    st = CB._new_gram_density_perturbation_state(mode, N_SATS, p.args.environment_model.EI * 1e3,
+                             reseed::Bool=true, t0::Float64=0.0, n=N_SATS, base_seeds=1000 .+ (1:n))
+    st = CB._new_gram_density_perturbation_state(mode, n, p.args.environment_model.EI * 1e3,
                                                  pass_dt, pass_max, log_path, reseed)
-    for i in 1:N_SATS
+    for i in 1:n
         st.walk_models[i] = StubWalk(0, 0)
-        st.base_seeds[i] = 1000 + i
+        st.base_seeds[i] = base_seeds[i]
     end
     st.owner = p
     st.t0 = t0
@@ -290,6 +291,31 @@ end
 
         cb.finalize(cb, u, 3.0, integrator)
         @test length(readlines(joinpath(dir, "step.csv"))) == 7
+    end
+end
+
+@testset "a split ensemble member draws its shared-solve stream" begin
+    mktempdir() do dir
+        args = perturbation_config(dir)
+        # Shared solve: spacecraft 2's first-pass seed.
+        cb = perturbation_callback(args, MODE_ENV => "step")
+        p = perturbation_params(args)
+        shared = install_stub_state!(cb, p, :step, joinpath(dir, "shared.csv"))
+        cb.affect!((p=p, u=SE.build_initial_conditions(args), t=3.0))
+        @test shared.walk_models[2].seed == CB._gram_pass_seed(1002, 1, 2)
+        # Member 2 of the split, in this process and as a process worker receives it.
+        member = SC._ensemble_member_configuration(args, args.dynamics_model.spacecraft[2], 2, N_SATS)
+        @test member.simulation_settings.spacecraft_position_offset == 1
+        @test SC._ensemble_member_configuration(args, args.dynamics_model.spacecraft[1], 1, N_SATS
+            ).simulation_settings.spacecraft_position_offset == 0
+        worker = deserialize(IOBuffer(take!(let io = IOBuffer(); serialize(io, member); io end)))
+        for config in (member, worker)
+            mcb = withenv(() -> CB.get_gram_density_perturbation_callback(1, config), MODE_ENV => "step")
+            p = perturbation_params(config; n=1)
+            st = install_stub_state!(mcb, p, :step, joinpath(dir, "member.csv"); n=1, base_seeds=[1002])
+            mcb.affect!((p=p, u=SE.build_initial_conditions(config), t=3.0))
+            @test st.walk_models[1].seed == shared.walk_models[2].seed
+        end
     end
 end
 

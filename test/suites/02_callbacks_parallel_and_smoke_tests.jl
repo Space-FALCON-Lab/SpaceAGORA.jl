@@ -129,7 +129,7 @@
         keplerian=true,
         simulation_settings=SimulationSettings(results=false, verbose=false, generate_plots=false, normalize=false)
     )
-    impact_cb = SimulationModel.SimulationCallbacks.get_impact_callback(2)
+    impact_cb = SimulationModel.SimulationCallbacks.get_impact_callback(2; stop_on_entry=true)
     p_impact = ODEParams(n_sats=2, args=args_impact)
     u_impact = build_initial_conditions(args_impact)
     integrator_impact = MockCallbackIntegrator(
@@ -2238,7 +2238,7 @@ end
 end
 
 @testset "Atmospheric entry stops a suborbital spacecraft" begin
-    function run_captured(ra_alt_m, rp_alt_m, ν_deg)
+    function run_captured(ra_alt_m, rp_alt_m, ν_deg; stop_on_entry=true)
         args = build_config(
             spacecraft=make_spacecraft(ra_alt_m=ra_alt_m, rp_alt_m=rp_alt_m, ν_deg=ν_deg),
             density_model=NoAtmosphereModel(),
@@ -2249,6 +2249,8 @@ end
             keplerian=true,
             simulation_settings=SimulationSettings(results=false, verbose=false, generate_plots=false, normalize=false)
         )
+        fields = SimulationModel._with_fields
+        args = fields(args; mission_configuration=fields(args.mission_configuration; stop_on_entry=stop_on_entry))
         sol = nothing
         output = mktemp() do path, io
             redirect_stdout(io) do
@@ -2266,6 +2268,15 @@ end
     sol, output = run_captured(200e3, -3000e3, 175.0)
     @test occursin("termination_cause=entry sat=1", output)
     @test sol.t[end] < 600.0
+
+    # Off by default: the same descent is left to the impact stop, and the
+    # callback has one event per spacecraft.
+    @test !MissionConfiguration().stop_on_entry
+    sol, output = run_captured(200e3, -3000e3, 175.0; stop_on_entry=false)
+    @test !occursin("termination_cause=entry", output)
+    @test occursin("termination_cause=impact", output)
+    @test SimulationModel.SimulationCallbacks.get_impact_callback(2).len == 2
+    @test SimulationModel.SimulationCallbacks.get_impact_callback(2; stop_on_entry=true).len == 4
 
     # An aerobraking periapsis dips below 120 km but stays above the impact altitude.
     sol, output = run_captured(500e3, 100e3, 170.0)

@@ -38,14 +38,20 @@ does what you need:
   declares `skip_inactive(model) = false` (see
   [Declarations](gnc_feedback.md#Declarations)). When every spacecraft in the
   run is inactive, the run ends and prints `termination_cause=impact`.
-- A spacecraft that is below the environment's entry interface altitude `EI`
-  on a bound trajectory whose two-body periapsis is below the impact altitude
-  has lost its orbit inside the atmosphere. It is deactivated in the same way,
-  and the run prints `termination_cause=entry` if it was the last active
-  spacecraft. An aerobraking periapsis above the impact altitude, and a
-  near-circular orbit that lies entirely below `EI`, are not stopped. The
-  condition is a crossing: a spacecraft that starts in that state is not
-  stopped until it reaches the impact altitude.
+- With `MissionConfiguration(stop_on_entry = true)`, a spacecraft that is
+  below the environment's entry interface altitude `EI` on a bound trajectory
+  whose two-body periapsis is below the impact altitude has lost its orbit
+  inside the atmosphere. It is deactivated in the same way, and the run prints
+  `termination_cause=entry` if it was the last active spacecraft. An
+  aerobraking periapsis above the impact altitude, and a near-circular orbit
+  that lies entirely below `EI`, are not stopped. The condition is a crossing:
+  a spacecraft that starts in that state is not stopped until it reaches the
+  impact altitude. The option is off by default because a deorbit or entry run
+  is meant to fly through `EI` down to the impact altitude. Turn it on for
+  reconstructions where a draw that loses its orbit would otherwise make the
+  adaptive solver crawl at tiny steps toward the impact altitude until memory
+  runs out. A telemetry-verification manifest sets it with the scenario key
+  `stop_on_entry = true`.
 
 A landing controller can instead opt selected spacecraft into the
 terrain-contact stop described [below](#Terrain-contact-for-a-landing-controller).

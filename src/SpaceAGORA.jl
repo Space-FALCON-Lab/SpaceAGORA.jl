@@ -239,7 +239,7 @@ export ConstellationInterLinkModel, InterLinkParameters, register_allowed_link!,
 @doc """Dynamics model of a run: the spacecraft list and the tuple of force/torque effectors, `DynamicsModel([spacecraft], effectors)`.""" DynamicsModel
 @doc """Initial orbit of a spacecraft from Keplerian elements (`a` and `e`, or `ra` and `rp`; `i`, `ω`, `Ω`, and the true anomaly `ν` or the mean anomaly `M`, in degrees), with an optional initial attitude `q` (x, y, z, w, inertial to body) and body rate `ang_vel` (rad/s), each any vector or tuple of 4 or 3 numbers.""" InitialCondition
 @doc """Complete one-run scenario: simulation settings, mission configuration, environment, dynamics, guidance, navigation and control models, initial time, and integration tolerances. Pass it to `run_simulation`.""" SimulationConfiguration
-@doc """Mission length and bookkeeping: `mission_type` (`MissionTime` or `MissionOrbits`), `mission_time`, `number_of_orbits`, `keplerian`, `orientation_sim`, and `num_steps_to_save`.""" MissionConfiguration
+@doc """Mission length and bookkeeping: `mission_type` (`MissionTime` or `MissionOrbits`), `mission_time`, `number_of_orbits`, `keplerian`, `orientation_sim`, `num_steps_to_save`, and `stop_on_entry`.""" MissionConfiguration
 @doc """Enum selecting how a mission ends: `MissionTime` (fixed duration) or `MissionOrbits` (fixed orbit count).""" MissionType
 @doc """`MissionType` value: the mission ends after `MissionConfiguration.mission_time` seconds.""" MissionTime
 @doc """`MissionType` value: the mission ends after `MissionConfiguration.number_of_orbits` orbits.""" MissionOrbits

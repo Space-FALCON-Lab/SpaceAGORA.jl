@@ -17,7 +17,7 @@ J="systemd-run --user --scope -p MemoryMax=16G -p MemorySwapMax=0 -q -- julia --
 | Path | What |
 |---|---|
 | `run_reconstructions.jl` | `--runs=a,b --profile=full\|quick --outdir=<dir>`; one `run_verification` per manifest |
-| `manifests/odyssey_tolson.toml`, `odyssey_marsgram.toml` | MRR `main` 2c8948d, verbatim plus a header. `odyssey_marsgram.toml` must stay identical, below its header, to `../odyssey_verified_campaign/odyssey_marsgram.toml` |
+| `manifests/odyssey_tolson.toml`, `odyssey_marsgram.toml` | MRR `main` 2c8948d, verbatim plus a header (`odyssey_tolson.toml` also sets the optional key `stop_on_entry = true`, which ends a draw that loses its orbit below EI; default false). `odyssey_marsgram.toml` must stay identical, below its header, to `../odyssey_verified_campaign/odyssey_marsgram.toml` |
 | `manifests/vex_orvm_{g115,f,gfit,vg}.toml` | MRR unpublished branch `recon/vex-deb` 5be7c1f, verbatim plus a header; `vex_orvm_f` has one path rewrite (its header says which) |
 | `manifests/vex_final/step2pp_orvmkey.csv` | measured per-pass drag profile read by `vex_orvm_f` (MRR unpublished branch `recon/vex-deb`, same path under `manifests/`) |
 | `vex_orvm_reference/build_reference.jl` | builds the ORVM reference feathers from the NAIF kernel |

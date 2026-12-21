@@ -186,6 +186,120 @@ function allowed_cpus()::Set{Int}
     return Set{Int}()
 end
 
+# NUMA node of each logical CPU, from sysfs. Empty when the kernel exports no
+# node information.
+function _sysfs_numa_nodes()::Dict{Int, Int}
+    out = Dict{Int, Int}()
+    base = "/sys/devices/system/node"
+    isdir(base) || return out
+    for entry in readdir(base)
+        m = match(r"^node(\d+)$", entry)
+        m === nothing && continue
+        path = joinpath(base, entry, "cpulist")
+        isfile(path) || continue
+        try
+            for cpu in _parse_cpu_list(read(path, String))
+                out[cpu] = parse(Int, m.captures[1])
+            end
+        catch
+            continue
+        end
+    end
+    return out
+end
+
+# One logical CPU per physical core, ordered so that the cores of a memory
+# domain are contiguous: sorted by (package, node, core). `core_map` is
+# `_sysfs_core_map()`'s shape, `node_of` `_sysfs_numa_nodes()`'s, `allowed` the
+# affinity set. An SMT sibling is dropped in favor of the lowest-numbered allowed
+# CPU of its core, and a core with no allowed CPU is skipped. The domain is the
+# NUMA node, or the package when the kernel exports no nodes.
+function _core_order(
+    core_map::Dict{Int, Tuple{Int, Int}},
+    allowed::Set{Int},
+    node_of::Dict{Int, Int} = Dict{Int, Int}(),
+)::Vector{Int}
+    domain(cpu) = isempty(node_of) ? core_map[cpu][1] : get(node_of, cpu, -1)
+    first_cpu = Dict{Tuple{Int, Int, Int}, Int}()
+    for cpu in sort!(collect(keys(core_map)))
+        cpu in allowed || continue
+        pkg, core = core_map[cpu]
+        get!(first_cpu, (pkg, domain(cpu), core), cpu)
+    end
+    return [first_cpu[k] for k in sort!(collect(keys(first_cpu)))]
+end
+
+# Windows reports each physical core as a bit mask of its logical processors
+# (SMT siblings are usually adjacent bits, not CPU i and i + n/2 as on Linux).
+# Pure so that it is tested on any OS: the lowest bit of each core mask that the
+# process may use, in CPU order.
+function _cores_from_masks(core_masks::Vector{UInt64}, process_mask::UInt64)::Vector{Int}
+    cpus = Int[]
+    for m in core_masks
+        usable = m & process_mask
+        usable == 0 && continue
+        push!(cpus, trailing_zeros(usable))
+    end
+    return sort!(cpus)
+end
+
+const _RELATION_PROCESSOR_CORE = Int32(0)
+# sizeof(SYSTEM_LOGICAL_PROCESSOR_INFORMATION) on 64-bit Windows: ULONG_PTR mask,
+# Int32 relationship, 4 bytes of padding, a 16-byte union.
+const _SLPI_BYTES = 32
+
+function _windows_core_cpus()::Vector{Int}
+    # One processor group holds at most 64 logical CPUs; beyond that the masks
+    # below describe only group 0 and pinning by thread index would mislead.
+    (Sys.WORD_SIZE == 64 && Sys.CPU_THREADS <= 64) || return Int[]
+    try
+        len = Ref{UInt32}(0)
+        # The first call fails with ERROR_INSUFFICIENT_BUFFER and sets `len`.
+        ccall((:GetLogicalProcessorInformation, "kernel32"), stdcall, Int32,
+              (Ptr{Cvoid}, Ptr{UInt32}), C_NULL, len)
+        len[] >= _SLPI_BYTES || return Int[]
+        buf = zeros(UInt8, len[])
+        ok = ccall((:GetLogicalProcessorInformation, "kernel32"), stdcall, Int32,
+                   (Ptr{UInt8}, Ptr{UInt32}), buf, len)
+        ok != 0 || return Int[]
+        core_masks = UInt64[]
+        for off in 0:_SLPI_BYTES:(Int(len[]) - _SLPI_BYTES)
+            rel = reinterpret(Int32, buf[off + 9:off + 12])[1]
+            rel == _RELATION_PROCESSOR_CORE || continue
+            push!(core_masks, reinterpret(UInt64, buf[off + 1:off + 8])[1])
+        end
+        proc = Ref{UInt64}(0)
+        sys = Ref{UInt64}(0)
+        h = ccall((:GetCurrentProcess, "kernel32"), stdcall, Ptr{Cvoid}, ())
+        ok = ccall((:GetProcessAffinityMask, "kernel32"), stdcall, Int32,
+                   (Ptr{Cvoid}, Ptr{UInt64}, Ptr{UInt64}), h, proc, sys)
+        ok != 0 || return Int[]
+        return _cores_from_masks(core_masks, proc[])
+    catch
+        return Int[]
+    end
+end
+
+"""
+    pinnable_cores() -> Vector{Int}
+
+One logical CPU per physical core this process may run on, ordered so that
+neighbors share a memory domain (Linux: package, NUMA node, core; Windows: CPU
+order). Empty when the topology cannot be read, on macOS (which has no thread
+affinity), and on Windows machines with more than one processor group; callers
+treat empty as "do not pin".
+"""
+function pinnable_cores()::Vector{Int}
+    if Sys.islinux()
+        map = _sysfs_core_map()
+        isempty(map) && (map = _proc_cpuinfo_core_map())
+        return _core_order(map, allowed_cpus(), _sysfs_numa_nodes())
+    elseif Sys.iswindows()
+        return _windows_core_cpus()
+    end
+    return Int[]
+end
+
 # ── Memory ────────────────────────────────────────────────────────────────────
 #
 # What a process worker costs and what the machine can hold. Every campaign

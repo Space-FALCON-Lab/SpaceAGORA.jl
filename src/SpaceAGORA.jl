@@ -1033,6 +1033,17 @@ function __init__()
 	# (see `_reset_process_local_state!` in precompile_workload.jl).
 	_reset_process_local_state!()
 	ccall(:jl_generating_output, Cint, ()) == 1 || _warn_threaded_inference_bug()
+	# Process workers never read the switch: the coordinator assigns their cores.
+	# An opt-in placement switch must never break `using SpaceAGORA`, so a bad
+	# value or a failed pin only warns.
+	if ccall(:jl_generating_output, Cint, ()) != 1 && ParallelProfiles.Distributed.myid() == 1
+		try
+			SimulationModel.ParallelPolicy.parse_bool_env("SPACEAGORA_PIN_THREADS", false) &&
+				ParallelProfiles.enable_thread_pinning!()
+		catch err
+			@warn "SPACEAGORA_PIN_THREADS: pinning failed; threads run unpinned." exception=(err, catch_backtrace())
+		end
+	end
 	try
 		SimulationModel.SimulationCallbacks._install_density_service_hooks!()
 	catch err

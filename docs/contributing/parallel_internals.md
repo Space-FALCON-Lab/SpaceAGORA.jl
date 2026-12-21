@@ -261,6 +261,34 @@ parallelism is active. `SPACEAGORA_HARMONICS_BATCH_ALLOW_WITH_OUTER=1` lets it
 split the thread budget with the outer workers; set it only after measuring
 that this is faster for your workload.
 
+## Pinning threads to cores
+
+`SPACEAGORA_PIN_THREADS=1` pins the process's default-pool Julia threads, one
+per physical core, in (package, NUMA node, core) order, and logs the mapping once
+at startup. Unpinned 64-thread runs on a 64-core, single-socket machine with eight L3 caches
+were bimodal (24.9 s
+to 31.3 s for the same arc, where pinning every thread with
+`JULIA_EXCLUSIVE=1` gave 24.4 s to 24.7 s). It is read once when SpaceAGORA loads, on the coordinator
+only. With it unset or `0` nothing runs and behavior is unchanged.
+
+It is off by default because it cannot be made safe to leave on: two SpaceAGORA
+processes on one machine would both pin to the same first cores, the kernel
+cannot move pinned threads apart, and both would run at half speed. A process
+cannot see another's pins. Turn it on only for a job that owns the machine.
+
+- Linux and Windows only. On macOS, and when the topology cannot be read, it
+  warns once and runs unpinned. On Windows only machines with at most 64 logical
+  CPUs (one processor group) are pinned.
+- More default threads than physical cores pins nothing: two threads on one core
+  are slower than free ones.
+- Process-pool workers are pinned from the coordinator, each to its own block of
+  `threads_per_worker` cores counted back from the last core, while the
+  coordinator takes the first cores. Workers never share a core with each
+  other; they overlap the coordinator only when both do not fit (the
+  coordinator mostly waits while workers run). If the workers alone do not fit,
+  they stay unpinned.
+- Interactive and GC threads are never pinned.
+
 ## Auditing active controls
 
 For reproducible studies, record the `SPACEAGORA_*` controls that define the

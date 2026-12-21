@@ -441,6 +441,11 @@ function _grow_process_pool!(pool::ProcessPool, n::Int;
                 end
                 rethrow()
             end
+            # Pinned before warm-up so that the JIT work runs on the final cores.
+            for (i, w) in enumerate(new_workers)
+                ParallelProfiles.pin_worker_threads!(
+                    w, length(pool.workers) + i, pool.threads_per_worker)
+            end
             if warmup_fn !== nothing
                 # The router serializes its implicit first-sample warm-up,
                 # whose repeated calls can share output/checkpoint paths.

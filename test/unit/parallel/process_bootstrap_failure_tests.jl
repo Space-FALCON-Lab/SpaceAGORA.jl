@@ -7,6 +7,8 @@ import Distributed
 module ProcessBootstrapFailureFixture
 import Distributed
 using Distributed: CachingPool
+# worker_pool.jl pins new workers through ParallelProfiles (a no-op unless SPACEAGORA_PIN_THREADS is set).
+import SpaceAGORA: ParallelProfiles
 
 include(joinpath(@__DIR__, "..", "..", "..", "src", "orchestration", "parallel", "process", "worker_pool.jl"))
 

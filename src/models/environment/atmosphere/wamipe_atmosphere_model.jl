@@ -13,7 +13,7 @@ models. Queries serialize on one lock, because the NetCDF reads are not
 thread-safe.
 
 WAM-IPE supplies density only: the reported temperature is the constant
-`temperature_k` (the same default as [`TimeTabulatedAtmosphereModel`](@ref)) and
+`temperature_k` (the same default as `TimeTabulatedAtmosphereModel`) and
 winds are zero. The model is calendar-dependent, so only the seven-argument
 `getDensity(model, h, lat, lon, el_time, wind, p)` is defined; it takes the
 epoch from `p.args.initial_time`.

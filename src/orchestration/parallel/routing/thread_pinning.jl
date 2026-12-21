@@ -34,31 +34,53 @@ function _worker_pin_slice(cores::Vector{Int}, slot::Int, threads_per_worker::In
     return lo >= 1 ? cores[lo:hi] : Int[]
 end
 
-# Return code of libuv's setaffinity for Julia thread `tid` (1-based) and one
-# CPU; 0 is success.
-function _set_thread_cpu(tid::Int, cpu::Int)::Int
-    n = Int(ccall(:uv_cpumask_size, Cint, ()))
-    (n > cpu >= 0) || return -1
-    mask = zeros(UInt8, n)
-    mask[cpu + 1] = 1
-    return Int(ccall(:jl_setaffinity, Cint, (Int16, Ptr{UInt8}, Cint), tid - 1, mask, n))
+# Pins the calling thread to one CPU; 0 is success. A thread must pin itself:
+# on Windows libuv's cross-thread `jl_setaffinity` fails with UV_EBADF for every
+# thread but the first, so one in-thread path serves all systems.
+function _pin_self(cpu::Int)::Int
+    if Sys.islinux()
+        n = Int(ccall(:uv_cpumask_size, Cint, ()))
+        (n > cpu >= 0) || return -1
+        mask = zeros(UInt8, n)
+        mask[cpu + 1] = 1
+        return Int(ccall(:jl_setaffinity, Cint, (Int16, Ptr{UInt8}, Cint),
+                         Threads.threadid() - 1, mask, n))
+    elseif Sys.iswindows()
+        # Safe shift: one processor group (at most 64 CPUs) is guaranteed.
+        thread = ccall((:GetCurrentThread, "kernel32"), stdcall, Ptr{Cvoid}, ())
+        old = ccall((:SetThreadAffinityMask, "kernel32"), stdcall, UInt,
+                    (Ptr{Cvoid}, UInt), thread, UInt(1) << cpu)
+        return old == 0 ? max(1, Int(Libc.GetLastError())) : 0
+    end
+    return -1
 end
 
-# Pin this process's default-pool threads, in order, to `cpus`. Returns whether
-# every thread was pinned; on failure the process keeps running, with the
-# threads already pinned staying so.
+const _PIN_FAILURE_HINT = Sys.isapple() ? "thread affinity is unsupported on macOS" :
+    Sys.iswindows() ? "SetThreadAffinityMask failed; the code is GetLastError" :
+    "jl_setaffinity failed"
+
+# Pin this process's default-pool threads, in order, to `cpus`, each thread
+# pinning itself. Returns whether every thread was pinned; on failure the
+# process keeps running, with the threads already pinned staying so.
 function _pin_threads!(cpus::Vector{Int})::Bool
     tids = Threads.threadpooltids(:default)
     if length(cpus) != length(tids)
         @warn "SPACEAGORA_PIN_THREADS: not pinning; got $(length(cpus)) CPUs for $(length(tids)) default threads on process $(Distributed.myid())." maxlog=1
         return false
     end
-    for (tid, cpu) in zip(tids, cpus)
-        rc = _set_thread_cpu(tid, cpu)
-        if rc != 0
-            @warn "SPACEAGORA_PIN_THREADS: could not pin thread $tid to CPU $cpu (code $rc; unsupported on macOS); running unpinned." maxlog=1
-            return false
-        end
+    cpu_of = Dict(zip(tids, cpus))
+    slot_of = Dict(tid => i for (i, tid) in enumerate(tids))
+    codes = fill(-1, length(tids))
+    # Static scheduling gives each default thread exactly one iteration, but not
+    # necessarily iteration i to thread i, so the CPU is looked up by thread id.
+    Threads.@threads :static for _ in 1:length(tids)
+        tid = Threads.threadid()
+        haskey(cpu_of, tid) && (codes[slot_of[tid]] = _pin_self(cpu_of[tid]))
+    end
+    bad = findfirst(!=(0), codes)
+    if bad !== nothing
+        @warn "SPACEAGORA_PIN_THREADS: could not pin thread $(tids[bad]) to CPU $(cpus[bad]) (code $(codes[bad]); $_PIN_FAILURE_HINT); running with the threads unpinned that failed." maxlog=1
+        return false
     end
     @info "SPACEAGORA_PIN_THREADS: pinned $(length(tids)) threads on process $(Distributed.myid()), tid=>cpu $(join(string.(tids, "=>", cpus), ", "))" maxlog=1
     return true

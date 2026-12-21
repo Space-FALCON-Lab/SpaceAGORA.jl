@@ -69,28 +69,64 @@ end
     end
 end
 
+# CPU the calling thread is running on right now.
+current_cpu() = Sys.islinux() ? Int(ccall(:sched_getcpu, Cint, ())) :
+    Int(ccall((:GetCurrentProcessorNumber, "kernel32"), stdcall, UInt32, ()))
+
+# Spin a few ms inside every default thread, so the scheduler has had the
+# chance to move an unpinned one, and return the CPU seen by each thread id.
+function cpu_by_thread()
+    seen = Dict{Int, Int}()
+    lk = ReentrantLock()
+    Threads.@threads :static for _ in 1:Threads.nthreads(:default)
+        t0 = time_ns()
+        while time_ns() - t0 < 5_000_000
+        end
+        cpu = current_cpu()
+        lock(() -> seen[Threads.threadid()] = cpu, lk)
+    end
+    return seen
+end
+
 @testset "thread pinning live" begin
     cores = PP.pinnable_cores()
     tids = Threads.threadpooltids(:default)
-    k = min(length(tids), 4)
-    if Sys.islinux() && length(cores) >= length(tids) && k >= 1
-        n = Int(ccall(:uv_cpumask_size, Cint, ()))
+    if (Sys.islinux() || Sys.iswindows()) && length(cores) >= length(tids)
+        want = cores[1:length(tids)]
+        n = Sys.islinux() ? Int(ccall(:uv_cpumask_size, Cint, ())) : 0
         getmask(tid) = (m = zeros(UInt8, n);
                         @assert ccall(:jl_getaffinity, Cint, (Int16, Ptr{UInt8}, Cint), tid - 1, m, n) == 0; m)
-        saved = [getmask(t) for t in tids]
+        saved = Sys.islinux() ? [getmask(t) for t in tids] : nothing
+        proc_mask = Ref{UInt64}(0)
+        if Sys.iswindows()
+            sys_mask = Ref{UInt64}(0)
+            ccall((:GetProcessAffinityMask, "kernel32"), stdcall, Int32,
+                  (Ptr{Cvoid}, Ptr{UInt64}, Ptr{UInt64}),
+                  ccall((:GetCurrentProcess, "kernel32"), stdcall, Ptr{Cvoid}, ()), proc_mask, sys_mask)
+        end
         try
-            @test PP._pin_threads!(cores[1:length(tids)])
-            masks = [getmask(t) for t in tids]
-            @test all(m -> count(!iszero, m) == 1, masks)
-            @test allunique(findfirst.(!iszero, masks))
-            @test [findfirst(!iszero, m) - 1 for m in masks] == cores[1:length(tids)]
+            @test PP._pin_threads!(want)
+            seen = cpu_by_thread()
+            @test [seen[t] for t in tids] == want
+            if Sys.islinux()
+                masks = [getmask(t) for t in tids]
+                @test all(m -> count(!iszero, m) == 1, masks)
+                @test [findfirst(!iszero, m) - 1 for m in masks] == want
+            end
         finally
-            for (t, m) in zip(tids, saved)
-                ccall(:jl_setaffinity, Cint, (Int16, Ptr{UInt8}, Cint), t - 1, m, n)
+            if Sys.islinux()
+                for (t, m) in zip(tids, saved)
+                    ccall(:jl_setaffinity, Cint, (Int16, Ptr{UInt8}, Cint), t - 1, m, n)
+                end
+            else
+                Threads.@threads :static for _ in 1:length(tids)
+                    ccall((:SetThreadAffinityMask, "kernel32"), stdcall, UInt, (Ptr{Cvoid}, UInt),
+                          ccall((:GetCurrentThread, "kernel32"), stdcall, Ptr{Cvoid}, ()), UInt(proc_mask[]))
+                end
             end
         end
-        @test [getmask(t) for t in tids] == saved
+        Sys.islinux() && @test [getmask(t) for t in tids] == saved
     else
-        @info "Skipping live pinning test (needs Linux and a core per default thread)"
+        @info "Skipping live pinning test (needs Linux or Windows and a core per default thread)"
     end
 end

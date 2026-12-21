@@ -2249,7 +2249,7 @@ end
             keplerian=true,
             simulation_settings=SimulationSettings(results=false, verbose=false, generate_plots=false, normalize=false)
         )
-        fields = SimulationModel._with_fields
+        fields = SimulationModel.SimConfig._with_fields
         args = fields(args; mission_configuration=fields(args.mission_configuration; stop_on_entry=stop_on_entry))
         sol = nothing
         output = mktemp() do path, io

@@ -340,6 +340,15 @@ end
         @test_throws Exception quiet(() -> run_constellation_ensemble(
             configuration(spacecraft; effectors=effectors, dir=failing_dir); merge_results=true, split=:always, fail_fast=true))
         @test !isfile(joinpath(failing_dir, "constellation_summary.csv"))
+        # The default keeps these vacuum spacecraft in one shared solve, whose
+        # failure fails every member, or throws with fail_fast.
+        shared = quiet(() -> run_constellation_ensemble(configuration(spacecraft; effectors=effectors, dir=mktempdir());
+            merge_results=true))
+        @test length(shared.campaign.samples) == 1 && length(shared.campaign.failed) == 1
+        @test !any(shared.constellation.success) && nrow(shared.members) == 0
+        @test all(e -> occursin("this member's model failed", e), shared.constellation.error)
+        @test_throws Exception quiet(() -> run_constellation_ensemble(
+            configuration(spacecraft; effectors=effectors, dir=mktempdir()); merge_results=true, fail_fast=true))
     end
 
     @testset "files" begin

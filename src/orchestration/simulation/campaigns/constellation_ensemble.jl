@@ -391,7 +391,10 @@ configuration the split refuses), when there is one spacecraft, or when fewer
 than `min_atmospheric` spacecraft start in the atmosphere, meaning an initial
 osculating periapsis radius below the planet's equatorial radius plus the entry
 interface altitude. A coupled configuration is never an error under `:auto`.
-Each decision is logged with its reason. In the one-solve case, `campaign` has
+Each decision is logged with its reason. Configuration-level guidance,
+navigation or control keeps one solve even with `allow_gnc_effectors=true`; pass
+`split=:always` to split it. A failed shared solve fails every member (or throws
+with `fail_fast=true`). In the one-solve case, `campaign` has
 one sample holding the run (and `elapsed_s` of every row of `constellation` is
 the whole run's), and `members` and `constellation` have the columns the split
 gives. The default `min_atmospheric=4` comes from a one-orbit Mars set of
@@ -452,13 +455,13 @@ function run_constellation_ensemble(
         _validate_merged_save_fields(run_kwargs)
     end
     # The keyword checks above hold for both outcomes of :auto.
-    split === :never && return _run_constellation_one_solve(whole, run_kwargs)
+    split === :never && return _run_constellation_one_solve(whole, run_kwargs, fail_fast)
     if split === :auto
         splits, reason = _auto_split_decision(args, min_atmospheric)
         @info "run_constellation_ensemble split=:auto: " *
               "$(splits ? "one solve per spacecraft" : "one shared solve") because $(reason); " *
               "$(_atmospheric_count(args)) spacecraft start in the atmosphere, min_atmospheric=$(min_atmospheric)"
-        splits || return _run_constellation_one_solve(whole, run_kwargs)
+        splits || return _run_constellation_one_solve(whole, run_kwargs, fail_fast)
     end
     _validate_ensemble_uncoupled(args, allow_gnc_effectors)
     SimulationEngine._warn_repeated_spacecraft_ids(args)

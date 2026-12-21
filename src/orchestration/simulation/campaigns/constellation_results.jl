@@ -205,14 +205,27 @@ end
 # `ConstellationEnsembleResult` of a split. Its long spacecraft table is cut by
 # `spacecraft` into the members' tables, each beside the run-wide columns, and
 # goes through the merge of the split. `campaign` has the one sample holding the
-# run; the members' `elapsed_s` is the whole run's.
-function _run_constellation_one_solve(args::SimulationConfiguration, run_kwargs)
+# run; the members' `elapsed_s` is the whole run's. A failed run fails every
+# member, as a split records a failed member, unless `fail_fast` rethrows it.
+function _run_constellation_one_solve(args::SimulationConfiguration, run_kwargs, fail_fast::Bool)
     spacecraft = args.dynamics_model.spacecraft
     count = length(spacecraft)
     member_configs = [_ensemble_member_configuration(args, sc, _ensemble_member_tag(k, count, sc.id); effectors=())
                       for (k, sc) in enumerate(spacecraft)]
     started = time_ns()
-    outcome = _constellation_member_outcome(args, run_kwargs)
+    outcome = try
+        _constellation_member_outcome(args, run_kwargs)
+    catch err
+        fail_fast && rethrow()
+        backtrace = stacktrace(catch_backtrace())
+        elapsed_s = (time_ns() - started) / 1e9
+        failed(k) = MonteCarloSampleResult(index=k, seed=k, success=false, elapsed_s=elapsed_s,
+                                           error=err, backtrace=backtrace)
+        split_result = _constellation_ensemble_result(args, member_configs,
+            MonteCarloResult([failed(k) for k in 1:count], elapsed_s, 1))
+        return ConstellationEnsembleResult(MonteCarloResult([failed(1)], elapsed_s, 1),
+            split_result.members, split_result.constellation, split_result.files)
+    end
     elapsed_s = (time_ns() - started) / 1e9
     table = outcome.spacecraft
     members = [MonteCarloSampleResult(index=k, seed=k, success=true, elapsed_s=elapsed_s,

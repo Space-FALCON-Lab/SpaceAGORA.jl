@@ -247,7 +247,9 @@ and when fewer than `min_atmospheric` spacecraft (default 4) start with their
 periapsis below the entry interface. Otherwise it splits, since spacecraft in
 the atmosphere hold a shared solve to their small steps. Each decision is
 logged with its reason. The split pays only when its members run in parallel.
-Pass `split=:always` to split whatever the decision would be, or
+Configuration-level guidance, navigation or control keeps one solve even with
+`allow_gnc_effectors=true`. A failed shared solve fails every member, or throws
+with `fail_fast=true`. Pass `split=:always` to split whatever the decision would be, or
 `split=:never` to run the one shared solve, as a baseline. Without
 `merge_results=true` the ensemble always splits, since only the merged result
 holds both outcomes. A shared solve writes the whole run's results in

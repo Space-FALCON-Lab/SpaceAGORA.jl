@@ -26,11 +26,23 @@ function _directional_vector_callback(condition!, up!, down!, num_sats::Int; kwa
     return VectorContinuousCallback(condition!, affect_events!, num_sats; kwargs...)
 end
 
+# Osculating two-body periapsis radius, or Inf when the state is not bound.
+function _periapsis_radius(r::AbstractVector, v::AbstractVector, μ::Real)
+    norm(v)^2 / 2 - μ / norm(r) >= 0 && return Inf
+    h = cross(r, v)
+    e = norm(cross(v, h) / μ - r / norm(r))
+    return dot(h, h) / μ / (1 + e)
+end
+
 # Two events per spacecraft: impact (first block) and atmospheric entry
-# (second block). Entry stops a spacecraft that went suborbital below the entry
-# interface: its drag is so stiff that the adaptive solver would crawl at
-# dt ~ 1e-5 s toward the 50 km impact altitude until memory runs out. An
-# aerobraking periapsis is faster than circular, so it never trips this event.
+# (second block). Entry stops a spacecraft that is below the entry interface on
+# a bound trajectory whose periapsis is below the impact altitude: it has lost
+# its orbit inside the atmosphere, where the drag is so stiff that the adaptive
+# solver would crawl at dt ~ 1e-5 s toward the impact altitude until memory runs
+# out. Testing the periapsis rather than the speed leaves alone a near-circular
+# orbit that lies entirely below the interface, and an aerobraking periapsis,
+# which is above the impact altitude. Inactive and excluded spacecraft are
+# pinned positive so they cannot trigger a later root-find.
 function get_impact_callback(num_sats::Int; excluded_spacecraft=nothing)
     excluded(i) = excluded_spacecraft !== nothing && excluded_spacecraft[i]
 
@@ -40,17 +52,20 @@ function get_impact_callback(num_sats::Int; excluded_spacecraft=nothing)
         planet = p.args.environment_model.planet
         h_EI = 1e3 * p.args.environment_model.EI
         @inbounds for i in 1:num_sats
-            if excluded(i)
+            if excluded(i) || !p.is_active[i]
                 out[i] = 1.0
                 out[num_sats + i] = 1.0
                 continue
             end
-            r = norm(CallbackServices._state_position_ii(u, i))
+            r_vec = CallbackServices._state_position_ii(u, i)
+            r = norm(r_vec)
             out[i] = r - planet.Rp_e - IMPACT_ALTITUDE_M
-            # One continuous function whose downcrossing means "below EI and
-            # slower than circular".
-            out[num_sats + i] = max(norm(CallbackServices._state_velocity_ii(u, i)) - sqrt(planet.μ / r),
-                                    r - planet.Rp_e - h_EI)
+            r_p = _periapsis_radius(r_vec, CallbackServices._state_velocity_ii(u, i), planet.μ)
+            # Unbound states are not suborbital. Otherwise one continuous
+            # function whose downcrossing means "below EI with the periapsis
+            # below the impact altitude".
+            out[num_sats + i] = isinf(r_p) ? 1.0 :
+                max(r_p - planet.Rp_e - IMPACT_ALTITUDE_M, r - planet.Rp_e - h_EI)
         end
     end
 

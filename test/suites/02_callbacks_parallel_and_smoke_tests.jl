@@ -151,27 +151,38 @@
     @test p_impact.is_active[1] == false
     @test p_impact.is_active[2] == true
 
-    # Entry: below the entry interface and slower than circular. Spacecraft 1 is
-    # at 110 km and 1 m/s below circular speed; spacecraft 2 is at the same height
-    # and 1 m/s above circular speed, like an aerobraking periapsis.
+    # Entry: below the entry interface (110 km, EI = 120 km). Spacecraft 1 is
+    # bound at half the circular speed, so its periapsis is inside the planet.
+    # Spacecraft 2 is circular: it lies entirely below EI but its periapsis is
+    # above the impact altitude.
+    p_impact.is_active .= true
     planet = args_impact.environment_model.planet
     r_low = planet.Rp_e + 110e3
     v_circ = sqrt(planet.μ / r_low)
     u_entry = copy(u_impact)
     state_entry = SimulationModel.state_view(u_entry, p_impact)
-    for (i, v) in ((1, v_circ - 1.0), (2, v_circ + 1.0))
-        state_entry.sc[i].pos .= (r_low, 0.0, 0.0)
-        state_entry.sc[i].vel .= (0.0, v, 0.0)
-    end
+    set_state!(i, r, v) = (state_entry.sc[i].pos .= (r, 0.0, 0.0); state_entry.sc[i].vel .= (0.0, v, 0.0))
+    set_state!(1, r_low, 0.5 * v_circ)
+    set_state!(2, r_low, v_circ)
     entry_out = zeros(4)
     impact_cb.condition(entry_out, u_entry, 0.0, integrator_impact)
     @test entry_out[3] < 0.0
     @test entry_out[4] > 0.0
-    @test entry_out[3] ≈ -1.0 atol = 1e-6
-    # Above the entry interface the same speed is not an entry.
-    state_entry.sc[1].pos .= (planet.Rp_e + 130e3, 0.0, 0.0)
+    # Above the entry interface the same orbit is not an entry.
+    set_state!(1, planet.Rp_e + 130e3, 0.5 * v_circ)
     impact_cb.condition(entry_out, u_entry, 0.0, integrator_impact)
     @test entry_out[3] > 0.0
+    # An unbound state below the interface is not suborbital.
+    set_state!(1, r_low, 2.0 * v_circ)
+    impact_cb.condition(entry_out, u_entry, 0.0, integrator_impact)
+    @test entry_out[3] == 1.0
+    # A stopped spacecraft cannot trigger a later root-find.
+    set_state!(1, r_low, 0.5 * v_circ)
+    p_impact.is_active[1] = false
+    impact_cb.condition(entry_out, u_entry, 0.0, integrator_impact)
+    @test entry_out[1] == 1.0
+    @test entry_out[3] == 1.0
+    p_impact.is_active[1] = true
 
     args_drag = build_config(
         spacecraft=make_spacecraft(ra_alt_m=220e3, rp_alt_m=100e3, ν_deg=180.0),
@@ -2256,8 +2267,13 @@ end
     @test occursin("termination_cause=entry sat=1", output)
     @test sol.t[end] < 600.0
 
-    # An aerobraking periapsis dips below 120 km at faster than circular speed.
+    # An aerobraking periapsis dips below 120 km but stays above the impact altitude.
     sol, output = run_captured(500e3, 100e3, 170.0)
+    @test !occursin("termination_cause=", output)
+    @test sol.t[end] == 600.0
+
+    # A near-circular orbit that lies entirely below 120 km is not suborbital.
+    sol, output = run_captured(110e3, 100e3, 170.0)
     @test !occursin("termination_cause=", output)
     @test sol.t[end] == 600.0
 end

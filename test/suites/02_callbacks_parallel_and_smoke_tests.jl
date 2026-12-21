@@ -129,7 +129,7 @@
         keplerian=true,
         simulation_settings=SimulationSettings(results=false, verbose=false, generate_plots=false, normalize=false)
     )
-    impact_cb = SimulationModel.SimulationCallbacks.get_impact_callback(2)
+    impact_cb = SimulationModel.SimulationCallbacks.get_impact_callback(2; stop_on_entry=true)
     p_impact = ODEParams(n_sats=2, args=args_impact)
     u_impact = build_initial_conditions(args_impact)
     integrator_impact = MockCallbackIntegrator(
@@ -140,15 +140,49 @@
         1,
         Inf
     )
-    impact_out = zeros(2)
+    # Block one is the impact event, block two the atmospheric-entry event.
+    impact_out = zeros(4)
     impact_cb.condition(impact_out, u_impact, 0.0, integrator_impact)
     @test all(impact_out .> 0.0)
     # The unified handler ignores upcrossings before handling an impact.
-    impact_cb.affect!(integrator_impact, Int8[1, 0])
+    impact_cb.affect!(integrator_impact, Int8[1, 0, 0, 0])
     @test all(p_impact.is_active)
-    impact_cb.affect!(integrator_impact, Int8[-1, 0])
+    impact_cb.affect!(integrator_impact, Int8[-1, 0, 0, 0])
     @test p_impact.is_active[1] == false
     @test p_impact.is_active[2] == true
+
+    # Entry: below the entry interface (110 km, EI = 120 km). Spacecraft 1 is
+    # bound at half the circular speed, so its periapsis is inside the planet.
+    # Spacecraft 2 is circular: it lies entirely below EI but its periapsis is
+    # above the impact altitude.
+    p_impact.is_active .= true
+    planet = args_impact.environment_model.planet
+    r_low = planet.Rp_e + 110e3
+    v_circ = sqrt(planet.μ / r_low)
+    u_entry = copy(u_impact)
+    state_entry = SimulationModel.state_view(u_entry, p_impact)
+    set_state!(i, r, v) = (state_entry.sc[i].pos .= (r, 0.0, 0.0); state_entry.sc[i].vel .= (0.0, v, 0.0))
+    set_state!(1, r_low, 0.5 * v_circ)
+    set_state!(2, r_low, v_circ)
+    entry_out = zeros(4)
+    impact_cb.condition(entry_out, u_entry, 0.0, integrator_impact)
+    @test entry_out[3] < 0.0
+    @test entry_out[4] > 0.0
+    # Above the entry interface the same orbit is not an entry.
+    set_state!(1, planet.Rp_e + 130e3, 0.5 * v_circ)
+    impact_cb.condition(entry_out, u_entry, 0.0, integrator_impact)
+    @test entry_out[3] > 0.0
+    # An unbound state below the interface is not suborbital.
+    set_state!(1, r_low, 2.0 * v_circ)
+    impact_cb.condition(entry_out, u_entry, 0.0, integrator_impact)
+    @test entry_out[3] == 1.0
+    # A stopped spacecraft cannot trigger a later root-find.
+    set_state!(1, r_low, 0.5 * v_circ)
+    p_impact.is_active[1] = false
+    impact_cb.condition(entry_out, u_entry, 0.0, integrator_impact)
+    @test entry_out[1] == 1.0
+    @test entry_out[3] == 1.0
+    p_impact.is_active[1] = true
 
     args_drag = build_config(
         spacecraft=make_spacecraft(ra_alt_m=220e3, rp_alt_m=100e3, ν_deg=180.0),
@@ -2201,4 +2235,56 @@ end
     # Empty seed sets return an empty result without planning.
     res_empty = SimulationCampaigns.run_monte_carlo(identity, Int[])
     @test isempty(res_empty.samples)
+end
+
+@testset "Atmospheric entry stops a suborbital spacecraft" begin
+    function run_captured(ra_alt_m, rp_alt_m, ν_deg; stop_on_entry=true)
+        args = build_config(
+            spacecraft=make_spacecraft(ra_alt_m=ra_alt_m, rp_alt_m=rp_alt_m, ν_deg=ν_deg),
+            density_model=NoAtmosphereModel(),
+            orientation_sim=false,
+            mission_time=600.0,
+            EI_km=120.0,
+            dynamic_effectors=(InverseSquaredGravityModel(),),
+            keplerian=true,
+            simulation_settings=SimulationSettings(results=false, verbose=false, generate_plots=false, normalize=false)
+        )
+        fields = SimulationModel.SimConfig._with_fields
+        args = fields(args; mission_configuration=fields(args.mission_configuration; stop_on_entry=stop_on_entry))
+        sol = nothing
+        output = mktemp() do path, io
+            redirect_stdout(io) do
+                sol = run_simulation(args; return_solution=true)
+            end
+            flush(io)
+            seekstart(io)
+            read(io, String)
+        end
+        return sol, output
+    end
+
+    # Falling from 200 km toward a periapsis inside the planet crosses 120 km at
+    # well below circular speed, long before the 50 km impact altitude.
+    sol, output = run_captured(200e3, -3000e3, 175.0)
+    @test occursin("termination_cause=entry sat=1", output)
+    @test sol.t[end] < 600.0
+
+    # Off by default: the same descent is left to the impact stop, and the
+    # callback has one event per spacecraft.
+    @test !MissionConfiguration().stop_on_entry
+    sol, output = run_captured(200e3, -3000e3, 175.0; stop_on_entry=false)
+    @test !occursin("termination_cause=entry", output)
+    @test occursin("termination_cause=impact", output)
+    @test SimulationModel.SimulationCallbacks.get_impact_callback(2).len == 2
+    @test SimulationModel.SimulationCallbacks.get_impact_callback(2; stop_on_entry=true).len == 4
+
+    # An aerobraking periapsis dips below 120 km but stays above the impact altitude.
+    sol, output = run_captured(500e3, 100e3, 170.0)
+    @test !occursin("termination_cause=", output)
+    @test sol.t[end] == 600.0
+
+    # A near-circular orbit that lies entirely below 120 km is not suborbital.
+    sol, output = run_captured(110e3, 100e3, 170.0)
+    @test !occursin("termination_cause=", output)
+    @test sol.t[end] == 600.0
 end

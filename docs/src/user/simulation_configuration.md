@@ -240,19 +240,24 @@ SM.MissionConfiguration(
     keplerian        = true,             # native GRAM only: see below
     orientation_sim  = false,            # propagate attitude
     num_steps_to_save = 1000,            # not read by the run
-    data_rate        = 10.0              # interval between saved rows, seconds
+    data_rate        = 10.0,             # interval between saved rows, seconds
+    stop_on_entry    = false             # also stop below EI on a lost orbit: see below
 )
 ```
 
 Without arguments the fields default to `MissionTime`, a `mission_time` of
 1,080,000 s (12.5 days), one orbit, `keplerian = true`, no attitude,
-`num_steps_to_save = 1000` and `data_rate = 10.0`. `mission_time`,
-`number_of_orbits`, `num_steps_to_save` and `data_rate` must be positive.
+`num_steps_to_save = 1000`, `data_rate = 10.0` and `stop_on_entry = false`.
+`mission_time`, `number_of_orbits`, `num_steps_to_save` and `data_rate` must be positive.
 
 With `mission_type = SM.MissionOrbits`, the run ends once every active
 spacecraft has completed `number_of_orbits` orbits; an orbit is counted each
 time a spacecraft passes apoapsis. `mission_time` still bounds the run in this
 mode, so set it long enough for the orbits you ask for.
+
+`stop_on_entry = true` ends the run when every spacecraft has either hit the
+impact altitude or lost its orbit below `EI`; see
+[Stopping a Simulation on a Condition](stop_conditions.md).
 
 `keplerian` matters only with the native GRAM atmosphere
 (`GRAMAtmosphereModel`, and the `GRAMAtmosphereModelSurrogate` wrapper around

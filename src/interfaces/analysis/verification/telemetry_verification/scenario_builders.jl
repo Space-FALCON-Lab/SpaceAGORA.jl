@@ -454,6 +454,11 @@ function _make_spacecraft(cfg::SpacecraftConfig, ic::AbstractInitialCondition)
     )
 end
 
+function _with_stop_on_entry(args::SimulationConfiguration, stop_on_entry::Bool)::SimulationConfiguration
+    return _with_configuration(args;
+        mission_configuration=_with_fields(args.mission_configuration; stop_on_entry=stop_on_entry))
+end
+
 function _with_environment_wind(args::SimulationConfiguration, include_wind::Bool)::SimulationConfiguration
     return _with_configuration(args;
         environment_model=_with_fields(args.environment_model; wind=include_wind),
@@ -630,7 +635,7 @@ function _make_orbit_args(
     )
     with_orbits = _with_orbit_mission(base, target_orbits, mission_time_s)
     with_wind = _with_environment_wind(with_orbits, cfg.include_wind)
-    return _with_campaign_maneuvers(with_wind, cfg)
+    return _with_campaign_maneuvers(_with_stop_on_entry(with_wind, cfg.stop_on_entry), cfg)
 end
 
 function _make_time_aligned_args(
@@ -668,7 +673,7 @@ function _make_time_aligned_args(
         EI_km=cfg.EI_km,
         verbose=false
     )
-    return _with_environment_wind(base, cfg.include_wind)
+    return _with_stop_on_entry(_with_environment_wind(base, cfg.include_wind), cfg.stop_on_entry)
 end
 
 function _has_high_fidelity_effectors(args::SimulationConfiguration)::Bool

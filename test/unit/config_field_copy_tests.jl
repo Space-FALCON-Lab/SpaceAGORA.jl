@@ -28,7 +28,7 @@ const ODD = (
         checkpoint_enabled=true, checkpoint_interval_s=123.0, checkpoint_directory="odd_checkpoints",
         resume_from_checkpoint=true, articulated_live_pose_loads=true, results_layout=:long),
     MissionConfiguration=(mission_type=MissionOrbits, keplerian=false, number_of_orbits=3, mission_time=4321.0,
-        orientation_sim=true, num_steps_to_save=500, data_rate=2.5),
+        orientation_sim=true, num_steps_to_save=500, data_rate=2.5, stop_on_entry=true),
     EnvironmentModel=(planet=PLANET, EI=250.0, density_model=NoAtmosphereModel(),
         ephemerides_model=SimpleEphemeridesModel(), topography=true, topo_degree=12, topo_order=11, wind=false,
         thermal_model=MaxwellianHeat(thermal_accomodation_factor=0.5, planet=PLANET)),

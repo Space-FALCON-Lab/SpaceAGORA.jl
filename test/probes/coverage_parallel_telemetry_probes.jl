@@ -495,6 +495,12 @@ end
         @test length(scenarios) == 2
         @test scenarios[1] isa TV.OrbitEventsScenarioConfig
         @test scenarios[2] isa TV.TimeAlignedScenarioConfig
+        @test !scenarios[1].stop_on_entry && !scenarios[2].stop_on_entry
+        manifest["scenarios"][1]["stop_on_entry"] = true
+        open(io -> TOML.print(io, manifest), manifest_path, "w")
+        @test TV._load_scenarios_from_manifest(manifest_path)[1].stop_on_entry
+        delete!(manifest["scenarios"][1], "stop_on_entry")
+        open(io -> TOML.print(io, manifest), manifest_path, "w")
         sc_oe = scenarios[1]
         sc_ta = scenarios[2]
         @test TV._axis_units(sc_oe) == "orbit"

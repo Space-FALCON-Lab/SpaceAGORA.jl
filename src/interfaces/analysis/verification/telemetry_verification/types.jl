@@ -171,6 +171,9 @@ Base.@kwdef struct OrbitEventsScenarioConfig <: AbstractScenarioConfig
     # historical accounting bit-identically.
     aero_fixed_attitude_incidence::Symbol = :max_drag
     include_wind::Bool = false
+    # Also end the run when the spacecraft loses its orbit below EI (manifest key
+    # `stop_on_entry`); see MissionConfiguration.
+    stop_on_entry::Bool = false
     orbit_altitude_mode::Symbol = :vacuum
     maneuver_orbit_numbers::Vector{Int64} = Int64[]
     maneuver_orbit_numbers_campaign::Vector{Int64} = Int64[]
@@ -278,6 +281,9 @@ Base.@kwdef struct TimeAlignedScenarioConfig <: AbstractScenarioConfig
     # historical accounting bit-identically.
     aero_fixed_attitude_incidence::Symbol = :max_drag
     include_wind::Bool = false
+    # Also end the run when the spacecraft loses its orbit below EI (manifest key
+    # `stop_on_entry`); see MissionConfiguration.
+    stop_on_entry::Bool = false
     orbit_altitude_mode::Symbol = :vacuum
     cartesian_ic_frame::Symbol = :inertial
     comparison_frame::Symbol = :inertial

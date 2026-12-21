@@ -17,7 +17,7 @@ J="systemd-run --user --scope -p MemoryMax=16G -p MemorySwapMax=0 -q -- julia --
 | Path | What |
 |---|---|
 | `run_reconstructions.jl` | `--runs=a,b --profile=full\|quick --outdir=<dir>`; one `run_verification` per manifest |
-| `manifests/odyssey_tolson.toml`, `odyssey_marsgram.toml` | MRR `main` 2c8948d, verbatim plus a header. `odyssey_marsgram.toml` must stay identical, below its header, to `../odyssey_verified_campaign/odyssey_marsgram.toml` |
+| `manifests/odyssey_tolson.toml`, `odyssey_marsgram.toml` | MRR `main` 2c8948d, verbatim plus a header (`odyssey_tolson.toml` also sets the optional key `stop_on_entry = true`, which ends a draw that loses its orbit below EI; default false). `odyssey_marsgram.toml` must stay identical, below its header, to `../odyssey_verified_campaign/odyssey_marsgram.toml` |
 | `manifests/vex_orvm_{g115,f,gfit,vg}.toml` | MRR unpublished branch `recon/vex-deb` 5be7c1f, verbatim plus a header; `vex_orvm_f` has one path rewrite (its header says which) |
 | `manifests/odyssey_marsgram_anchored.toml` | `odyssey_marsgram.toml` with the 25 NAV state anchors of `odyssey_tolson_passkeyed_anchored.toml` appended, so MarsGRAM is scored on the same anchored footing as the pass-keyed Tolson run |
 | `manifests/vex_V5pd_pubel.toml` | `vex_V5pd.toml` without the ORVM initial state, so the run starts from the ESA-published elements: the sensitivity of the VenusGRAM case to the initial periapsis |

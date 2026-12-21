@@ -249,8 +249,8 @@ function get_callbacks(
     impact_excluded = has_touchdown ? map(spec -> spec !== nothing, touchdown_specs) : nothing
     owned_mask = _external_owned_mask(args, num_sats)
     owned_mask === nothing || (impact_excluded = impact_excluded === nothing ? owned_mask : impact_excluded .| owned_mask)
-    impact_callback = impact_excluded === nothing ? get_impact_callback(num_sats) :
-        get_impact_callback(num_sats; excluded_spacecraft=impact_excluded)
+    impact_callback = get_impact_callback(num_sats; excluded_spacecraft=impact_excluded,
+        stop_on_entry=args.mission_configuration.stop_on_entry)
     callbacks = if backbone_mode
         (impact_callback,)
     else

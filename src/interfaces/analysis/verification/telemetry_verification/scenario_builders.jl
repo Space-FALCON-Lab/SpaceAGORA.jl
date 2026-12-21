@@ -210,7 +210,8 @@ end
 function _scenario_density_model(cfg::AbstractScenarioConfig)
     cfg.drag_enabled || return SimulationModel.NoAtmosphereModel()
     if cfg.atmosphere_truth.atmosphere_model == "tabulated_flight"
-        return _make_tabulated_flight_density_model(cfg.initial_time, cfg.atmosphere_truth)
+        return _make_tabulated_flight_density_model(cfg.initial_time, cfg.atmosphere_truth;
+            epoch_orbit_offset=hasproperty(cfg, :epoch_orbit_offset) ? cfg.epoch_orbit_offset : nothing)
     end
     if cfg.atmosphere_truth.atmosphere_model == "gram_pass_exponential"
         return _make_pass_exponential_density_model(cfg.planet_name, cfg.initial_time, cfg.atmosphere_truth, cfg.EI_km)
@@ -235,7 +236,8 @@ end
 # archive gaps fall back to the neighboring pass (counted and logged here).
 function _make_tabulated_flight_density_model(
     initial_time::InitialTime,
-    truth::AtmosphereTruthConfig
+    truth::AtmosphereTruthConfig;
+    epoch_orbit_offset::Union{Nothing, Float64}=nothing
 )
     path = truth.tabulated_flight_file
     isfile(path) || throw(ArgumentError("tabulated_flight_file not found: $path"))
@@ -273,11 +275,26 @@ function _make_tabulated_flight_density_model(
     end
     ord = sortperm(peri_el)
     n_gaps = isempty(pass_ids) ? 0 : (maximum(pass_ids) - minimum(pass_ids) + 1 - length(pass_ids))
+    # Pass keying registers the simulated orbit counter to the flight pass
+    # numbering: the epoch lies just after flight periapsis P = epoch_orbit_offset
+    # and orbit_counter starts at 1, incrementing at each simulated apoapsis, so
+    # the simulated pass with counter c is flight pass c + epoch_orbit_offset - 1
+    # (the registration the scorer and the maneuver replay use).
+    rule = truth.tabulated_flight_pass_rule
+    keyed = rule != "time"
+    keyed && epoch_orbit_offset === nothing && throw(ArgumentError(
+        "atmosphere_truth.tabulated_flight_pass_rule=\"$rule\" requires the scenario's epoch_orbit_offset"))
+    offset = keyed ? round(Int, epoch_orbit_offset) - 1 : 0
+    keyed && !issorted(pass_ids[ord]) && throw(ArgumentError(
+        "tabulated_flight_file pass numbers must increase with periapsis time for pass_rule=\"$rule\": $path"))
     println("tabulated_flight: $(length(pass_ids)) passes, $(nrow(tbl)) bins, " *
-            "$(n_gaps) archive gaps (nearest-pass fallback), sigma_scale=$(truth.tabulated_flight_sigma)")
+            "$(n_gaps) archive gaps (nearest-pass fallback), sigma_scale=$(truth.tabulated_flight_sigma), " *
+            "pass_rule=$rule" * (keyed ? " counter_pass_offset=$(offset)" : ""))
     return SimulationModel.TabulatedFlightAtmosphereModel(
         peri_el[ord], alt_pairs[ord], log_pairs[ord], sig_pairs[ord],
-        truth.tabulated_flight_sigma, 3.4, 188.92
+        truth.tabulated_flight_sigma, 3.4, 188.92,
+        keyed ? pass_ids[ord] : Int[], offset,
+        rule == "flown_clock_leg" ? :flown_clock : :radial_velocity
     )
 end
 
@@ -435,6 +452,11 @@ function _make_spacecraft(cfg::SpacecraftConfig, ic::AbstractInitialCondition)
         panel_attitude_q_left=cfg.panel_attitude_q_left,
         panel_attitude_q_right=cfg.panel_attitude_q_right
     )
+end
+
+function _with_stop_on_entry(args::SimulationConfiguration, stop_on_entry::Bool)::SimulationConfiguration
+    return _with_configuration(args;
+        mission_configuration=_with_fields(args.mission_configuration; stop_on_entry=stop_on_entry))
 end
 
 function _with_environment_wind(args::SimulationConfiguration, include_wind::Bool)::SimulationConfiguration
@@ -613,7 +635,7 @@ function _make_orbit_args(
     )
     with_orbits = _with_orbit_mission(base, target_orbits, mission_time_s)
     with_wind = _with_environment_wind(with_orbits, cfg.include_wind)
-    return _with_campaign_maneuvers(with_wind, cfg)
+    return _with_campaign_maneuvers(_with_stop_on_entry(with_wind, cfg.stop_on_entry), cfg)
 end
 
 function _make_time_aligned_args(
@@ -651,7 +673,7 @@ function _make_time_aligned_args(
         EI_km=cfg.EI_km,
         verbose=false
     )
-    return _with_environment_wind(base, cfg.include_wind)
+    return _with_stop_on_entry(_with_environment_wind(base, cfg.include_wind), cfg.stop_on_entry)
 end
 
 function _has_high_fidelity_effectors(args::SimulationConfiguration)::Bool

@@ -132,6 +132,21 @@ function _density_state_from_kinematics_unmasked!(
         _log_pass_density(p, sat_idx, t, alt, vel_ii, rho_used, rho_fb)
         return rho_used, T_fb, wind_fb
     end
+    # Flight-density replay keyed to the simulated pass (orbit counter) and leg
+    # (sign of the simulated radial velocity), not to the flight clock.
+    if density_model isa EnvironmentModels.TabulatedFlightAtmosphereModel && !isempty(density_model.pass_number) &&
+       hasproperty(p, :orbit_counter) && sat_idx <= length(p.orbit_counter)
+        counter = Int(p.orbit_counter[sat_idx])
+        outbound = if density_model.leg_rule === :flown_clock
+            j = EnvironmentModels.tabulated_flight_pass_index(density_model, counter)
+            t >= density_model.pass_peri_el_s[j]
+        else
+            pos_ii[1] * vel_ii[1] + pos_ii[2] * vel_ii[2] + pos_ii[3] * vel_ii[3] >= 0.0
+        end
+        rho, T, wind = EnvironmentModels.tabulated_flight_density_pass_keyed(density_model, alt, counter, outbound)
+        _log_pass_density(p, sat_idx, t, alt, vel_ii, rho, rho)
+        return rho, T, wind
+    end
     env = _callback_env_config(p)
     # Vacuum-predicted GRAM density cache: interpolate from a pre-built spline on
     # log(ρ) along the drag-free trajectory.  Only active inside the atmosphere

@@ -392,6 +392,13 @@ function _parse_atmosphere_truth_config(tbl, context::String)::AtmosphereTruthCo
     ))
     tabulated_flight_file = _optional_str(t, "tabulated_flight_file", "")
     tabulated_flight_sigma = _optional_float(t, "tabulated_flight_sigma", 0.0)
+    tabulated_flight_pass_rule = lowercase(_optional_str(t, "tabulated_flight_pass_rule", "time"))
+    tabulated_flight_pass_rule in ("time", "pass_keyed", "flown_clock_leg") || throw(ArgumentError(
+        "Unsupported atmosphere_truth.tabulated_flight_pass_rule='$tabulated_flight_pass_rule' in $context; use time|pass_keyed|flown_clock_leg."
+    ))
+    (atmosphere_model == "tabulated_flight" || !haskey(t, "tabulated_flight_pass_rule")) || throw(ArgumentError(
+        "atmosphere_truth.tabulated_flight_pass_rule requires atmosphere_model=\"tabulated_flight\" in $context"
+    ))
     if atmosphere_model == "tabulated_flight"
         isempty(tabulated_flight_file) && throw(ArgumentError(
             "atmosphere_truth.tabulated_flight_file is required when atmosphere_model=\"tabulated_flight\" in $context"
@@ -480,6 +487,7 @@ function _parse_atmosphere_truth_config(tbl, context::String)::AtmosphereTruthCo
         mars_wind_scales=mars_wind_raw === nothing ? nothing : (mars_wind_raw[1], mars_wind_raw[2]),
         tabulated_flight_file=isempty(tabulated_flight_file) ? "" : _resolve_repo_path(tabulated_flight_file),
         tabulated_flight_sigma=tabulated_flight_sigma,
+        tabulated_flight_pass_rule=tabulated_flight_pass_rule,
         tabulated_time_file=isempty(tabulated_time_file) ? "" : _resolve_repo_path(tabulated_time_file),
         tabulated_time_scale=tabulated_time_scale,
         tabulated_time_temperature_k=tabulated_time_temperature_k,
@@ -679,6 +687,7 @@ function _load_scenarios_from_manifest(manifest_path::String)::Vector{AbstractSc
                   "got $(aero_fixed_attitude_incidence)")
         end
         include_wind = _optional_bool(tbl, "include_wind", false)
+        stop_on_entry = _optional_bool(tbl, "stop_on_entry", false)
         orbit_altitude_mode = _parse_orbit_altitude_mode(_optional_str(tbl, "orbit_altitude_mode", "vacuum"), context)
         maneuver = _parse_maneuver_config(tbl, context)
         anchors = _parse_state_anchor_config(tbl, context)
@@ -730,6 +739,7 @@ function _load_scenarios_from_manifest(manifest_path::String)::Vector{AbstractSc
                 drag_enabled=drag_enabled,
                 aero_fixed_attitude_incidence=aero_fixed_attitude_incidence,
                 include_wind=include_wind,
+                stop_on_entry=stop_on_entry,
                 orbit_altitude_mode=orbit_altitude_mode,
                 maneuver_orbit_numbers=maneuver.orbit_numbers,
                 maneuver_orbit_numbers_campaign=maneuver.orbit_numbers_campaign,
@@ -808,6 +818,7 @@ function _load_scenarios_from_manifest(manifest_path::String)::Vector{AbstractSc
                 drag_enabled=drag_enabled,
                 aero_fixed_attitude_incidence=aero_fixed_attitude_incidence,
                 include_wind=include_wind,
+                stop_on_entry=stop_on_entry,
                 orbit_altitude_mode=orbit_altitude_mode,
                 cartesian_ic_frame=_parse_reference_frame(
                     _optional_str(tbl, "cartesian_ic_frame", "inertial"),

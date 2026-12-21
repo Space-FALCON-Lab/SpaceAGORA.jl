@@ -102,6 +102,7 @@ struct MissionConfiguration
     orientation_sim::Bool # Whether to simulate orientation dynamics (if false, only position and velocity are simulated)
     num_steps_to_save::Int # Retained configuration field; does not control runtime buffering or flushing
     data_rate::Float64 # Fixed data output rate in seconds, used for saveat in solve
+    stop_on_entry::Bool # Also stop a spacecraft that has lost its orbit below the entry interface (off by default: it flies on to the impact altitude)
 
     # ii) Inner constructor with data type conversion and validation
     function MissionConfiguration(
@@ -111,7 +112,8 @@ struct MissionConfiguration
         mission_time::Real,
         orientation_sim::Bool,
         num_steps_to_save::Integer,
-        data_rate::Float64=10.0
+        data_rate::Float64=10.0,
+        stop_on_entry::Bool=false
     )
         number_of_orbits > 0 || throw(ArgumentError("MissionConfiguration.number_of_orbits must be > 0; got $number_of_orbits."))
         mission_time > 0 || throw(ArgumentError("MissionConfiguration.mission_time must be > 0; got $mission_time."))
@@ -124,7 +126,8 @@ struct MissionConfiguration
             Float64(mission_time),
             orientation_sim,
             Int(num_steps_to_save),
-            data_rate
+            data_rate,
+            stop_on_entry
         )
     end
 end # struct MissionConfiguration
@@ -137,7 +140,8 @@ function MissionConfiguration(;
     mission_time::Real=90.0*60.0*20.0*10.0,
     orientation_sim::Bool=false,
     num_steps_to_save::Integer=1000,
-    data_rate::Float64=10.0
+    data_rate::Float64=10.0,
+    stop_on_entry::Bool=false
 ) # Constructor
     return MissionConfiguration(
         _parse_mission_type(mission_type),
@@ -146,6 +150,7 @@ function MissionConfiguration(;
         mission_time,
         orientation_sim,
         num_steps_to_save,
-        data_rate
+        data_rate,
+        stop_on_entry
     )
 end

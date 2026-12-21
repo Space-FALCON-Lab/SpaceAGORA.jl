@@ -1043,6 +1043,16 @@ local log-density slope (scale height); winds are zero — the measurement
 carries neither. Serves as the digital-twin regression sentinel and the
 certification reference; predictive-atmosphere results come from the GRAM
 configurations and are reported separately.
+
+Two selection rules exist. The state-free `getDensity` methods key the pass and
+leg to the flight clock (nearest flight periapsis time, leg by side of it), so
+the density is discontinuous at fixed instants and seconds of timing difference
+between runs can switch the profile of a whole pass. When `pass_number` is
+non-empty the density callback instead calls
+[`tabulated_flight_density_pass_keyed`](@ref): simulated pass `orbit_counter`
+uses flight pass `orbit_counter + counter_pass_offset`, and the leg follows the
+sign of the simulated radial velocity (`leg_rule = :radial_velocity`) or the
+flown clock (`:flown_clock`, diagnostic only).
 """
 struct TabulatedFlightAtmosphereModel <: AbstractDensityModel
     pass_peri_el_s::Vector{Float64}            # sorted periapsis elapsed times
@@ -1053,7 +1063,14 @@ struct TabulatedFlightAtmosphereModel <: AbstractDensityModel
     sigma_scale::Float64
     g_ref_mps2::Float64
     gas_constant::Float64
+    pass_number::Vector{Int}      # flight pass number of each entry; empty disables pass keying
+    counter_pass_offset::Int      # flight pass = orbit_counter + counter_pass_offset
+    leg_rule::Symbol              # :radial_velocity | :flown_clock
 end
+
+TabulatedFlightAtmosphereModel(peri_el_s, alt_m, logrho, siglog, sigma_scale, g_ref_mps2, gas_constant) =
+    TabulatedFlightAtmosphereModel(peri_el_s, alt_m, logrho, siglog, sigma_scale, g_ref_mps2, gas_constant,
+                                   Int[], 0, :radial_velocity)
 
 # Tail scale heights are clamped to the physical Mars thermosphere range:
 # noisy edge bins can invert (top of a profile is noise-dominated), and an
@@ -1147,6 +1164,45 @@ end
 
 @inline function getDensity(model::TabulatedFlightAtmosphereModel, h::Float64, lat::Float64, lon::Float64, el_time::Float64, wind::Bool, p::params)::Tuple{Float64, Float64, SVector{3, Float64}} where params
     return getDensity(model, h, lat, lon, el_time, wind)
+end
+
+"""
+    tabulated_flight_pass_index(model, orbit_counter) -> Int
+
+Index into the model's pass arrays of flight pass `orbit_counter +
+model.counter_pass_offset`; across an archive gap the nearest pass number (the
+lower one on a tie), clamped to the table.
+"""
+function tabulated_flight_pass_index(model::TabulatedFlightAtmosphereModel, orbit_counter::Int)::Int
+    ids = model.pass_number
+    target = orbit_counter + model.counter_pass_offset
+    k = searchsortedfirst(ids, target)
+    return k > length(ids) ? length(ids) :
+        (k > 1 && ids[k] != target && target - ids[k-1] <= ids[k] - target) ? k - 1 : k
+end
+
+"""
+    tabulated_flight_density_pass_keyed(model, h, orbit_counter, outbound) -> (rho, temperature, wind_vec)
+
+Pass-keyed selection for [`TabulatedFlightAtmosphereModel`](@ref): the profile
+pair of flight pass `orbit_counter + model.counter_pass_offset`
+([`tabulated_flight_pass_index`](@ref)), the outbound leg if `outbound` else
+the inbound one, log-linear in altitude within that leg. It reads no clock, so
+a timing difference between runs cannot change which profile answers.
+"""
+function tabulated_flight_density_pass_keyed(model::TabulatedFlightAtmosphereModel, h::Float64, orbit_counter::Int, outbound::Bool)::Tuple{Float64, Float64, SVector{3, Float64}}
+    isfinite(h) || return NaN, NaN, SVector{3, Float64}(0.0, 0.0, 0.0)
+    j = tabulated_flight_pass_index(model, orbit_counter)
+    leg = outbound ? 2 : 1
+    alts = model.prof_alt_m[j][leg]
+    if isempty(alts)
+        leg = leg == 1 ? 2 : 1
+        alts = model.prof_alt_m[j][leg]
+    end
+    isempty(alts) && return 0.0, 150.0, SVector{3, Float64}(0.0, 0.0, 0.0)
+    logrho, H_m = _tab_flight_interp(alts, model.prof_logrho[j][leg], model.prof_siglog[j][leg], h, model.sigma_scale)
+    T = clamp(H_m * model.g_ref_mps2 / model.gas_constant, 80.0, 400.0)
+    return exp(logrho), T, SVector{3, Float64}(0.0, 0.0, 0.0)
 end
 
 """

@@ -718,6 +718,12 @@ function _with_study_settings(args::SimulationConfiguration; quick::Bool=false):
     dt_atm_env = _parse_positive_float_env("SPACEAGORA_TELEMETRY_DT_MAX_ATM")
     dt_orbit = dt_orbit_env === nothing ? dt_orbit_base : min(dt_orbit_env, STRICT_DT_ORBIT)
     dt_atm = dt_atm_env === nothing ? dt_atm_base : min(dt_atm_env, STRICT_DT_ATM)
+    # SPACEAGORA_TELEMETRY_DT_MAX_SCALE multiplies both step caps, after the
+    # overrides above, so a tolerance sweep can lift the caps until the
+    # tolerance alone sets the step. 1.0 is bit-identical.
+    dt_scale = something(_parse_positive_float_env("SPACEAGORA_TELEMETRY_DT_MAX_SCALE"), 1.0)
+    dt_orbit *= dt_scale
+    dt_atm *= dt_scale
     return _with_configuration(args;
         simulation_settings=SimulationSettings(
             results=true,

@@ -44,3 +44,53 @@ const PP = SpaceAGORA.ParallelProfiles
         Sys.isapple() && @test isempty(cores)
     end
 end
+
+@testset "thread pinning plan" begin
+    cores = collect(10:10:80)   # 8 cores
+    @testset "pin plan" begin
+        @test PP._pin_plan(cores, 3) == [10, 20, 30]
+        @test PP._pin_plan(cores, 8) == cores
+        # More threads than cores: pin nothing.
+        @test isempty(PP._pin_plan(cores, 9))
+    end
+
+    @testset "worker slices" begin
+        # Slot s takes the s-th block of 2 counted back from the last core.
+        @test PP._worker_pin_slice(cores, 1, 2) == [70, 80]
+        @test PP._worker_pin_slice(cores, 2, 2) == [50, 60]
+        @test PP._worker_pin_slice(cores, 4, 2) == [10, 20]
+        @test PP._worker_pin_slice(cores, 2, 3) == [30, 40, 50]
+        # Blocks never overlap, whatever the pool size.
+        @test isempty(intersect(PP._worker_pin_slice(cores, 3, 2), PP._worker_pin_slice(cores, 4, 2)))
+        # Workers alone do not fit: unpinned.
+        @test isempty(PP._worker_pin_slice(cores, 5, 2))
+        @test isempty(PP._worker_pin_slice(cores, 3, 3))
+        @test isempty(PP._worker_pin_slice(Int[], 1, 2))
+    end
+end
+
+@testset "thread pinning live" begin
+    cores = PP.pinnable_cores()
+    tids = Threads.threadpooltids(:default)
+    k = min(length(tids), 4)
+    if Sys.islinux() && length(cores) >= length(tids) && k >= 1
+        n = Int(ccall(:uv_cpumask_size, Cint, ()))
+        getmask(tid) = (m = zeros(UInt8, n);
+                        @assert ccall(:jl_getaffinity, Cint, (Int16, Ptr{UInt8}, Cint), tid - 1, m, n) == 0; m)
+        saved = [getmask(t) for t in tids]
+        try
+            @test PP._pin_threads!(cores[1:length(tids)])
+            masks = [getmask(t) for t in tids]
+            @test all(m -> count(!iszero, m) == 1, masks)
+            @test allunique(findfirst.(!iszero, masks))
+            @test [findfirst(!iszero, m) - 1 for m in masks] == cores[1:length(tids)]
+        finally
+            for (t, m) in zip(tids, saved)
+                ccall(:jl_setaffinity, Cint, (Int16, Ptr{UInt8}, Cint), t - 1, m, n)
+            end
+        end
+        @test [getmask(t) for t in tids] == saved
+    else
+        @info "Skipping live pinning test (needs Linux and a core per default thread)"
+    end
+end

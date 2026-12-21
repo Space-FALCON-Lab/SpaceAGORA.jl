@@ -2,6 +2,7 @@
 module ParallelProcess
 
 using Distributed
+import ..ParallelProfiles
 
 include(joinpath(@__DIR__, "worker_pool.jl"))
 include(joinpath(@__DIR__, "density_service.jl"))

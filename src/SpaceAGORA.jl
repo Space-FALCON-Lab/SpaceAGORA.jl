@@ -1033,6 +1033,11 @@ function __init__()
 	# (see `_reset_process_local_state!` in precompile_workload.jl).
 	_reset_process_local_state!()
 	ccall(:jl_generating_output, Cint, ()) == 1 || _warn_threaded_inference_bug()
+	# Process workers never read the switch: the coordinator assigns their cores.
+	if ccall(:jl_generating_output, Cint, ()) != 1 && ParallelProfiles.Distributed.myid() == 1 &&
+	   SimulationModel.ParallelPolicy.parse_bool_env("SPACEAGORA_PIN_THREADS", false)
+		ParallelProfiles.enable_thread_pinning!()
+	end
 	try
 		SimulationModel.SimulationCallbacks._install_density_service_hooks!()
 	catch err

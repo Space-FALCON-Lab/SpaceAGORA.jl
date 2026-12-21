@@ -121,6 +121,11 @@ end
     args = configuration([low(1), low(2)])
     @test_throws ArgumentError run_constellation_ensemble(args; split=:sometimes, merge_results=true)
     @test_throws ArgumentError run_constellation_ensemble(args; split=:auto)
+    @test_throws ArgumentError run_constellation_ensemble(args; split=:never)
+    # :never keeps one shared solve whatever the atmospheric count.
+    forced = quiet(() -> run_constellation_ensemble(args; split=:never, merge_results=true))
+    @test forced isa ConstellationEnsembleResult && length(forced.campaign.samples) == 1
+    @test sort(unique(forced.members.spacecraft)) == [1, 2]
 end
 
 @testset "mixed constellation, one solve and split" begin

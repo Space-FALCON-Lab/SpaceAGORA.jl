@@ -246,7 +246,8 @@ navigation or control at configuration level, or any model the split refuses),
 and when fewer than `min_atmospheric` spacecraft (default 4) start with their
 periapsis below the entry interface. Otherwise it splits, since spacecraft in
 the atmosphere hold a shared solve to their small steps. Each decision is
-logged with its reason. The split pays only when its members run in parallel.
+logged with its reason. The split pays only when its members run in parallel. `split=:never` always
+runs the one shared solve and returns it in the same form, as a baseline.
 
 To let an aerobraking constellation split, declare the energy-depletion
 guidance and control on each spacecraft rather than at configuration level:

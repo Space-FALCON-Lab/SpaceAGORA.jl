@@ -396,6 +396,8 @@ aerobrakers and 56 in vacuum, 50.8 s against 13.7 s. The split wins only when
 the campaign runner runs its members in parallel: in an earlier run of the same
 set whose runner ran the 4 members serially, the split lost (82.3 s against
 73.0 s). Counts of 2 and 3 are unmeasured, hence the keyword.
+`split=:never` (also with `merge_results=true`) always runs the one shared solve
+and returns it in the same form, as a baseline for `:auto`.
 An automatic split runs its members in this process, on threads, and starts no
 process workers, which would lack packages loaded only here (such as
 SpaceAGORAEDG); pass `route_tuning` to let the router choose the process pool.
@@ -414,13 +416,13 @@ function run_constellation_ensemble(
     route_tuning::Union{Nothing, OuterRouteTuning}=nothing,
     run_kwargs...
 )
-    split in (:always, :auto) || throw(ArgumentError(
-        "run_constellation_ensemble: split must be :always or :auto; got :$(split)."))
-    split === :auto && !merge_results && throw(ArgumentError(
-        "run_constellation_ensemble with split=:auto requires merge_results=true, so that the split and the " *
+    split in (:always, :auto, :never) || throw(ArgumentError(
+        "run_constellation_ensemble: split must be :always, :auto or :never; got :$(split)."))
+    split !== :always && !merge_results && throw(ArgumentError(
+        "run_constellation_ensemble with split=:$(split) requires merge_results=true, so that the split and the " *
         "one-solve case return the same ConstellationEnsembleResult."))
-    # Under :auto, external propagators are a reason to keep one solve, not an error.
-    split === :auto || isempty(args.external_propagators) || throw(ArgumentError(
+    # Under :auto and :never, external propagators keep one solve, not an error.
+    split !== :always || isempty(args.external_propagators) || throw(ArgumentError(
         "run_constellation_ensemble does not support externally propagated spacecraft (args.external_propagators): " *
         "the owned spacecraft are coupled bodies of one scene and cannot be split into independent members."))
     spacecraft = args.dynamics_model.spacecraft
@@ -444,6 +446,7 @@ function run_constellation_ensemble(
         _validate_merged_save_fields(run_kwargs)
     end
     # The keyword checks above hold for both outcomes of :auto.
+    split === :never && return _run_constellation_one_solve(whole, run_kwargs)
     if split === :auto
         splits, reason = _auto_split_decision(args, min_atmospheric)
         @info "run_constellation_ensemble split=:auto: " *

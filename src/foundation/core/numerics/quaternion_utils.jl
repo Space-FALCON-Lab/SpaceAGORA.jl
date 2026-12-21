@@ -129,7 +129,8 @@ function dcm_to_quaternion(dcm::SMatrix{3, 3, Float64})
                 end
             end
         end
-        return q / norm(q)
+        # Normalized as a Vector, as before, so the values keep every bit.
+        return SVector{4, Float64}(q / norm(q))
     end
 end
 

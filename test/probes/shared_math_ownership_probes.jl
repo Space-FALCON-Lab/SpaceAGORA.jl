@@ -99,6 +99,24 @@ end
     @test QM.rot(QM.dcm_to_quaternion(QM.rot(qz))) ≈ QM.rot(qz) atol=1e-15
 end
 
+@testset "dcm_to_quaternion returns an SVector on every branch" begin
+    # The largest of (q1^2, q2^2, q3^2, q4^2) selects the branch: 170 deg rotations make
+    # x, y, z largest, and a 10 deg rotation makes the scalar part largest.
+    cases = (
+        (SVector(1.0, 0.0, 0.0), deg2rad(170.0)),
+        (SVector(0.0, 1.0, 0.0), deg2rad(170.0)),
+        (SVector(0.0, 0.0, 1.0), deg2rad(170.0)),
+        (normalize(SVector(1.0, -2.0, 0.5)), deg2rad(10.0)),
+    )
+    for (axis, angle) in cases
+        q0 = SVector{4, Float64}(axis * sin(angle / 2)..., cos(angle / 2))
+        q = QM.dcm_to_quaternion(QM.rot(q0))
+        @test q isa SVector{4, Float64}
+        @test norm(q) ≈ 1 atol=1e-14
+        @test isapprox(q, q0; atol=1e-12) || isapprox(q, -q0; atol=1e-12)
+    end
+end
+
 @testset "Frame results across ownership contexts" begin
     # No native kernels or external assets are required for these probes.
     planet = (

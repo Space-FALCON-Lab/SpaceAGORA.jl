@@ -31,6 +31,7 @@ The snippets below assume `using SpaceAGORA`.
 | `ExponentialAtmosphereModel(planet)` | Low | Nothing | One scale height; fits near one altitude band |
 | `PiecewiseExponentialAtmosphereModel(...)` | Low to medium | Nothing | Several layers; better shape over a wide altitude range |
 | `NRLMSISE00AtmosphereModel(...)` | Medium | Nothing with fixed indices; internet access for live indices | Empirical model, documented for about 0 to 1000 km |
+| `WAMIPEAtmosphereModel(interpolator)` | High | `WamIPEDensity.jl`; internet access to download NOAA WAM-IPE files on first use | NOAA WAM-IPE thermosphere density, available for the dates in the NOAA archive |
 | `GRAMGridAtmosphereModel(...)` | Fixed snapshot | GRAMSuite with its grid API and a trusted grid payload | No native GRAM; evaluates within the grid's coverage |
 | `GRAMNearSurfaceAtmosphereModel(...)` | Fixed snapshot | GRAMSuite with its near-surface API and a trusted near-surface payload | No native GRAM; Mars from 5 m above the surface to the payload's top. Format 1 payloads return zero wind, format 2 payloads their stored winds |
 | `GRAMAtmosphereModel(...)` | High | The NASA GRAM Suite distribution, requested from NASA | Needs the GRAM setup described on [GRAMSuite Setup](gramsuite_setup.md) |
@@ -184,6 +185,33 @@ The model needs the scenario epoch to turn elapsed time into a date, so call
 it through the seven-argument `getDensity(model, h, lat, lon, el_time, wind, p)`.
 The six-argument form raises an `ArgumentError` for this model rather than
 guess a date.
+
+## WAMIPEAtmosphereModel
+
+NOAA WAM-IPE neutral density, read from the 10-minute model output at the
+simulated position and time. It needs the optional `WamIPEDensity.jl` package,
+which turns on a package extension when loaded:
+
+```julia
+using SpaceAGORA
+using WamIPEDensity
+
+density_model = WAMIPEAtmosphereModel(WAMInterpolator())
+```
+
+The interpolator may also be a `HybridDensityInterpolator`. The first query for
+each WAM-IPE file downloads it from the public NOAA S3 bucket
+(`noaa-nws-wam-ipe-pds`) into WamIPEDensity's cache, so the first run of a date
+range needs network access and is much slower than the analytic models;
+later runs read the cache. The simulation epoch must fall inside the archive.
+
+WAM-IPE supplies density only. The model reports the constant
+`temperature_k` (default 900 K) and zero wind. NetCDF reads are not
+thread-safe, so queries from different threads serialize on one lock.
+
+Like NRLMSISE-00, the model needs the scenario epoch, so use the seven-argument
+`getDensity(model, h, lat, lon, el_time, wind, p)`; the six-argument form
+raises an `ArgumentError`.
 
 ## GRAM-derived atmospheres
 

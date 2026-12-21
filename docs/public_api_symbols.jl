@@ -390,6 +390,7 @@ const PUBLIC_API_SECTIONS = [
             (owner = :SpaceAGORA, symbol = :odyssey_surrogate_assets, rendered = "SpaceAGORA.odyssey_surrogate_assets"),
             (owner = :SpaceAGORA, symbol = :NRLMSISE00AtmosphereModel, rendered = "SpaceAGORA.NRLMSISE00AtmosphereModel"),
             (owner = :SpaceAGORA, symbol = :init_nrlmsise_space_indices!, rendered = "SpaceAGORA.init_nrlmsise_space_indices!"),
+            (owner = :SpaceAGORA, symbol = :WAMIPEAtmosphereModel, rendered = "SpaceAGORA.WAMIPEAtmosphereModel"),
             (owner = :SpaceAGORA, symbol = :SimpleEphemeridesModel, rendered = "SpaceAGORA.SimpleEphemeridesModel"),
             (owner = :SpaceAGORA, symbol = :SpiceEphemeridesModel, rendered = "SpaceAGORA.SpiceEphemeridesModel"),
             (owner = :SpaceAGORA, symbol = :make_no_gram_planet, rendered = "SpaceAGORA.make_no_gram_planet"),

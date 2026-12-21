@@ -79,7 +79,7 @@ function _pin_threads!(cpus::Vector{Int})::Bool
     end
     bad = findfirst(!=(0), codes)
     if bad !== nothing
-        @warn "SPACEAGORA_PIN_THREADS: could not pin thread $(tids[bad]) to CPU $(cpus[bad]) (code $(codes[bad]); $_PIN_FAILURE_HINT); running with the threads unpinned that failed." maxlog=1
+        @warn "SPACEAGORA_PIN_THREADS: could not pin thread $(tids[bad]) to CPU $(cpus[bad]) (code $(codes[bad]); $_PIN_FAILURE_HINT); threads that failed run unpinned." maxlog=1
         return false
     end
     @info "SPACEAGORA_PIN_THREADS: pinned $(length(tids)) threads on process $(Distributed.myid()), tid=>cpu $(join(string.(tids, "=>", cpus), ", "))" maxlog=1

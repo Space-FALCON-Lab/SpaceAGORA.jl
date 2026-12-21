@@ -63,23 +63,44 @@ _edg_guidance_pairing(g::AerobrakingEnergyDepletionGuidanceModel) = (state=g.sta
 # the method that returns `true` (control/aerobraking/energy_depletion_lifecycle.jl).
 _is_edg_control(::Any) = false
 
+# The run position a model is declared on a spacecraft for, or `nothing` at
+# configuration level.
+_edg_declared_indices(::Any) = nothing
+_edg_declared_indices(g::AerobrakingEnergyDepletionGuidanceModel) = g.spacecraft_indices
+
+# The models of one kind (guidance or control) that own the EDG state: at most one,
+# or copies declared on distinct spacecraft that share one state. Returns the
+# model, or its first copy; throws when the models would own separate states.
+function _edg_single_owner(models)
+    length(models) <= 1 && return models
+    declared = map(_edg_declared_indices, models)
+    state(m) = _is_edg_control(m) ? m.state : _edg_guidance_pairing(m).state
+    all(!isnothing, declared) && allunique(declared) && all(m -> state(m) === state(first(models)), models) ||
+        throw(ArgumentError(
+            "EDG requires at most one guidance model and one control model, with per-spacecraft state."))
+    return models[1:1]
+end
+
 function _edg_preflight(model, args)
     EDGServices.require_provider()
     n = length(args.dynamics_model.spacecraft)
+    # A model declared on a spacecraft may fly in a split member, one spacecraft of a
+    # state built for the whole constellation; a configuration-level one owns the run.
+    declared = _edg_declared_indices(model) !== nothing
     for field in fieldnames(AerobrakingEnergyDepletionState)
         field in (:control_clock_origin_s, :control_clock_period_s) && continue
-        length(getfield(model.state, field)) == n || throw(ArgumentError(
+        len = length(getfield(model.state, field))
+        (declared ? len >= n : len == n) || throw(ArgumentError(declared ?
+            "EDG state.$field length must be at least the number of spacecraft ($n)." :
             "EDG state.$field length must match the number of spacecraft ($n)."))
     end
     ss = args.simulation_settings
     (ss.checkpoint_enabled || ss.resume_from_checkpoint) && throw(ArgumentError(
         "EDG does not support checkpoint writing or resume: checkpoints do not contain its pass state."))
-    guidance = [x for x in map(_edg_guidance_pairing, args.guidance_model.guidance_effectors) if x !== nothing]
-    controls = filter(_is_edg_control, args.control_model.control_effectors)
-    length(guidance) <= 1 && length(controls) <= 1 || throw(ArgumentError(
-        "EDG requires at most one guidance model and one control model, with per-spacecraft state."))
+    guidance = _edg_single_owner(filter(g -> _edg_guidance_pairing(g) !== nothing, args.guidance_model.guidance_effectors))
+    controls = _edg_single_owner(filter(_is_edg_control, args.control_model.control_effectors))
     if !isempty(guidance) && !isempty(controls)
-        g, c = only(guidance), only(controls)
+        g, c = _edg_guidance_pairing(only(guidance)), only(controls)
         g.state === c.state || throw(ArgumentError("EDG guidance and control must share the same mutable state."))
         all(f -> isequal(getfield(g.config, f), getfield(c.config, f)),
             fieldnames(AerobrakingEnergyDepletionConfig)) || throw(ArgumentError(
@@ -98,3 +119,19 @@ SimulationLifecycle.atmosphere_transition!(g::AerobrakingEnergyDepletionGuidance
     nothing # EDG resets at its own geodetic passage surface.
 
 SimulationLifecycle.requires_atmosphere_events(::AerobrakingEnergyDepletionGuidanceModel) = true
+
+# Declared on a spacecraft, the model is bound to its run position (`bind_spacecraft`)
+# and acts there alone; the state, sized for the whole run, stays shared by every copy.
+_edg_bound_indices(state::AerobrakingEnergyDepletionState, sat_idx::Int) =
+    1 <= sat_idx <= length(state.selected_mode) ? (sat_idx,) : throw(ArgumentError(
+        "spacecraft $sat_idx is outside the EDG state, which has $(length(state.selected_mode)) spacecraft; " *
+        "build the state with num_sats equal to the run's spacecraft count."))
+
+function SimulationLifecycle.bind_spacecraft(m::AerobrakingEnergyDepletionGuidanceModel, sat_idx::Int)
+    ids = _edg_bound_indices(m.state, sat_idx)
+    m.spacecraft_indices == ids && return m
+    return AerobrakingEnergyDepletionGuidanceModel(m.config, m.state, ids)
+end
+
+GNCRuntime.spacecraft_scope(m::AerobrakingEnergyDepletionGuidanceModel) =
+    m.spacecraft_indices === nothing ? GNCRuntime.AllSpacecraft() : GNCRuntime.BoundSpacecraft(m.spacecraft_indices)

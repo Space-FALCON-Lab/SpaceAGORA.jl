@@ -43,6 +43,13 @@ the configured heat and structural limits. Holds the shared
 [`AerobrakingEnergyDepletionConfig`](@ref) / [`AerobrakingEnergyDepletionState`](@ref)
 and a [`SolarPanelAngleOfAttackControlModel`](@ref).
 
+Declared at configuration level, it acts on every spacecraft. It can also be
+declared on each `SpacecraftModel` (its `control` keyword), which lets
+`run_constellation_ensemble(; split=:auto)` split the run: build one state with
+`num_sats` equal to the run's spacecraft count, and pass the same control and
+guidance pair to every spacecraft. The run binds each copy to its spacecraft
+(`spacecraft_indices`), and all copies keep sharing that one state.
+
 The type is mutable although nothing assigns its fields. The run reads control
 effectors out of a heterogeneous tuple by a run-time index every right-hand-side
 evaluation, and an immutable struct with reference fields is copied into a new heap
@@ -52,7 +59,13 @@ mutable struct AerobrakingEnergyDepletionControlModel <: AbstractControlEffector
     config::AerobrakingEnergyDepletionConfig
     state::AerobrakingEnergyDepletionState
     aoa_effector::SolarPanelAngleOfAttackControlModel
+    spacecraft_indices::Union{Nothing, Tuple{Vararg{Int}}}
 end
+
+AerobrakingEnergyDepletionControlModel(config::AerobrakingEnergyDepletionConfig,
+                                       state::AerobrakingEnergyDepletionState,
+                                       aoa_effector::SolarPanelAngleOfAttackControlModel) =
+    AerobrakingEnergyDepletionControlModel(config, state, aoa_effector, nothing)
 
 function AerobrakingEnergyDepletionControlModel(
     config::AerobrakingEnergyDepletionConfig,

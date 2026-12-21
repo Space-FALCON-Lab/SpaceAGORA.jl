@@ -285,6 +285,8 @@ function _make_tabulated_flight_density_model(
     keyed && epoch_orbit_offset === nothing && throw(ArgumentError(
         "atmosphere_truth.tabulated_flight_pass_rule=\"$rule\" requires the scenario's epoch_orbit_offset"))
     offset = keyed ? round(Int, epoch_orbit_offset) - 1 : 0
+    keyed && !issorted(pass_ids[ord]) && throw(ArgumentError(
+        "tabulated_flight_file pass numbers must increase with periapsis time for pass_rule=\"$rule\": $path"))
     println("tabulated_flight: $(length(pass_ids)) passes, $(nrow(tbl)) bins, " *
             "$(n_gaps) archive gaps (nearest-pass fallback), sigma_scale=$(truth.tabulated_flight_sigma), " *
             "pass_rule=$rule" * (keyed ? " counter_pass_offset=$(offset)" : ""))

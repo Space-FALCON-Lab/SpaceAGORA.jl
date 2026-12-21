@@ -485,10 +485,14 @@ scenario in `test/telemetry_benchmark_manifest.toml`.
 3. The study sets its own solver tolerances and step caps for each profile. If
    you exported any `SPACEAGORA_TELEMETRY_RELTOL_*`,
    `SPACEAGORA_TELEMETRY_ABSTOL_*`, `SPACEAGORA_TELEMETRY_DT_MAX_*` or
-   `SPACEAGORA_TELEMETRY_TOLERANCE_SCALE` variables, unset them and rerun.
+   `SPACEAGORA_TELEMETRY_TOLERANCE_SCALE` or `SPACEAGORA_TELEMETRY_DT_MAX_SCALE`
+   variables, unset them and rerun.
    The `RELTOL_*` and `ABSTOL_*` variables can only tighten the study
    tolerances. `SPACEAGORA_TELEMETRY_TOLERANCE_SCALE` (a positive number,
    default 1) multiplies all four study tolerances after those overrides, so
    values above 1 loosen them; use it to sweep tolerance sensitivity.
+   `SPACEAGORA_TELEMETRY_DT_MAX_SCALE` (a positive number, default 1) multiplies
+   the two step caps the same way; set it large to let the tolerance alone set
+   the step in such a sweep.
 4. If GRAM is involved, verify the asset layout with
    `julia --project=. src/interfaces/cli/main.jl assets check`.

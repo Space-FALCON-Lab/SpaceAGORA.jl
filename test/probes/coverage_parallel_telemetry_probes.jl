@@ -1373,6 +1373,26 @@ end
     for bad in ("0", "-1", "abc")
         @test_throws ArgumentError scale_env(() -> TV._with_study_settings(args), bad)
     end
+
+    # The step-cap scale multiplies both caps and leaves the tolerances alone.
+    dt_env(f, scale) = withenv("SPACEAGORA_TELEMETRY_DT_MAX_ORBIT" => nothing,
+        "SPACEAGORA_TELEMETRY_DT_MAX_ATM" => nothing,
+        "SPACEAGORA_TELEMETRY_DT_MAX_SCALE" => scale) do
+        f()
+    end
+    dref = dt_env(() -> TV._with_study_settings(args).integration_tolerances, nothing)
+    dsame = dt_env(() -> TV._with_study_settings(args).integration_tolerances, "1.0")
+    for name in fieldnames(typeof(dref))
+        @test getfield(dsame, name) === getfield(dref, name)
+    end
+    dbig = dt_env(() -> TV._with_study_settings(args).integration_tolerances, "1e6")
+    @test dbig.dt_max_orbit == dref.dt_max_orbit * 1e6
+    @test dbig.dt_max_atmosphere == dref.dt_max_atmosphere * 1e6
+    @test dbig.reltol_orbit == dref.reltol_orbit
+    @test dbig.abstol_atmosphere == dref.abstol_atmosphere
+    for bad in ("0", "-1", "abc")
+        @test_throws ArgumentError dt_env(() -> TV._with_study_settings(args), bad)
+    end
 end
 
 @testset "Scenario builder branch probes (coverage backstop)" begin

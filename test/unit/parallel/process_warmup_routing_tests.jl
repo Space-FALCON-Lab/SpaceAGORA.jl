@@ -4,6 +4,7 @@
 module ProcessWarmupRoutingTests
 using Test
 using SpaceAGORA
+import SpaceAGORA: ParallelProfiles  # used by the loaded _grow_process_pool!
 using Base.ScopedValues: with
 
 const Campaigns = SpaceAGORA.SimulationCampaigns

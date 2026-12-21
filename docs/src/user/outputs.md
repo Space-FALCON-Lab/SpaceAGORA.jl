@@ -682,7 +682,8 @@ outer route is serial, threaded or process-backed. See
 outer route.
 
 `run_constellation_ensemble(args; merge_results=true)` also merges its members
-into one table with the long layout's columns. With `results=true` it writes
+into one table with the long layout's columns (or, when it chooses one shared
+solve, cuts that run's table into the same form). With `results=true` it writes
 `constellation_members.feather` (and `.csv` with `save_csv`) and
 `constellation_summary.csv` beside the member folders. See
 [One table for the whole ensemble](constellations.md#One-table-for-the-whole-ensemble).

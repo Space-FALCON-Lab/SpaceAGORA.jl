@@ -238,16 +238,20 @@ and is not detected; declare its scope.
 
 ### Letting SpaceAGORA choose
 
-`run_constellation_ensemble(args; split=:auto, merge_results=true)` decides
-between one shared solve and one solve per spacecraft, and returns the same
-merged result either way. It keeps one shared solve when the spacecraft may
+`run_constellation_ensemble(args; merge_results=true)` decides between one
+shared solve and one solve per spacecraft (its default `split=:auto`), and
+returns the same merged result either way. It keeps one shared solve when the spacecraft may
 interact (an interlink, contact models, external propagators, guidance,
 navigation or control at configuration level, or any model the split refuses),
 and when fewer than `min_atmospheric` spacecraft (default 4) start with their
 periapsis below the entry interface. Otherwise it splits, since spacecraft in
 the atmosphere hold a shared solve to their small steps. Each decision is
-logged with its reason. The split pays only when its members run in parallel. `split=:never` always
-runs the one shared solve and returns it in the same form, as a baseline.
+logged with its reason. The split pays only when its members run in parallel.
+Pass `split=:always` to split whatever the decision would be, or
+`split=:never` to run the one shared solve, as a baseline. Without
+`merge_results=true` the ensemble always splits, since only the merged result
+holds both outcomes. A shared solve writes the whole run's results in
+`results_directory`, with no member folders.
 
 To let an aerobraking constellation split, declare the energy-depletion
 guidance and control on each spacecraft rather than at configuration level:
@@ -259,7 +263,8 @@ spacecraft and pass the same guidance and control pair to every aerobraker's
 
 Each member writes and returns its own results, in which its spacecraft is
 `sc1`. Pass `merge_results=true` to get one table for the constellation as
-well:
+well (and to let the ensemble choose a shared solve, as above; the tables below
+have the same columns either way):
 
 ```julia
 res = run_constellation_ensemble(args; merge_results=true)

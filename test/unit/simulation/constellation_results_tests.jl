@@ -113,7 +113,7 @@ end
         ragged = SM.SaveField(:ragged, (u, t, integrator) ->
             [u.sc[1].mass < 250.0 ? Float64[] : [t]]; per_satellite=true)
         clock = SM.SaveField(:clock, (u, t, integrator) -> t)
-        result = quiet(() -> run_constellation_ensemble(args; merge_results=true, return_results=true, fail_fast=true,
+        result = quiet(() -> run_constellation_ensemble(args; merge_results=true, split=:always, return_results=true, fail_fast=true,
             save_fields=vcat(SM.default_save_fields(member(args, 1)), [gap, ragged, clock])))
         saved = SM.IOOutputs._read_long_results_table(joinpath(args.simulation_settings.results_directory,
             "constellation_members.feather"))
@@ -156,13 +156,13 @@ end
         directory = mktempdir()
         first_leg = configuration([one_link(1), one_link(2)]; dir=directory, mission_time=2.0,
             results_layout=layout, save_visualization_scene=true, checkpoint_enabled=true, checkpoint_interval_s=1.0)
-        quiet(() -> run_constellation_ensemble(first_leg; merge_results=true, fail_fast=true))
+        quiet(() -> run_constellation_ensemble(first_leg; merge_results=true, split=:always, fail_fast=true))
         for k in 1:2
             rm(SE._checkpoint_paths(member(first_leg, k)).rows)
         end
         resume = configuration([one_link(1), one_link(2)]; dir=directory, mission_time=4.0,
             results_layout=layout, save_visualization_scene=true, checkpoint_enabled=true, checkpoint_interval_s=1.0, resume_from_checkpoint=true)
-        live = quiet(() -> run_constellation_ensemble(resume; merge_results=true, fail_fast=true))
+        live = quiet(() -> run_constellation_ensemble(resume; merge_results=true, split=:always, fail_fast=true))
         @test live.constellation.results_subdirectory == fill("resumed_at_2.0s", 2)
         disk = read_constellation_results(directory; overwrite=true)
         @test same_columns(disk.members, live.members)
@@ -198,7 +198,7 @@ end
 
     @testset "the members table holds each member's own rows" begin
         args = configuration(fleet(); save_visualization_scene=true)
-        res = quiet(() -> run_constellation_ensemble(args; merge_results=true))
+        res = quiet(() -> run_constellation_ensemble(args; merge_results=true, split=:always))
         @test res isa ConstellationEnsembleResult
         @test names(res.members)[1:5] == IDENTITY
         @test eltype(res.members.spacecraft) == Int32 && eltype(res.members.plane) == Union{Missing, Int16}
@@ -216,7 +216,7 @@ end
 
     @testset "identity" begin
         args = configuration(fleet())
-        res = quiet(() -> run_constellation_ensemble(args; merge_results=true))
+        res = quiet(() -> run_constellation_ensemble(args; merge_results=true, split=:always))
         first_rows = res.members[res.members.time .== 0.0, :]
         @test first_rows.spacecraft == Int32.(1:7)
         @test first_rows.spacecraft_id == [13, 23, 33, 43, 53, 63, 99]
@@ -225,7 +225,7 @@ end
         @test isequal(res.constellation.plane, first_rows.plane) && res.constellation.spacecraft_id == first_rows.spacecraft_id
         # A repeated id (deprecated): the members stay apart by position.
         repeated = [three_body(1; id=5), three_body(2; id=5)]
-        same_id = quiet(() -> run_constellation_ensemble(configuration(repeated); merge_results=true))
+        same_id = quiet(() -> run_constellation_ensemble(configuration(repeated); merge_results=true, split=:always))
         @test same_id.members.spacecraft_id == fill(5, nrow(same_id.members))
         @test sort(unique(same_id.members.spacecraft)) == Int32[1, 2]
         @test same_id.constellation.member_tag == ["sat_1_id_5", "sat_2_id_5"]
@@ -238,7 +238,7 @@ end
         spacecraft = [three_body(k) for k in 1:4]
         effectors = (SM.InverseSquaredJ2GravityModel(), scoped(Slow(), BoundSpacecraft((1,))))
         run(; kwargs...) = quiet(() -> run_constellation_ensemble(configuration(spacecraft; effectors=effectors);
-            merge_results=true, kwargs...))
+            merge_results=true, split=:always, kwargs...))
         serial = run()
         others = Any[run(threads=:auto)]
         Threads.nthreads() >= 2 && push!(others, run(threads=2))
@@ -253,18 +253,18 @@ end
         for solver_mode in (:tsit5, :rodas5p)
             args = configuration([three_body(k) for k in 1:3]; results=false, solver_mode=solver_mode)
             plain = quiet(() -> run_constellation_ensemble(args; return_solution=true))
-            merged = quiet(() -> run_constellation_ensemble(args; return_solution=true, merge_results=true))
+            merged = quiet(() -> run_constellation_ensemble(args; return_solution=true, merge_results=true, split=:always))
             for (a, b) in zip(plain.samples, merged.campaign.samples)
                 @test isequal(a.value.t, b.value.t) && isequal(collect.(a.value.u), collect.(b.value.u))
             end
             @test nrow(merged.members) > 0 && isempty(merged.files)
         end
         args = configuration([three_body(k) for k in 1:2]; results=false)
-        none = quiet(() -> run_constellation_ensemble(args; merge_results=true))
+        none = quiet(() -> run_constellation_ensemble(args; merge_results=true, split=:always))
         @test all(sample -> sample.value === nothing, none.campaign.samples)
-        solutions = quiet(() -> run_constellation_ensemble(args; merge_results=true, return_solution=true))
+        solutions = quiet(() -> run_constellation_ensemble(args; merge_results=true, split=:always, return_solution=true))
         @test all(sample -> sample.value isa OrdinaryDiffEq.ODESolution, solutions.campaign.samples)
-        results = quiet(() -> run_constellation_ensemble(args; merge_results=true, return_results=true))
+        results = quiet(() -> run_constellation_ensemble(args; merge_results=true, split=:always, return_results=true))
         @test all(sample -> sample.value isa SimulationResults, results.campaign.samples)
         # The value is run_simulation's own: its wide table, as without the keyword.
         @test all(sample -> "sc1_pos_1" in names(sample.value.table), results.campaign.samples)
@@ -276,7 +276,7 @@ end
             spacecraft = [three_body(k) for k in 1:3]
             setup() = configuration(spacecraft; results=results, results_layout=:long, save_visualization_scene=true)
             plain = quiet(() -> run_constellation_ensemble(setup(); return_results=true))
-            merged = quiet(() -> run_constellation_ensemble(setup(); return_results=true, merge_results=true))
+            merged = quiet(() -> run_constellation_ensemble(setup(); return_results=true, merge_results=true, split=:always))
             for (a, b) in zip(plain.samples, merged.campaign.samples)
                 @test isequal(a.value.table, b.value.table) && isequal(run_table(a.value), run_table(b.value))
                 @test b.value.table.spacecraft == fill(Int32(1), nrow(b.value.table))
@@ -309,7 +309,7 @@ end
         # With the scene saved, a member with links has link poses; one without has none.
         spacecraft = [three_body(1), one_link(2), three_body(3)]
         res = quiet(() -> run_constellation_ensemble(configuration(spacecraft; save_visualization_scene=true);
-            merge_results=true))
+            merge_results=true, split=:always))
         poses = [name for name in names(res.members) if startswith(name, "link_pose")]
         @test !isempty(poses)
         @test all(name -> all(ismissing, res.members[res.members.spacecraft .== 2, name]), poses)
@@ -324,7 +324,7 @@ end
         effectors = (SM.InverseSquaredJ2GravityModel(), scoped(Fails(), BoundSpacecraft((3,))))
         dir = mktempdir()
         res = quiet(() -> run_constellation_ensemble(configuration(spacecraft; effectors=effectors, dir=dir);
-            merge_results=true))
+            merge_results=true, split=:always))
         row = res.constellation[3, :]
         @test !row.success && occursin("this member's model failed", row.error) && row.rows == 0
         @test ismissing(row.time) && ismissing(row.pos_1)
@@ -338,14 +338,14 @@ end
         # With fail_fast the call throws as before, and writes no merged file.
         failing_dir = mktempdir()
         @test_throws Exception quiet(() -> run_constellation_ensemble(
-            configuration(spacecraft; effectors=effectors, dir=failing_dir); merge_results=true, fail_fast=true))
+            configuration(spacecraft; effectors=effectors, dir=failing_dir); merge_results=true, split=:always, fail_fast=true))
         @test !isfile(joinpath(failing_dir, "constellation_summary.csv"))
     end
 
     @testset "files" begin
         dir = mktempdir()
         args = configuration(fleet()[1:3]; dir=dir, save_visualization_scene=true)
-        res = quiet(() -> run_constellation_ensemble(args; merge_results=true))
+        res = quiet(() -> run_constellation_ensemble(args; merge_results=true, split=:always))
         paths = joinpath.(dir, ["constellation_members.feather", "constellation_members.csv", "constellation_summary.csv"])
         @test res.files == paths && all(isfile, paths)
         @test isequal(DataFrame(Arrow.Table(paths[1])), res.members)
@@ -366,27 +366,27 @@ end
         # save_csv=false: no members CSV.
         no_csv_dir = mktempdir()
         no_csv = quiet(() -> run_constellation_ensemble(configuration(fleet()[1:2]; dir=no_csv_dir, save_csv=false);
-            merge_results=true))
+            merge_results=true, split=:always))
         @test !isfile(joinpath(no_csv_dir, "constellation_members.csv"))
         @test isfile(joinpath(no_csv_dir, "constellation_members.feather")) && length(no_csv.files) == 2
         # results=false: nothing written.
         @test isempty(quiet(() -> run_constellation_ensemble(configuration(fleet()[1:2]; results=false);
-            merge_results=true)).files)
+            merge_results=true, split=:always)).files)
     end
 
     @testset "refusals before any member runs" begin
         started = Ref(0)
         counting(args) = (started[] += 1; OrdinaryDiffEq.DiscreteCallback((u, t, integrator) -> false, integrator -> nothing))
         args = configuration(fleet()[1:2])
-        @test_throws "cannot return solver metadata" run_constellation_ensemble(args; merge_results=true,
+        @test_throws "cannot return solver metadata" run_constellation_ensemble(args; merge_results=true, split=:always,
             return_solver_metadata=true, extra_callback_factories=(counting,))
         clash = [SM.SaveField(:pos_again, (u, t, integrator) -> t; per_satellite=false, column_prefix="pos")]
-        @test_throws "has the column prefix \"pos\"" run_constellation_ensemble(args; merge_results=true,
+        @test_throws "has the column prefix \"pos\"" run_constellation_ensemble(args; merge_results=true, split=:always,
             save_fields=vcat(SM.default_save_fields(member(args, 1)), clash), extra_callback_factories=(counting,))
         @test_throws "results_layout must be :wide or :long" run_constellation_ensemble(
             configuration(fleet()[1:2]; results_layout=:tall); extra_callback_factories=(counting,))
         bound = configuration(fleet()[1:2]; effectors=(SM.InverseSquaredJ2GravityModel(), Bound(2)))
-        @test_throws "binds it to member 2" run_constellation_ensemble(bound; merge_results=true,
+        @test_throws "binds it to member 2" run_constellation_ensemble(bound; merge_results=true, split=:always,
             extra_callback_factories=(counting,))
         @test started[] == 0
         # Without the keyword, the metadata pair runs as before.
@@ -399,11 +399,11 @@ end
         defaults = SM.default_save_fields(member(args, 1))
         # A run-wide column that meets a per-spacecraft one only once flattened.
         late = [SM.SaveField(:late, (u, t, integrator) -> t; per_satellite=false, column_prefix="pos_1")]
-        @test_throws "run-wide column \"pos_1\"" quiet(() -> run_constellation_ensemble(args; merge_results=true,
+        @test_throws "run-wide column \"pos_1\"" quiet(() -> run_constellation_ensemble(args; merge_results=true, split=:always,
             save_fields=vcat(defaults, late)))
         # A run-wide field of its own name joins the members table under it.
         clock = [SM.SaveField(:clock, (u, t, integrator) -> t^2)]
-        res = quiet(() -> run_constellation_ensemble(args; merge_results=true, save_fields=vcat(defaults, clock)))
+        res = quiet(() -> run_constellation_ensemble(args; merge_results=true, split=:always, save_fields=vcat(defaults, clock)))
         @test all(res.constellation.success)
         @test res.members.clock == res.members.time .^ 2
         @test findfirst(==("clock"), names(res.members)) > findfirst(==("heat_load"), names(res.members))
@@ -412,9 +412,9 @@ end
     @testset "members merged from disk" begin
         dir = mktempdir()
         res = quiet(() -> run_constellation_ensemble(configuration(fleet(); dir=dir, save_visualization_scene=true);
-            merge_results=true))
+            merge_results=true, split=:always))
         in_memory = quiet(() -> run_constellation_ensemble(configuration(fleet(); results=false,
-            save_visualization_scene=true); merge_results=true))
+            save_visualization_scene=true); merge_results=true, split=:always))
         # Written member by member and read in place, the table built in memory.
         @test !(res.members.pos_1 isa Vector) && res.members.pos_1 isa AbstractVector
         @test isequal(res.members, in_memory.members)
@@ -451,7 +451,7 @@ end
         failed_dir = mktempdir()
         spacecraft = [three_body(k) for k in 1:3]
         quiet(() -> run_constellation_ensemble(configuration(spacecraft; dir=failed_dir,
-            effectors=(SM.InverseSquaredJ2GravityModel(), scoped(Fails(), BoundSpacecraft((2,))))); merge_results=true))
+            effectors=(SM.InverseSquaredJ2GravityModel(), scoped(Fails(), BoundSpacecraft((2,))))); merge_results=true, split=:always))
         @test isfile(joinpath(failed_dir, "sat_2_id_2", "simulation_results.feather"))
         partial = read_constellation_results(failed_dir; overwrite=true)
         @test sort(unique(partial.members.spacecraft)) == Int32[1, 3] && partial.constellation.rows[2] == 0
@@ -462,7 +462,7 @@ end
 
     @testset "members merged from disk keep every member, and read only what they can" begin
         dir = mktempdir()
-        res = quiet(() -> run_constellation_ensemble(configuration(fleet()[1:4]; dir=dir); merge_results=true))
+        res = quiet(() -> run_constellation_ensemble(configuration(fleet()[1:4]; dir=dir); merge_results=true, split=:always))
         tags = res.constellation.member_tag
         # A member whose folder is gone keeps its row; a member whose results file
         # is gone is not read. Both are named in a warning.
@@ -511,7 +511,7 @@ end
     @testset "the viewer labels members by identity" begin
         dir = mktempdir()
         quiet(() -> run_constellation_ensemble(configuration(fleet(); dir=dir, save_visualization_scene=true);
-            merge_results=true))
+            merge_results=true, split=:always))
         samples, scalar_name = SM.SceneVisualization.discover_ensemble_samples(dir)
         @test scalar_name == "plane"
         @test [s.label for s in samples] ==
@@ -532,7 +532,7 @@ end
         quiet(() -> run_constellation_ensemble(first_leg))
         resumed = configuration(spacecraft; dir=dir, mission_time=400.0, checkpoint_enabled=true,
             checkpoint_interval_s=100.0, resume_from_checkpoint=true)
-        res = quiet(() -> run_constellation_ensemble(resumed; merge_results=true))
+        res = quiet(() -> run_constellation_ensemble(resumed; merge_results=true, split=:always))
         # Each member's rows are its whole run, as its own results file holds it.
         for (k, tag) in enumerate(res.constellation.member_tag)
             written = CSV.read(joinpath(dir, tag, "simulation_results.csv"), DataFrame)

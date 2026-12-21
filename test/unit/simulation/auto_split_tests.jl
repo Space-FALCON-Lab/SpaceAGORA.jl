@@ -126,6 +126,11 @@ end
     forced = quiet(() -> run_constellation_ensemble(args; split=:never, merge_results=true))
     @test forced isa ConstellationEnsembleResult && length(forced.campaign.samples) == 1
     @test sort(unique(forced.members.spacecraft)) == [1, 2]
+    # The default is :auto with merge_results=true (2 of 2 atmospheric, below the
+    # threshold: one solve) and the split without it; :always splits a merged run.
+    @test length(quiet(() -> run_constellation_ensemble(args; merge_results=true)).campaign.samples) == 1
+    @test length(quiet(() -> run_constellation_ensemble(args; merge_results=true, split=:always)).campaign.samples) == 2
+    @test length(quiet(() -> run_constellation_ensemble(args)).samples) == 2
 end
 
 @testset "mixed constellation, one solve and split" begin

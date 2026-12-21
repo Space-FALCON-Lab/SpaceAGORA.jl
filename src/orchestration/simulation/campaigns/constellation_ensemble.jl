@@ -273,7 +273,8 @@ _auto_split_route_tuning(route_tuning) =
 """
     run_constellation_ensemble(args::SimulationConfiguration; fail_fast=false,
                                allow_gnc_effectors=false, merge_results=false,
-                               split=:always, min_atmospheric=4, run_kwargs...) -> MonteCarloResult or ConstellationEnsembleResult
+                               split=(merge_results ? :auto : :always), min_atmospheric=4,
+                               run_kwargs...) -> MonteCarloResult or ConstellationEnsembleResult
 
 Propagate each spacecraft of a multi-satellite `SimulationConfiguration` as an
 independent single-satellite simulation, parallelized across satellites with the
@@ -356,7 +357,9 @@ with one row per member: its identity, folder, status and last saved row. With
 member folders. Each member's own files, solve and sample `value` are what they
 are without the keyword. The merged tables hold every saved row in memory;
 `SPACEAGORA_RESULTS_THIN_STRIDE` and `SPACEAGORA_RESULTS_FINAL_ONLY` thin each
-member's rows. `merge_results=true` with `return_solver_metadata=true` is
+member's rows. With `merge_results=true` the default `split=:auto` may run one
+shared solve instead of the members (see Automatic splitting below); the result
+has the same form. `merge_results=true` with `return_solver_metadata=true` is
 refused before any member runs, and so is a run-wide save field whose column
 prefix is a per-spacecraft field's.
 
@@ -372,10 +375,13 @@ res.constellation[:, [:spacecraft, :spacecraft_id, :success, :time]]
 
 # Automatic splitting
 
-`split=:auto` (opt-in; the default `split=:always` is the split described above)
-chooses between this split and one shared [`run_simulation`](@ref) of the whole
-constellation, and returns a [`ConstellationEnsembleResult`](@ref) either way,
-so it requires `merge_results=true` (otherwise an `ArgumentError`). The split
+`split=:auto`, the default with `merge_results=true`, chooses between the split
+described above and one shared [`run_simulation`](@ref) of the whole
+constellation, and returns a [`ConstellationEnsembleResult`](@ref) either way.
+Only the merged result holds both outcomes, so without `merge_results=true` the
+default is `split=:always`, the split, and passing `split=:auto` is an
+`ArgumentError`. Pass `split=:always` to split a merged run whatever the
+decision would be. The split
 pays when most spacecraft spend the run in the atmosphere, where a shared solve
 forces every spacecraft to the smallest step; it does not pay when most are in
 vacuum. The call keeps one shared solve when the spacecraft are coupled (an
@@ -385,7 +391,10 @@ configuration the split refuses), when there is one spacecraft, or when fewer
 than `min_atmospheric` spacecraft start in the atmosphere, meaning an initial
 osculating periapsis radius below the planet's equatorial radius plus the entry
 interface altitude. A coupled configuration is never an error under `:auto`.
-Each decision is logged with its reason. In the one-solve case, `campaign` has
+Each decision is logged with its reason. Configuration-level guidance,
+navigation or control keeps one solve even with `allow_gnc_effectors=true`; pass
+`split=:always` to split it. A failed shared solve fails every member (or throws
+with `fail_fast=true`). In the one-solve case, `campaign` has
 one sample holding the run (and `elapsed_s` of every row of `constellation` is
 the whole run's), and `members` and `constellation` have the columns the split
 gives. The default `min_atmospheric=4` comes from a one-orbit Mars set of
@@ -411,7 +420,7 @@ function run_constellation_ensemble(
     fail_fast::Bool=false,
     allow_gnc_effectors::Bool=false,
     merge_results::Bool=false,
-    split::Symbol=:always,
+    split::Symbol=(merge_results ? :auto : :always),
     min_atmospheric::Int=4,
     route_tuning::Union{Nothing, OuterRouteTuning}=nothing,
     run_kwargs...
@@ -446,13 +455,13 @@ function run_constellation_ensemble(
         _validate_merged_save_fields(run_kwargs)
     end
     # The keyword checks above hold for both outcomes of :auto.
-    split === :never && return _run_constellation_one_solve(whole, run_kwargs)
+    split === :never && return _run_constellation_one_solve(whole, run_kwargs, fail_fast)
     if split === :auto
         splits, reason = _auto_split_decision(args, min_atmospheric)
         @info "run_constellation_ensemble split=:auto: " *
               "$(splits ? "one solve per spacecraft" : "one shared solve") because $(reason); " *
               "$(_atmospheric_count(args)) spacecraft start in the atmosphere, min_atmospheric=$(min_atmospheric)"
-        splits || return _run_constellation_one_solve(whole, run_kwargs)
+        splits || return _run_constellation_one_solve(whole, run_kwargs, fail_fast)
     end
     _validate_ensemble_uncoupled(args, allow_gnc_effectors)
     SimulationEngine._warn_repeated_spacecraft_ids(args)

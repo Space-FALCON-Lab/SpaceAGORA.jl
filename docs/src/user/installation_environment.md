@@ -211,21 +211,21 @@ environment you have active.
 
 This checkout pins the companion source revisions below. Their package
 versions are those of the companions' latest release tags, but the tags do not
-declare compatibility with SpaceAGORA 0.7, so the pins name other commits that
+declare compatibility with SpaceAGORA 0.8, so the pins name other commits that
 do. Use the setup commands above, from this checkout, so that its recorded pins
 select these revisions.
 
 | Companion | Package version | Source revision |
 | --- | --- | --- |
-| HYPR | 0.5.0 | [`75bcb8de`](https://github.com/Space-FALCON-Lab/HYPR.jl/commit/75bcb8dee1bcbef73000c2edfab252264e45efa2) |
-| SpaceAGORAEDG | 0.5.1 | [`a5e3c7c5`](https://github.com/Space-FALCON-Lab/SpaceAGORAEDG.jl/commit/a5e3c7c5590bbe01b90cbe70def4c276ac4bee47) |
-| SpaceAGORAMuJoCo | 0.5.0 | [`a73635fe`](https://github.com/Space-FALCON-Lab/SpaceAGORAMuJoCo.jl/commit/a73635fecb975894f27a24e65fd38146eba3f154) |
+| HYPR | 0.5.0 | [`0701976b`](https://github.com/Space-FALCON-Lab/HYPR.jl/commit/0701976b440b24fef65a7a4db2d9049a8b4d6429) |
+| SpaceAGORAEDG | 0.5.1 | [`cb296038`](https://github.com/Space-FALCON-Lab/SpaceAGORAEDG.jl/commit/cb2960389cb25b1088444301fc2127f44a1d075d) |
+| SpaceAGORAMuJoCo | 0.5.0 | [`1e9f23f5`](https://github.com/Space-FALCON-Lab/SpaceAGORAMuJoCo.jl/commit/1e9f23f5beb929e18ecb1cdf98b5c5b8ae129308) |
 
 At these revisions, each companion's standalone installer pins core commit
 `bec28fcc348b48c6e807d007f9a5009e253e8340` (SpaceAGORA 0.7.0), recorded in
 HYPR's and MuJoCo's `SpaceAGORASource.toml` and EDG's `CoreSource.toml`. SpaceAGORA's CI jobs for the optional
 packages test the revisions above against this checkout. A companion's broad
-compatibility range (for example `SpaceAGORA = "0.6, 0.7"`) does not mean that
+compatibility range (for example `SpaceAGORA = "0.6, 0.7, 0.8"`) does not mean that
 every revision in that range has been tested with this core.
 
 ### Optional HYPR planner

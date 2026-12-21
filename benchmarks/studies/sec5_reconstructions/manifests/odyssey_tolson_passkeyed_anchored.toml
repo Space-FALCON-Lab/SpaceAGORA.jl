@@ -1,5 +1,5 @@
 # Provenance: copied from SpaceAGORAMissionReconstructions, benchmarks/studies/telemetry_validation/manifests/odyssey_tolson_passkeyed_anchored.toml
-# (local branch recon/odyssey-passkeyed). Needs the tabulated_flight_pass_rule density rule of SpaceAGORA.jl commits 13b464064 and 715524df5.
+# (local branch recon/odyssey-passkeyed). Needs the tabulated_flight_pass_rule of PR 713.
 # Only these header lines were added. Paths rewritten: none.
 
 # Benchmark of record: Mars Odyssey aerobraking reconstruction with the Tolson

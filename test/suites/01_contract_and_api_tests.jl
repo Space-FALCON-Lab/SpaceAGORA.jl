@@ -1055,6 +1055,40 @@ end
     end
 end
 
+# Stands in for a WamIPEDensity interpolator so the model's unit handling and
+# epoch mapping are checked offline.
+struct FakeWamInterpolator
+    calls::Vector{Any}
+end
+SimulationModel.EnvironmentModels._wamipe_point_density(f::FakeWamInterpolator, instant::DateTime, lat_deg::Float64, lon_deg::Float64, alt_km::Float64) =
+    (push!(f.calls, (instant, lat_deg, lon_deg, alt_km)); 3.5e-12)
+
+@testset "WAMIPEAtmosphereModel Query Contract" begin
+    fake = FakeWamInterpolator([])
+    model = WAMIPEAtmosphereModel(fake; temperature_k=850.0)
+    p = (args=(initial_time=InitialTime(year=2025, month=6, day=6, hour=12, minute=0, second=0.0),),)
+
+    rho, T, wind = getDensity(model, 500.0e3, deg2rad(30.0), deg2rad(-100.0), 600.0, false, p)
+    @test rho == 3.5e-12
+    @test T == 850.0
+    @test wind == SVector{3, Float64}(0.0, 0.0, 0.0)
+    instant, lat_deg, lon_deg, alt_km = only(fake.calls)
+    @test instant == DateTime(2025, 6, 6, 12, 10, 0)
+    @test lat_deg ≈ 30.0
+    @test lon_deg ≈ -100.0
+    @test alt_km == 500.0
+
+    empty!(fake.calls)
+    rho_nan, T_nan, _ = getDensity(model, NaN, 0.0, 0.0, 0.0, false, p)
+    @test isnan(rho_nan) && isnan(T_nan)
+    @test isempty(fake.calls)
+
+    @test_throws ArgumentError getDensity(WAMIPEAtmosphereModel(nothing), 500.0e3, 0.0, 0.0, 0.0, false, p)
+    @test_throws ArgumentError getDensity(model, 500.0e3, 0.0, 0.0, 0.0, false)
+    @test_throws ArgumentError WAMIPEAtmosphereModel(fake; temperature_k=0.0)
+    @test_throws ArgumentError WAMIPEAtmosphereModel(fake; temperature_k=NaN)
+end
+
 @testset "Run Simulation Metadata Return" begin
     sc = make_spacecraft(ra_alt_m=500e3, rp_alt_m=450e3, ν_deg=120.0)
     args = build_config(

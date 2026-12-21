@@ -58,6 +58,7 @@ SpaceAGORAEDG = "a782e8ee-96d7-4dd6-8231-bb64649e6ad4"
 SpaceAGORAVisualizer = "a4677e92-0b7f-4d10-9ebd-8cde6a49f03a"
 GRAMSuite = "b50455af-6a46-4eae-bf92-8039261dd674"
 Test = "8dfed614-e22c-5e08-85e1-65c5234f0b40"
+WamIPEDensity = "b4be18c8-5d09-4dc7-9320-34e8e308bc8c"
 
 [extensions]
 SpaceAGORAPlotlyJSExt = "PlotlyJS"
@@ -67,6 +68,7 @@ SpaceAGORAEDGExt = "SpaceAGORAEDG"
 SpaceAGORAVisualizerExt = "SpaceAGORAVisualizer"
 SpaceAGORAGRAMSuiteExt = "GRAMSuite"
 SpaceAGORATestExt = "Test"
+SpaceAGORAWamIPEDensityExt = "WamIPEDensity"
 
 [extras]
 GRAMSuite = "b50455af-6a46-4eae-bf92-8039261dd674"
@@ -82,6 +84,7 @@ Printf = "1.11"
 PythonCall = "0.9.36"
 SpaceAGORAEDG = "0.5"
 SpaceAGORAVisualizer = "0.1, 0.2"
+WamIPEDensity = "0.9.6"
 ADTypes = "1"
 Arrow = "2"
 Artifacts = "1.11"

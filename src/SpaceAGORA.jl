@@ -460,6 +460,7 @@ using .SimulationModel: NoAtmosphereModel, ExponentialAtmosphereModel, Piecewise
 using .SimulationModel: GRAMGridAtmosphereModel, GRAMNearSurfaceAtmosphereModel, CombinedAtmosphereModel
 using .SimulationModel.EnvironmentModels: SurrogatePresetResolution, available_surrogate_presets, resolve_surrogate_preset, surrogate_preset_model, atmosphere_provenance
 using .SimulationModel: NRLMSISE00AtmosphereModel, init_nrlmsise_space_indices!
+using .SimulationModel: WAMIPEAtmosphereModel
 using .SimulationModel: SimpleEphemeridesModel, SpiceEphemeridesModel
 using .SimulationModel.TerrainModels: AbstractTerrainModel, NoTerrainModel, DEMGrid, DEMTerrainModel
 using .SimulationModel.TerrainModels: terrain_height, terrain_radius, load_dem_grid, load_site_terrain, dem_grid_covers
@@ -777,6 +778,7 @@ end
 @doc (@doc SimulationModel.GRAMNearSurfaceAtmosphereModel) GRAMNearSurfaceAtmosphereModel
 @doc (@doc SimulationModel.CombinedAtmosphereModel) CombinedAtmosphereModel
 @doc (@doc SimulationModel.NRLMSISE00AtmosphereModel) NRLMSISE00AtmosphereModel
+@doc (@doc SimulationModel.WAMIPEAtmosphereModel) WAMIPEAtmosphereModel
 @doc (@doc SimulationModel.DescentPhaseTargets) DescentPhaseTargets
 @doc (@doc SimulationModel.apollo11_descent_targets) apollo11_descent_targets
 @doc (@doc SimulationModel.ApolloDescentConfig) ApolloDescentConfig
@@ -954,6 +956,7 @@ export NoAtmosphereModel, ExponentialAtmosphereModel, PiecewiseExponentialAtmosp
 export GRAMGridAtmosphereModel, GRAMNearSurfaceAtmosphereModel, CombinedAtmosphereModel
 export SurrogatePresetResolution, available_surrogate_presets, resolve_surrogate_preset, surrogate_preset_model, atmosphere_provenance
 export NRLMSISE00AtmosphereModel, init_nrlmsise_space_indices!
+export WAMIPEAtmosphereModel
 export SimpleEphemeridesModel, SpiceEphemeridesModel
 export make_no_gram_planet, make_no_gram_density_model, make_no_gram_environment
 export wrench, environment_requirements, solver_partition

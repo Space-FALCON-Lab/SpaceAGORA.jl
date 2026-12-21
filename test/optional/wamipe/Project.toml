@@ -1,0 +1,12 @@
+[deps]
+Dates = "ade2ca70-3891-5945-98fb-dc099432e06a"
+SpaceAGORA = "afbfb69f-5c0b-4832-b760-43725dff8540"
+StaticArrays = "90137ffa-7385-5640-81b9-e52037218182"
+Test = "8dfed614-e22c-5e08-85e1-65c5234f0b40"
+WamIPEDensity = "b4be18c8-5d09-4dc7-9320-34e8e308bc8c"
+
+[sources]
+SpaceAGORA = {path = "../../.."}
+
+[compat]
+WamIPEDensity = "0.9.6"

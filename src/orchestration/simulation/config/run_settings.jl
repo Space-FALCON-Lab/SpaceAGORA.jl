@@ -88,6 +88,7 @@ end # struct FilePaths
     checkpoint_directory::String = "" # Empty => use results_directory/checkpoints
     resume_from_checkpoint::Bool = false # Resume run from latest checkpoint if present
     articulated_live_pose_loads::Bool = false # Articulated spacecraft: aero and facet SRP per link at the live link poses, per-body gravity gradient (default off: loads act on the root body from the configured geometry)
+    spacecraft_position_offset::Int = 0 # Internal, set by run_constellation_ensemble: spacecraft i of this run is spacecraft i + offset of the run it was split from, for streams seeded by run position
     results_layout::Symbol = :wide # :wide (one row per saved time, `sc<i>_` columns per spacecraft) or :long (one row per spacecraft and saved time, run-wide fields in a table of their own)
 end # struct SimulationSettings
 

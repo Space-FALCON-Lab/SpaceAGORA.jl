@@ -34,9 +34,12 @@ function _ensemble_member_configuration(
     spacecraft::SpacecraftModel,
     member_tag::String;
     effectors::Tuple=args.dynamics_model.dynamic_effectors,
+    position::Integer=1,
 )::SimulationConfiguration
+    settings = _with_fields(_ensemble_member_settings(args.simulation_settings, member_tag);
+        spacecraft_position_offset=args.simulation_settings.spacecraft_position_offset + position - 1)
     return _with_configuration(args;
-        simulation_settings=_ensemble_member_settings(args.simulation_settings, member_tag),
+        simulation_settings=settings,
         dynamics_model=DynamicsModel([spacecraft], effectors),
     )
 end
@@ -62,11 +65,11 @@ function _ensemble_member_configuration(args::SimulationConfiguration, spacecraf
                                         index::Integer, count::Integer)::SimulationConfiguration
     tag = _ensemble_member_tag(index, count, spacecraft.id)
     effectors = _ensemble_member_effectors(args, index)
-    config = _ensemble_member_configuration(args, spacecraft, tag; effectors=effectors)
+    config = _ensemble_member_configuration(args, spacecraft, tag; effectors=effectors, position=index)
     unpadded = "sat_$(index)_id_$(spacecraft.id)"
     (args.simulation_settings.resume_from_checkpoint && unpadded != tag) || return config
     isfile(SimulationEngine._checkpoint_paths(config).data) && return config
-    earlier = _ensemble_member_configuration(args, spacecraft, unpadded; effectors=effectors)
+    earlier = _ensemble_member_configuration(args, spacecraft, unpadded; effectors=effectors, position=index)
     return isfile(SimulationEngine._checkpoint_paths(earlier).data) ? earlier : config
 end
 

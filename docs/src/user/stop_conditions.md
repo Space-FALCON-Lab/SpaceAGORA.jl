@@ -38,6 +38,13 @@ does what you need:
   declares `skip_inactive(model) = false` (see
   [Declarations](gnc_feedback.md#Declarations)). When every spacecraft in the
   run is inactive, the run ends and prints `termination_cause=impact`.
+- A spacecraft that is below the environment's entry interface altitude `EI`
+  and slower than the local circular speed `sqrt(μ / r)` is suborbital inside
+  the atmosphere. It is deactivated in the same way, and the run prints
+  `termination_cause=entry` if it was the last active spacecraft. An
+  aerobraking periapsis is faster than circular, so it is not stopped. The
+  condition is a crossing: a spacecraft that starts in that state is not
+  stopped until it reaches the impact altitude.
 
 A landing controller can instead opt selected spacecraft into the
 terrain-contact stop described [below](#Terrain-contact-for-a-landing-controller).

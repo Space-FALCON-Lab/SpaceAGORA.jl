@@ -26,22 +26,39 @@ function _directional_vector_callback(condition!, up!, down!, num_sats::Int; kwa
     return VectorContinuousCallback(condition!, affect_events!, num_sats; kwargs...)
 end
 
+# Two events per spacecraft: impact (first block) and atmospheric entry
+# (second block). Entry stops a spacecraft that went suborbital below the entry
+# interface: its drag is so stiff that the adaptive solver would crawl at
+# dt ~ 1e-5 s toward the 50 km impact altitude until memory runs out. An
+# aerobraking periapsis is faster than circular, so it never trips this event.
 function get_impact_callback(num_sats::Int; excluded_spacecraft=nothing)
+    excluded(i) = excluded_spacecraft !== nothing && excluded_spacecraft[i]
+
     function condition!(out, u, t, integrator)
         u = state_view(u, integrator.p)
         p = integrator.p
-        Rp_e = p.args.environment_model.planet.Rp_e
+        planet = p.args.environment_model.planet
+        h_EI = 1e3 * p.args.environment_model.EI
         @inbounds for i in 1:num_sats
-            out[i] = excluded_spacecraft !== nothing && excluded_spacecraft[i] ? 1.0 :
-                norm(CallbackServices._state_position_ii(u, i)) - Rp_e - IMPACT_ALTITUDE_M
+            if excluded(i)
+                out[i] = 1.0
+                out[num_sats + i] = 1.0
+                continue
+            end
+            r = norm(CallbackServices._state_position_ii(u, i))
+            out[i] = r - planet.Rp_e - IMPACT_ALTITUDE_M
+            # One continuous function whose downcrossing means "below EI and
+            # slower than circular".
+            out[num_sats + i] = max(norm(CallbackServices._state_velocity_ii(u, i)) - sqrt(planet.μ / r),
+                                    r - planet.Rp_e - h_EI)
         end
     end
 
-    function affect_downcrossing!(integrator, idx::Int64)
+    function deactivate!(integrator, idx::Int, cause::String, description::String)
         p = integrator.p
-        if p.is_active[idx] && (excluded_spacecraft === nothing || !excluded_spacecraft[idx])
+        if p.is_active[idx] && !excluded(idx)
             if callback_verbose(integrator)
-                println("Impact detected for satellite $idx at time $(integrator.t) seconds at altitude <= $(IMPACT_ALTITUDE_M * 1e-3) km!")
+                println("$description for satellite $idx at time $(integrator.t) seconds!")
             end
             p.is_active[idx] = false
             _apply_active_phase_solver_settings!(integrator)
@@ -50,17 +67,27 @@ function get_impact_callback(num_sats::Int; excluded_spacecraft=nothing)
             end
             if all(p.is_active .== false)
                 if callback_verbose(integrator)
-                    println("All satellites have impacted. Stopping simulation.")
+                    println("All satellites have stopped ($cause). Stopping simulation.")
                 end
                 # Terminated retcode is shared with the orbit-count stop; the cause
                 # matters when reading long-mission studies, so always say which.
-                println("termination_cause=impact sat=$idx t_s=$(integrator.t)")
+                println("termination_cause=$cause sat=$idx t_s=$(integrator.t)")
                 terminate!(integrator)
             end
         end
     end
 
-    return _directional_vector_callback(condition!, nothing, affect_downcrossing!, num_sats)
+    function affect_downcrossing!(integrator, event::Int64)
+        if event <= num_sats
+            deactivate!(integrator, event, "impact",
+                        "Impact detected at altitude <= $(IMPACT_ALTITUDE_M * 1e-3) km")
+        else
+            deactivate!(integrator, event - num_sats, "entry",
+                        "Suborbital entry detected below the entry interface")
+        end
+    end
+
+    return _directional_vector_callback(condition!, nothing, affect_downcrossing!, 2 * num_sats)
 end
 
 # Terrain coordinates are planetocentric; geodetic latitude would sample a

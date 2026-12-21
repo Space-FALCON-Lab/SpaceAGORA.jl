@@ -140,15 +140,38 @@
         1,
         Inf
     )
-    impact_out = zeros(2)
+    # Block one is the impact event, block two the atmospheric-entry event.
+    impact_out = zeros(4)
     impact_cb.condition(impact_out, u_impact, 0.0, integrator_impact)
     @test all(impact_out .> 0.0)
     # The unified handler ignores upcrossings before handling an impact.
-    impact_cb.affect!(integrator_impact, Int8[1, 0])
+    impact_cb.affect!(integrator_impact, Int8[1, 0, 0, 0])
     @test all(p_impact.is_active)
-    impact_cb.affect!(integrator_impact, Int8[-1, 0])
+    impact_cb.affect!(integrator_impact, Int8[-1, 0, 0, 0])
     @test p_impact.is_active[1] == false
     @test p_impact.is_active[2] == true
+
+    # Entry: below the entry interface and slower than circular. Spacecraft 1 is
+    # at 110 km and 1 m/s below circular speed; spacecraft 2 is at the same height
+    # and 1 m/s above circular speed, like an aerobraking periapsis.
+    planet = args_impact.environment_model.planet
+    r_low = planet.Rp_e + 110e3
+    v_circ = sqrt(planet.μ / r_low)
+    u_entry = copy(u_impact)
+    state_entry = SimulationModel.state_view(u_entry, p_impact)
+    for (i, v) in ((1, v_circ - 1.0), (2, v_circ + 1.0))
+        state_entry.sc[i].pos .= (r_low, 0.0, 0.0)
+        state_entry.sc[i].vel .= (0.0, v, 0.0)
+    end
+    entry_out = zeros(4)
+    impact_cb.condition(entry_out, u_entry, 0.0, integrator_impact)
+    @test entry_out[3] < 0.0
+    @test entry_out[4] > 0.0
+    @test entry_out[3] ≈ -1.0 atol = 1e-6
+    # Above the entry interface the same speed is not an entry.
+    state_entry.sc[1].pos .= (planet.Rp_e + 130e3, 0.0, 0.0)
+    impact_cb.condition(entry_out, u_entry, 0.0, integrator_impact)
+    @test entry_out[3] > 0.0
 
     args_drag = build_config(
         spacecraft=make_spacecraft(ra_alt_m=220e3, rp_alt_m=100e3, ν_deg=180.0),
@@ -2201,4 +2224,40 @@ end
     # Empty seed sets return an empty result without planning.
     res_empty = SimulationCampaigns.run_monte_carlo(identity, Int[])
     @test isempty(res_empty.samples)
+end
+
+@testset "Atmospheric entry stops a suborbital spacecraft" begin
+    function run_captured(ra_alt_m, rp_alt_m, ν_deg)
+        args = build_config(
+            spacecraft=make_spacecraft(ra_alt_m=ra_alt_m, rp_alt_m=rp_alt_m, ν_deg=ν_deg),
+            density_model=NoAtmosphereModel(),
+            orientation_sim=false,
+            mission_time=600.0,
+            EI_km=120.0,
+            dynamic_effectors=(InverseSquaredGravityModel(),),
+            keplerian=true,
+            simulation_settings=SimulationSettings(results=false, verbose=false, generate_plots=false, normalize=false)
+        )
+        sol = nothing
+        output = mktemp() do path, io
+            redirect_stdout(io) do
+                sol = run_simulation(args; return_solution=true)
+            end
+            flush(io)
+            seekstart(io)
+            read(io, String)
+        end
+        return sol, output
+    end
+
+    # Falling from 200 km toward a periapsis inside the planet crosses 120 km at
+    # well below circular speed, long before the 50 km impact altitude.
+    sol, output = run_captured(200e3, -3000e3, 175.0)
+    @test occursin("termination_cause=entry sat=1", output)
+    @test sol.t[end] < 600.0
+
+    # An aerobraking periapsis dips below 120 km at faster than circular speed.
+    sol, output = run_captured(500e3, 100e3, 170.0)
+    @test !occursin("termination_cause=", output)
+    @test sol.t[end] == 600.0
 end

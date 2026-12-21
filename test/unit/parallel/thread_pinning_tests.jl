@@ -130,3 +130,48 @@ end
         @info "Skipping live pinning test (needs Linux or Windows and a core per default thread)"
     end
 end
+
+# The switch and its fallbacks, on any machine: nothing here leaves a thread pinned.
+@testset "thread pinning switch and fallbacks" begin
+    tids = Threads.threadpooltids(:default)
+    @test PP._pin_self(-1) != 0
+    @test !PP._pin_threads!(fill(0, length(tids) + 1))   # one CPU per thread, or nothing
+    @test !PP._pin_threads!(fill(-1, length(tids)))      # every pin fails, reported
+    if Sys.islinux() && !isempty(PP.allowed_cpus())
+        # Pin every default thread to one allowed CPU, then restore the masks.
+        n = Int(ccall(:uv_cpumask_size, Cint, ()))
+        getmask(tid) = (m = zeros(UInt8, n);
+                        @assert ccall(:jl_getaffinity, Cint, (Int16, Ptr{UInt8}, Cint), tid - 1, m, n) == 0; m)
+        saved = [getmask(t) for t in tids]
+        cpu = minimum(PP.allowed_cpus())
+        try
+            @test PP._pin_threads!(fill(cpu, length(tids)))
+            @test all(t -> findall(!iszero, getmask(t)) == [cpu + 1], tids)
+        finally
+            for (t, m) in zip(tids, saved)
+                ccall(:jl_setaffinity, Cint, (Int16, Ptr{UInt8}, Cint), t - 1, m, n)
+            end
+        end
+        @test [getmask(t) for t in tids] == saved
+    end
+    saved_state = (PP._PIN_THREADS[], PP._PINNABLE_CORES[])
+    try
+        PP._PIN_THREADS[] = false
+        @test PP.pin_worker_threads!(1, 1, 1) === nothing    # switched off: no work
+        PP._PIN_THREADS[] = true
+        PP._PINNABLE_CORES[] = Int[]
+        @test PP.pin_worker_threads!(1, 1, 1) === nothing    # no slice: unpinned
+        # This process stands in for the worker; a slice one longer than its thread
+        # count is refused there, so nothing is pinned.
+        PP._PINNABLE_CORES[] = collect(0:length(tids))
+        @test PP.pin_worker_threads!(1, 1, length(tids) + 1) === nothing
+        @test PP.pin_worker_threads!(Int(typemax(Int32)), 1, 1) === nothing   # unknown worker
+        # Switching on pins the coordinator only when it has a core per thread.
+        if isempty(PP._pin_plan(PP.pinnable_cores(), Threads.nthreads(:default)))
+            @test !PP.enable_thread_pinning!()
+            @test PP.pin_threads_enabled()
+        end
+    finally
+        PP._PIN_THREADS[], PP._PINNABLE_CORES[] = saved_state
+    end
+end

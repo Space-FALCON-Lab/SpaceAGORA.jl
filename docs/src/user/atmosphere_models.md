@@ -199,6 +199,16 @@ using WamIPEDensity
 density_model = WAMIPEAtmosphereModel(WAMInterpolator())
 ```
 
+The extension needs WamIPEDensity 0.9.6 or later. Until that release is
+registered, install it from the lab repository:
+
+```julia
+using Pkg
+Pkg.add(url="https://github.com/Space-FALCON-Lab/WamIPEDensity.jl", rev="compat/satellitetoolbox-v2")
+```
+
+Use `rev="develop"` once that branch is merged there.
+
 The interpolator may also be a `HybridDensityInterpolator`. The first query for
 each WAM-IPE file downloads it from the public NOAA S3 bucket
 (`noaa-nws-wam-ipe-pds`) into WamIPEDensity's cache, so the first run of a date

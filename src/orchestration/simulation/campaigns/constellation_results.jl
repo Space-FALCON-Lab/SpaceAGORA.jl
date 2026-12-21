@@ -200,6 +200,32 @@ function _constellation_ensemble_result(args::SimulationConfiguration, member_co
     return ConstellationEnsembleResult(result_campaign, members, constellation, files)
 end
 
+# `run_constellation_ensemble(args; split=:auto, merge_results=true)` for a
+# configuration it keeps whole: one `run_simulation` of every spacecraft, as the
+# `ConstellationEnsembleResult` of a split. Its long spacecraft table is cut by
+# `spacecraft` into the members' tables, each beside the run-wide columns, and
+# goes through the merge of the split. `campaign` has the one sample holding the
+# run; the members' `elapsed_s` is the whole run's.
+function _run_constellation_one_solve(args::SimulationConfiguration, run_kwargs)
+    spacecraft = args.dynamics_model.spacecraft
+    count = length(spacecraft)
+    member_configs = [_ensemble_member_configuration(args, sc, _ensemble_member_tag(k, count, sc.id); effectors=())
+                      for (k, sc) in enumerate(spacecraft)]
+    started = time_ns()
+    outcome = _constellation_member_outcome(args, run_kwargs)
+    elapsed_s = (time_ns() - started) / 1e9
+    table = outcome.spacecraft
+    members = [MonteCarloSampleResult(index=k, seed=k, success=true, elapsed_s=elapsed_s,
+        value=(value=nothing, spacecraft=table[table.spacecraft .== k, :],
+               run=outcome.run === nothing ? nothing : copy(outcome.run),
+               results_directory=outcome.results_directory)) for k in 1:count]
+    split_result = _constellation_ensemble_result(args, member_configs,
+        MonteCarloResult(members, elapsed_s, 1))
+    run = MonteCarloSampleResult(index=1, seed=1, success=true, elapsed_s=elapsed_s, value=outcome.value)
+    return ConstellationEnsembleResult(MonteCarloResult([run], elapsed_s, 1),
+        split_result.members, split_result.constellation, split_result.files)
+end
+
 # The constellation table: the members' identity and folder (`identity`), their
 # status, their rows in the members table and their last row there, under the
 # same names (`missing` for a member without rows).

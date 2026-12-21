@@ -25,6 +25,8 @@ function _edg_initialize_heat_accounting!(args, u, t_start::Float64)
         throw(ArgumentError("EDG checkpoint resume requires passage heat baselines and guidance history; this checkpoint format stores neither."))
     end
     for state in states, i in eachindex(state.heat_load_entry_j_cm2)
+        # A split run flies fewer spacecraft than the state, built for the whole constellation, holds.
+        hasproperty(u, :sc) && i > length(u.sc) && continue
         sc = _edg_control_sat_state(u, i)
         state.heat_load_entry_j_cm2[i] = hasproperty(sc, :heat_loads) ? zeros(length(sc.heat_loads)) : Float64[]
         state.heat_load_exit_j_cm2[i] = Float64[]

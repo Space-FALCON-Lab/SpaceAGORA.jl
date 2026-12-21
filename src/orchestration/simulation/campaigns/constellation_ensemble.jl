@@ -1,6 +1,7 @@
 import ..SimulationModel
 using ..SimulationModel: SimulationConfiguration, SimulationSettings, DynamicsModel, SpacecraftModel
 import ..SimulationEngine
+import LinearAlgebra
 using ..SimulationModel.SimConfig: _with_configuration, _with_fields
 using ..SimulationModel.DynamicEffectors: PlumeSurfaceInteraction
 
@@ -195,10 +196,84 @@ function _validate_ensemble_uncoupled(args::SimulationConfiguration, allow_gnc_e
     ))
 end
 
+# Whether a spacecraft with initial condition `ic` starts inside the atmosphere:
+# its osculating periapsis radius is below `boundary`, the planet's radius plus
+# the entry interface altitude, in meters. `mu` is the planet's gravitational
+# parameter (m^3/s^2). The periapsis is `h^2 / (mu (1 + e))`, valid for every
+# conic, so an orbit that is hyperbolic or parabolic is judged by the periapsis
+# it would pass. A condition that gives no periapsis (zero angular momentum, a
+# zero or non-finite state, an unknown initial-condition type) is not
+# atmospheric; this function never throws.
+function _starts_in_atmosphere(ic, mu::Real, boundary::Real)::Bool
+    periapsis = _initial_periapsis_radius(ic, mu)
+    return isfinite(periapsis) && 0 < periapsis < boundary
+end
+
+_initial_periapsis_radius(ic, mu) = NaN
+function _initial_periapsis_radius(ic::SimulationModel.InitialCondition, mu)
+    (ic.a > 0 && 0 <= ic.e < 1) || (ic.a < 0 && ic.e > 1) || return NaN
+    return ic.a * (1 - ic.e)
+end
+function _initial_periapsis_radius(ic::SimulationModel.CartesianInitialCondition, mu)
+    r, v = ic.pos, ic.vel
+    h2 = sum(abs2, LinearAlgebra.cross(r, v))
+    rnorm = sqrt(sum(abs2, r))
+    (isfinite(h2) && h2 > 0 && isfinite(rnorm) && rnorm > 0 && mu > 0) || return NaN
+    evec = ((sum(abs2, v) - mu / rnorm) .* r .- LinearAlgebra.dot(r, v) .* v) ./ mu
+    return h2 / (mu * (1 + sqrt(sum(abs2, evec))))
+end
+
+# The number of spacecraft of `args` that start inside the atmosphere.
+function _atmospheric_count(args::SimulationConfiguration)::Int
+    environment = args.environment_model
+    boundary = environment.planet.Rp_e + 1e3 * environment.EI
+    return count(sc -> _starts_in_atmosphere(sc.initial_condition, environment.planet.μ, boundary),
+                 args.dynamics_model.spacecraft)
+end
+
+# Whether `run_constellation_ensemble(args; split=:auto)` splits `args` into
+# independent members: `(split, reason)`. A configuration the split cannot
+# represent, or one that starts too few spacecraft in the atmosphere to repay
+# the per-member solves, stays one shared solve. `args` has its effector scopes
+# resolved.
+function _auto_split_decision(args::SimulationConfiguration, min_atmospheric::Integer)
+    args.interlink_model === nothing ||
+        return (false, "it has an interlink model, which couples the spacecraft")
+    isempty(args.contact_models) ||
+        return (false, "it has contact models, which couple the spacecraft")
+    isempty(args.external_propagators) ||
+        return (false, "it has externally propagated spacecraft, which are bodies of one scene")
+    any(!isempty, (args.guidance_model.guidance_effectors, args.navigation_model.navigation_effectors,
+                   args.control_model.control_effectors)) &&
+        return (false, "it has configuration-level guidance, navigation or control effectors, which may couple the spacecraft")
+    SimulationEngine._config_has_cross_satellite_coupling(args) &&
+        return (false, "an effector couples the spacecraft")
+    try
+        _validate_ensemble_uncoupled(args, false)
+    catch err
+        err isa ArgumentError || rethrow()
+        return (false, err.msg)
+    end
+    spacecraft = args.dynamics_model.spacecraft
+    length(spacecraft) > 1 || return (false, "it has one spacecraft")
+    atmospheric = _atmospheric_count(args)
+    atmospheric >= min_atmospheric ||
+        return (false, "$(atmospheric) of $(length(spacecraft)) spacecraft start in the atmosphere, fewer than min_atmospheric=$(min_atmospheric)")
+    return (true, "$(atmospheric) of $(length(spacecraft)) spacecraft start in the atmosphere, at least min_atmospheric=$(min_atmospheric)")
+end
+
+# The route tuning of an automatic split. The caller did not ask for a split, so it
+# did not prepare process workers: a member whose models need a package loaded only
+# in this process (the energy-depletion provider, SpaceAGORAEDG) fails on a fresh
+# worker. The split stays in this process, as `run_monte_carlo` does for a sample
+# function it knows nothing about, unless the caller passes its own `route_tuning`.
+_auto_split_route_tuning(route_tuning) =
+    route_tuning === nothing ? _monte_carlo_tuning(nothing, nothing) : route_tuning
+
 """
     run_constellation_ensemble(args::SimulationConfiguration; fail_fast=false,
                                allow_gnc_effectors=false, merge_results=false,
-                               run_kwargs...) -> MonteCarloResult or ConstellationEnsembleResult
+                               split=:always, min_atmospheric=4, run_kwargs...) -> MonteCarloResult or ConstellationEnsembleResult
 
 Propagate each spacecraft of a multi-satellite `SimulationConfiguration` as an
 independent single-satellite simulation, parallelized across satellites with the
@@ -295,6 +370,38 @@ plane_two = res.members[coalesce.(res.members.plane .== 2, false), :]
 res.constellation[:, [:spacecraft, :spacecraft_id, :success, :time]]
 ```
 
+# Automatic splitting
+
+`split=:auto` (opt-in; the default `split=:always` is the split described above)
+chooses between this split and one shared [`run_simulation`](@ref) of the whole
+constellation, and returns a [`ConstellationEnsembleResult`](@ref) either way,
+so it requires `merge_results=true` (otherwise an `ArgumentError`). The split
+pays when most spacecraft spend the run in the atmosphere, where a shared solve
+forces every spacecraft to the smallest step; it does not pay when most are in
+vacuum. The call keeps one shared solve when the spacecraft are coupled (an
+interlink, contact models, external propagators, configuration-level guidance,
+navigation or control effectors, a cross-satellite effector, or any other
+configuration the split refuses), when there is one spacecraft, or when fewer
+than `min_atmospheric` spacecraft start in the atmosphere, meaning an initial
+osculating periapsis radius below the planet's equatorial radius plus the entry
+interface altitude. A coupled configuration is never an error under `:auto`.
+Each decision is logged with its reason. In the one-solve case, `campaign` has
+one sample holding the run (and `elapsed_s` of every row of `constellation` is
+the whole run's), and `members` and `constellation` have the columns the split
+gives. The default `min_atmospheric=4` comes from a one-orbit Mars set of
+aerobrakers and vacuum spacecraft at 16 threads, the split on a 16-worker
+process pool: with 1 aerobraker and 63 in vacuum the shared solve took 6.0 s
+and the split 9.5 s; with 4 aerobrakers alone, 32.8 s against 16.2 s; with 8
+aerobrakers and 56 in vacuum, 50.8 s against 13.7 s. The split wins only when
+the campaign runner runs its members in parallel: in an earlier run of the same
+set whose runner ran the 4 members serially, the split lost (82.3 s against
+73.0 s). Counts of 2 and 3 are unmeasured, hence the keyword.
+`split=:never` (also with `merge_results=true`) always runs the one shared solve
+and returns it in the same form, as a baseline for `:auto`.
+An automatic split runs its members in this process, on threads, and starts no
+process workers, which would lack packages loaded only here (such as
+SpaceAGORAEDG); pass `route_tuning` to let the router choose the process pool.
+
 Remaining keyword arguments are forwarded to [`run_simulation`](@ref) (for example
 `return_solution=true`).
 """
@@ -304,10 +411,18 @@ function run_constellation_ensemble(
     fail_fast::Bool=false,
     allow_gnc_effectors::Bool=false,
     merge_results::Bool=false,
+    split::Symbol=:always,
+    min_atmospheric::Int=4,
     route_tuning::Union{Nothing, OuterRouteTuning}=nothing,
     run_kwargs...
 )
-    isempty(args.external_propagators) || throw(ArgumentError(
+    split in (:always, :auto, :never) || throw(ArgumentError(
+        "run_constellation_ensemble: split must be :always, :auto or :never; got :$(split)."))
+    split !== :always && !merge_results && throw(ArgumentError(
+        "run_constellation_ensemble with split=:$(split) requires merge_results=true, so that the split and the " *
+        "one-solve case return the same ConstellationEnsembleResult."))
+    # Under :auto and :never, external propagators keep one solve, not an error.
+    split !== :always || isempty(args.external_propagators) || throw(ArgumentError(
         "run_constellation_ensemble does not support externally propagated spacecraft (args.external_propagators): " *
         "the owned spacecraft are coupled bodies of one scene and cannot be split into independent members."))
     spacecraft = args.dynamics_model.spacecraft
@@ -317,8 +432,8 @@ function run_constellation_ensemble(
     # Scoped effectors are resolved against the whole constellation first, so the
     # checks below see the effectors themselves; each member then keeps the
     # effectors whose scope holds its position, unscoped.
+    whole = args
     args = SimulationEngine._resolve_effector_scopes(args)
-    _validate_ensemble_uncoupled(args, allow_gnc_effectors)
     # Refused here rather than by every member.
     args.simulation_settings.results_layout in (:wide, :long) || throw(ArgumentError(
         "SimulationSettings.results_layout must be :wide or :long; got :$(args.simulation_settings.results_layout)."))
@@ -330,6 +445,16 @@ function run_constellation_ensemble(
             "with return_results=true, which run_simulation refuses with return_solver_metadata=true."))
         _validate_merged_save_fields(run_kwargs)
     end
+    # The keyword checks above hold for both outcomes of :auto.
+    split === :never && return _run_constellation_one_solve(whole, run_kwargs)
+    if split === :auto
+        splits, reason = _auto_split_decision(args, min_atmospheric)
+        @info "run_constellation_ensemble split=:auto: " *
+              "$(splits ? "one solve per spacecraft" : "one shared solve") because $(reason); " *
+              "$(_atmospheric_count(args)) spacecraft start in the atmosphere, min_atmospheric=$(min_atmospheric)"
+        splits || return _run_constellation_one_solve(whole, run_kwargs)
+    end
+    _validate_ensemble_uncoupled(args, allow_gnc_effectors)
     SimulationEngine._warn_repeated_spacecraft_ids(args)
 
     member_configs = [
@@ -340,6 +465,7 @@ function run_constellation_ensemble(
     warn_removed_campaign_keywords("run_constellation_ensemble", nothing, threads)
     SimulationEngine._note_single_thread_once()
     ParallelProfiles.warn_removed_env_once()
+    split === :auto && (route_tuning = _auto_split_route_tuning(route_tuning))
     campaign = _run_constellation_members(args, member_configs, fail_fast,
                                           route_tuning, run_kwargs, merge_results)
     merge_results || return campaign

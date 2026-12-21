@@ -223,11 +223,23 @@ brackets the spacecraft's target specific energy each pass and selects the
 guidance mode subject to the configured heat and structural limits. Holds an
 [`AerobrakingEnergyDepletionConfig`](@ref) and its mutable
 [`AerobrakingEnergyDepletionState`](@ref).
+
+Declared at configuration level, it acts on every spacecraft. It can also be
+declared on each `SpacecraftModel` (its `guidance` keyword), which lets
+`run_constellation_ensemble(; split=:auto)` split the run: build one state with
+`num_sats` equal to the run's spacecraft count, and pass the same guidance and
+control pair to every spacecraft. The run binds each copy to its spacecraft
+(`spacecraft_indices`), and all copies keep sharing that one state.
 """
 struct AerobrakingEnergyDepletionGuidanceModel <: AbstractGuidanceModel
     config::AerobrakingEnergyDepletionConfig
     state::AerobrakingEnergyDepletionState
+    spacecraft_indices::Union{Nothing, Tuple{Vararg{Int}}}
 end
+
+AerobrakingEnergyDepletionGuidanceModel(config::AerobrakingEnergyDepletionConfig,
+                                        state::AerobrakingEnergyDepletionState) =
+    AerobrakingEnergyDepletionGuidanceModel(config, state, nothing)
 
 # Its prediction applies the run's gravity models (EDGServices' gravity query).
 GNCRuntime._prediction_uses_run_gravity(::AerobrakingEnergyDepletionGuidanceModel) = true

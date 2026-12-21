@@ -245,6 +245,8 @@ makedocs(
         canonical = "https://space-falcon-lab.github.io/SpaceAGORA.jl",
         assets = ["assets/favicon.ico"],
         size_threshold_warn = 150 * 2^10,
+        # The generated public API page holds every exported docstring on one page.
+        size_threshold = 256 * 2^10,
     ),
     pages = [
         "Home" => "index.md",

@@ -236,6 +236,25 @@ reads the declared scope, so a model that picks its spacecraft by an index
 field of its own, without declaring `spacecraft_scope`, reaches every member
 and is not detected; declare its scope.
 
+### Letting SpaceAGORA choose
+
+`run_constellation_ensemble(args; split=:auto, merge_results=true)` decides
+between one shared solve and one solve per spacecraft, and returns the same
+merged result either way. It keeps one shared solve when the spacecraft may
+interact (an interlink, contact models, external propagators, guidance,
+navigation or control at configuration level, or any model the split refuses),
+and when fewer than `min_atmospheric` spacecraft (default 4) start with their
+periapsis below the entry interface. Otherwise it splits, since spacecraft in
+the atmosphere hold a shared solve to their small steps. Each decision is
+logged with its reason. The split pays only when its members run in parallel. `split=:never` always
+runs the one shared solve and returns it in the same form, as a baseline.
+
+To let an aerobraking constellation split, declare the energy-depletion
+guidance and control on each spacecraft rather than at configuration level:
+build one `AerobrakingEnergyDepletionState(num_sats=n)` for the run's `n`
+spacecraft and pass the same guidance and control pair to every aerobraker's
+`guidance` and `control` keywords.
+
 ### One table for the whole ensemble
 
 Each member writes and returns its own results, in which its spacecraft is

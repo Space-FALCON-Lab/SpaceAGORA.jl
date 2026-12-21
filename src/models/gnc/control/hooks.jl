@@ -309,7 +309,9 @@ module ControlHooks
     # The energy-depletion controller holds the panels' commanded angle of attack
     # (rad), NaN before its first command.
     GNCRuntime.held_command(m::AerobrakingEnergyDepletionControlModel, spacecraft_index) =
-        1 <= spacecraft_index <= length(m.state.last_alpha_rad) ? m.state.last_alpha_rad[spacecraft_index] : nothing
+        (1 <= spacecraft_index <= length(m.state.last_alpha_rad) &&
+         (m.spacecraft_indices === nothing || spacecraft_index in m.spacecraft_indices)) ?
+            m.state.last_alpha_rad[spacecraft_index] : nothing
 
     # The burn scheduler holds a schedule: the effective window, its thrust and
     # whether the burn is on (NaN window ends when none is planned).

@@ -149,6 +149,7 @@ default_weight = { other = 1.2 }
 "unit:live_pose_loads_tests.jl" = 2.07
 "unit:mission/mission_workflow_tests.jl" = 0.36
 "unit:mission/operational_segments_tests.jl" = 1.83
+"unit:odyssey_burn_detection_tests.jl" = 0.05
 "unit:parallel/benchmark_budget_condition_tests.jl" = 0.48
 "unit:parallel/benchmark_paper_plot_columns_tests.jl" = 0.64
 "unit:parallel/benchmark_plot_columns_tests.jl" = 0.36

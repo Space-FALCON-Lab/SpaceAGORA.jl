@@ -1,6 +1,6 @@
 # Provenance: copied from SpaceAGORAMissionReconstructions, benchmarks/studies/telemetry_validation/manifests/odyssey_tolson.toml (main)
 # at commit 2c8948d.
-# Only these header lines and the stop_on_entry key were added. Paths rewritten: none (data/ paths resolve from the SpaceAGORA.jl tree root).
+# Only these header lines and the stop_on_entry key were added, and the burn orbits under [scenarios.maneuvers] since follow the NAV kernel. Paths rewritten: none (data/ paths resolve from the SpaceAGORA.jl tree root).
 
 # Benchmark of record: Mars Odyssey aerobraking reconstruction with the Tolson
 # accelerometer-derived density (the primary result of
@@ -68,7 +68,10 @@ EI_km = 250.0
 # dropped by the offset filter; 26 burns are replayed (~34 m/s summed
 # magnitude). The final entry is the kernel-measured 19.82 m/s terminal
 # walk-out raise (periapsis 115.0 -> 198.2 km by vis-viva).
-orbit_numbers = [7, 10, 12, 14, 16, 25, 32, 45, 49, 53, 66, 74, 88, 91, 99, 105, 129, 146, 179, 197, 213, 229, 241, 257, 270, 282, 295, 306, 318, 330, 336]
+# Burn orbits follow the epochs of the kernel velocity changes (see
+# odyssey_tolson_passkeyed_anchored.toml): 26, 33, 54 and 106 were one orbit
+# early and 294 one orbit late.
+orbit_numbers = [7, 10, 12, 14, 16, 26, 33, 45, 49, 54, 66, 74, 88, 91, 99, 106, 129, 146, 179, 197, 213, 229, 241, 257, 270, 282, 294, 306, 318, 330, 336]
 delta_v_mps = [-0.549, -0.549, -0.301, -0.151, -0.303, 0.145, -0.151, -0.099, -0.099, -0.2, -0.2, 0.297, -0.149, -0.149, -0.147, 0.144, 0.144, 1.0, 0.844, 0.6, 0.844, 0.6, 0.6, 1.2, 1.0, 1.2, 1.2, 1.0, 1.0, 1.2, 19.82]
 orbit_number_offset = 18
 thrust_n = 4.0

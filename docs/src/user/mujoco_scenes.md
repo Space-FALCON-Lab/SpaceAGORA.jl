@@ -12,7 +12,7 @@ spacecraft during a SpaceAGORA run.
 
 The implementation lives in the separate
 [SpaceAGORAMuJoCo.jl repository](https://github.com/Space-FALCON-Lab/SpaceAGORAMuJoCo.jl).
-Its [user guide at the recorded source revision](https://github.com/Space-FALCON-Lab/SpaceAGORAMuJoCo.jl/blob/7b5a00318f6883d7cdc7c7e7c0c18830f96ce57f/docs/user_guide.md)
+Its [user guide at the recorded source revision](https://github.com/Space-FALCON-Lab/SpaceAGORAMuJoCo.jl/blob/1e9f23f5beb929e18ecb1cdf98b5c5b8ae129308/docs/user_guide.md)
 has a complete two-spacecraft example, the same example carried into a
 SpaceAGORA configuration, and explanations of resetting, forcing and reading
 scene states. The examples are kept in the companion, next to the native code
@@ -26,8 +26,8 @@ to create a separate environment, then load `SpaceAGORA` and
 x86_64 and uses the pinned MuJoCo 3.11.0 artifact. Loading SpaceAGORA alone
 does not load the native library.
 
-For SpaceAGORA 0.7.1, use the companion source that the core checkout records,
-revision `7b5a00318f6883d7cdc7c7e7c0c18830f96ce57f`. Its package version is
+For SpaceAGORA 0.8.0, use the companion source that the core checkout records,
+revision `1e9f23f5beb929e18ecb1cdf98b5c5b8ae129308`. Its package version is
 still 0.5.0, but the existing v0.5.0 release tag predates compatibility with
 this core. From the core checkout, prepare a separate environment:
 
@@ -85,7 +85,7 @@ gravitational wrenches are held constant during each native step. Repeat a
 representative case with smaller steps and compare the positions, attitudes
 and contact response that matter to your study. Tightening the core solver
 tolerances does not reduce this stepping error. The companion's
-[architecture and validation notes](https://github.com/Space-FALCON-Lab/SpaceAGORAMuJoCo.jl/blob/7b5a00318f6883d7cdc7c7e7c0c18830f96ce57f/docs/architecture.md)
+[architecture and validation notes](https://github.com/Space-FALCON-Lab/SpaceAGORAMuJoCo.jl/blob/1e9f23f5beb929e18ecb1cdf98b5c5b8ae129308/docs/architecture.md)
 describe the measured orbital agreement and the remaining limits of the
 attitude comparisons. They support the cases tested there; they are not an
 error bound for every mechanical scene.

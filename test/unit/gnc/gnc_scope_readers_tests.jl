@@ -488,7 +488,8 @@ SpaceAGORA.initialize_control!(m::MovesCtl, u, p, t) = (m.spacecraft_index = 2; 
         moves = MovesCtl(1)
         report = C.check_control_model(moves; fixture=C.conformance_fixture(control=(moves,), spacecraft_count=2))
         check = only(c for c in report.checks if c.id === :outputs_in_scope)
-        @test check.status === :advisory_fail && occursin("for spacecraft 1", check.detail)
+        # Added in 0.7.0, so required (a hard failure) from 0.8.0 on.
+        @test check.status === :fail && occursin("for spacecraft 1", check.detail)
         # A selection the fixture cannot resolve: a report, not an exception.
         planes = TickCtl(1, SpacecraftSelection(planes=2))
         check = only(c for c in C.check_control_model(planes).checks if c.id === :outputs_in_scope)

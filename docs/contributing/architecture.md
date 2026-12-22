@@ -652,9 +652,9 @@ and compatibility entry points. `SpaceAGORA.HYPRServices` exposes the adapter
 contract; only the services and extension points it lists are supported, and
 access to arbitrary internal modules is not part of the integration API.
 
-The supported pair is SpaceAGORA 0.7.1 with HYPR 0.5.0 at the revision core
+The supported pair is SpaceAGORA 0.8.0 with HYPR 0.5.0 at the revision core
 records, through service contract 3.0.0. The HYPR `v0.5.0` tag predates the
-commit that admits core 0.7, so install the recorded revision and load
+commit that admits core 0.8, so install the recorded revision and load
 `SpaceAGORA` and `HYPR` explicitly, as the
 [RPO planner guide](../src/user/rpo_planner_pilot.md#installing-optional-hypr)
 shows. The optimizer runs on its own; configured RPO and robot-arm execution

@@ -8,7 +8,35 @@ Renamed and retired extension hooks have their own page,
 [Public API and Compatibility](../public_api_policy.md) describes the
 deprecation rules.
 
-## 0.7.1
+## 0.8.0
+
+0.8.0 changes defaults, removes settings and moves some results, so a project
+pinned to `SpaceAGORA = "0.7"` does not pick it up until you raise the bound.
+
+### Merged constellation runs choose their own split
+
+`run_constellation_ensemble(args; merge_results=true)` now defaults to
+`split=:auto`. The call keeps one shared solve when something couples the
+spacecraft, or when fewer than `min_atmospheric` (default 4) of them start with
+their periapsis below the entry interface; otherwise it solves each spacecraft
+separately, as before. A shared solve writes the whole run's results in
+`results_directory`, with no member folders, and when it fails every member is
+recorded as failed (with `fail_fast=true` the error is rethrown). Pass
+`split=:always` to keep the 0.7 behavior. Calls without `merge_results=true`
+are unchanged. See [Constellations](constellations.md).
+
+### Results move where the physical models were corrected
+
+- Each body's gravitational parameter comes from its gravity file, or else from
+  the GM kernel of the loaded ephemeris, so orbits built from the same elements
+  propagate with a slightly different GM than in 0.7.
+- The Moon's orientation kernels and body-fixed frame follow the loaded
+  planetary ephemeris instead of always using the DE421 pair.
+- The GRAM density process service applies the same vacuum and polyfit rule as
+  the in-process path, so spacecraft above the entry interface get the polyfit
+  density there too.
+
+Rerun any result you compare across the two releases.
 
 ### User callbacks read the state through `state_view`
 
@@ -19,23 +47,6 @@ no longer depends on the spacecraft count. A callback passed in
 `state_view(integrator).sc[i]`, and `u.sc[i]` in a condition with
 `state_view(u, integrator.p).sc[i]`. The view writes through to the solver's
 state. Returned solutions, `sol(t)` and model hooks still see the named state.
-
-### Retained history integrity
-
-New checkpoints record a SHA-256 checksum of the part of
-`simulation_checkpoint.interlinks.bin` that belongs to the checkpoint. Resume
-checks it before reading the history. On a mismatch the run warns and records
-history only from the resume time; the original file is kept under a
-`.before_resume_at_<t>s` name before the first replacement checkpoint is
-written. Bytes written to the file after the checkpoint are outside the
-checksum.
-
-Checkpoints written by 0.7.0 have no history checksum. Their readable history
-is still restored, with a warning, but earlier corruption cannot be detected.
-The next checkpoint adds a checksum over the retained bytes and the new
-history; it does not verify the older record after the fact. Clearing a
-checkpoint also removes the active history file, and leaves the renamed
-copies in place.
 
 ### No parallel flag; removed variables warn
 
@@ -147,6 +158,33 @@ once, and two sweeps that pin different plans no longer fall back to the
 heuristic: each pin already carries its own 5% error bound. Stores keep
 loading; the `plan_votes` and `heuristic_votes` fields are ignored and not
 written again.
+
+### The `outputs_in_scope` conformance check is required
+
+The conformance kit's `outputs_in_scope` check, added in 0.7.0, was advisory in
+0.7 and is required from 0.8.0: a control model whose output reaches a
+spacecraft outside its scope now fails its conformance report instead of
+reporting `:advisory_fail`. Declare a scope that names every spacecraft the
+model acts on, or return zeros outside it.
+
+## 0.7.1
+
+### Retained history integrity
+
+New checkpoints record a SHA-256 checksum of the part of
+`simulation_checkpoint.interlinks.bin` that belongs to the checkpoint. Resume
+checks it before reading the history. On a mismatch the run warns and records
+history only from the resume time; the original file is kept under a
+`.before_resume_at_<t>s` name before the first replacement checkpoint is
+written. Bytes written to the file after the checkpoint are outside the
+checksum.
+
+Checkpoints written by 0.7.0 have no history checksum. Their readable history
+is still restored, with a warning, but earlier corruption cannot be detected.
+The next checkpoint adds a checksum over the retained bytes and the new
+history; it does not verify the older record after the fact. Clearing a
+checkpoint also removes the active history file, and leaves the renamed
+copies in place.
 
 ### Maneuver corrections
 
@@ -402,7 +440,7 @@ loading the file without an error does not establish compatibility.
 ### Machine calibration constants are measured again
 
 Superseded: machine calibration constants are no longer used. See
-[0.7.1](#Machine-calibration-constants-are-no-longer-measured).
+[0.8.0](#Machine-calibration-constants-are-no-longer-measured).
 
 ### SpaceAGORA calls the EDG companion only through its two decisions
 
@@ -517,7 +555,7 @@ and what a resumed run refuses.
 ### Machine calibration constants are measured again
 
 Superseded: machine calibration constants are no longer used. See
-[0.7.1](#Machine-calibration-constants-are-no-longer-measured).
+[0.8.0](#Machine-calibration-constants-are-no-longer-measured).
 
 ### Interlink scheduling policies are types
 

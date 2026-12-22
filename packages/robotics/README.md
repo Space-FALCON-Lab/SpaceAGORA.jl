@@ -7,8 +7,8 @@ motion.
 
 | Package | Pinned revision | Role |
 | --- | --- | --- |
-| [HYPR.jl](https://github.com/Space-FALCON-Lab/HYPR.jl/tree/2816df11c86206cc348ec2c4f82732f958f18ad2) | `2816df11c86206cc348ec2c4f82732f958f18ad2` | Search and trajectory planning. Its SpaceAGORA extension uses the `HYPRServices` contract 3.0.0. |
-| [SpaceAGORAMuJoCo.jl](https://github.com/Space-FALCON-Lab/SpaceAGORAMuJoCo.jl/tree/7b5a00318f6883d7cdc7c7e7c0c18830f96ce57f) | `7b5a00318f6883d7cdc7c7e7c0c18830f96ce57f` | Orbital proximity scenes in MuJoCo, and spacecraft it propagates itself through the `ExternalPropagationServices` contract 2.0.0. |
+| [HYPR.jl](https://github.com/Space-FALCON-Lab/HYPR.jl/tree/0701976b440b24fef65a7a4db2d9049a8b4d6429) | `0701976b440b24fef65a7a4db2d9049a8b4d6429` | Search and trajectory planning. Its SpaceAGORA extension uses the `HYPRServices` contract 3.0.0. |
+| [SpaceAGORAMuJoCo.jl](https://github.com/Space-FALCON-Lab/SpaceAGORAMuJoCo.jl/tree/1e9f23f5beb929e18ecb1cdf98b5c5b8ae129308) | `1e9f23f5beb929e18ecb1cdf98b5c5b8ae129308` | Orbital proximity scenes in MuJoCo, and spacecraft it propagates itself through the `ExternalPropagationServices` contract 2.0.0. |
 
 ## HYPR
 

@@ -3,8 +3,8 @@
 # (MarsGRAM, 50x50 harmonics, n-body, facet SRP, aerodynamics, gravity gradient,
 # 6-DOF) without energy-depletion guidance, whose shared state cannot be split,
 # and with each spacecraft's attitude controller declared on the spacecraft, so
-# `split=:auto` is free to split. Each layout runs once as one shared solve and once
-# split, after a warm-up of both, and prints one CSV row per run. The walls show
+# `split=:auto` is free to split. Each layout runs once with each `split` mode
+# (:never, :always, :auto), after a warm-up of each, and prints one CSV row per run. The walls show
 # trends, not paper numbers: the machine must be otherwise idle, and one repeat
 # says nothing about run-to-run spread.
 #
@@ -92,14 +92,12 @@ function configuration(n_atm, n_vac)
         control_model=SM.ControlModel(control_effectors=(), control_rates=Float64[]))
 end
 
-# `shared`: a threshold no layout reaches keeps one solve; 1 splits any
-# atmospheric layout. A vacuum-only layout always stays shared under :auto, so
-# its split row uses split=:always.
-function timed(args, shared::Bool, n_atm)
-    kw = shared ? (split=:auto, min_atmospheric=typemax(Int)) :
-         n_atm == 0 ? (split=:always,) : (split=:auto, min_atmospheric=1)
+# `mode` is the `split` keyword: :never (one shared solve), :always (one solve
+# per spacecraft) or :auto (each spacecraft that reaches the atmosphere alone,
+# the rest together).
+function timed(args, mode::Symbol)
     t = @elapsed res = with_logger(NullLogger()) do
-        run_constellation_ensemble(args; merge_results=true, kw...)
+        run_constellation_ensemble(args; merge_results=true, split=mode)
     end
     c = res.constellation
     # A failed member has no rows, so no last time: name the first failure.
@@ -109,15 +107,16 @@ function timed(args, shared::Bool, n_atm)
     return t, length(res.campaign.samples), length(failed), minimum(skipmissing(c.time); init=Inf)
 end
 
+const MODES = (:never, :always, :auto)
 MM.set_gram_environment!()
 println("n_atm,n_vac,threads,arc_s,edg,mode,wall_s,samples,failed,min_end_time_s")
 for (n_atm, n_vac) in LAYOUTS
     args = configuration(n_atm, n_vac)
-    timed(args, true, n_atm); timed(args, false, n_atm)   # warm-up, not reported
-    for shared in (true, false)
-        t, samples, n_failed, ended = timed(args, shared, n_atm)
+    foreach(mode -> timed(args, mode), MODES)   # warm-up, not reported
+    for mode in MODES
+        t, samples, n_failed, ended = timed(args, mode)
         @printf("%d,%d,%d,%.0f,%s,%s,%.3f,%d,%d,%.1f\n", n_atm, n_vac, Threads.nthreads(), ARC_S, WITH_EDG,
-                shared ? "shared" : "split", t, samples, n_failed, ended)
+                mode, t, samples, n_failed, ended)
         flush(stdout)
     end
 end

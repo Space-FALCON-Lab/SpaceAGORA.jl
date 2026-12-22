@@ -74,11 +74,11 @@ end
 
 @testset "split" begin
     args = configuration(4; declared=true)
-    split, reason = SC._auto_split_decision(args, 4)
-    @test split
-    @test !SC._auto_split_decision(args, 5)[1]
-    ensemble(min_atmospheric) = run_constellation_ensemble(args; split=:auto, min_atmospheric, merge_results=true, return_results=true)
-    whole, separate = ensemble(5), ensemble(1)
+    # Every spacecraft reaches the atmosphere, so each gets its own solve.
+    groups, reason = SC._auto_split_groups(args)
+    @test groups == [[1], [2], [3], [4]]
+    whole = run_constellation_ensemble(args; split=:never, merge_results=true, return_results=true)
+    separate = run_constellation_ensemble(args; split=:auto, merge_results=true, return_results=true)
     @test length(whole.campaign.samples) == 1 && length(separate.campaign.samples) == 4
     @test separate.constellation.success == fill(true, 4)
     final(result, k) = (rows = result.members[result.members.spacecraft .== k, :];

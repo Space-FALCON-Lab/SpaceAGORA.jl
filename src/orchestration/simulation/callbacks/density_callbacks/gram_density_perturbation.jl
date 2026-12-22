@@ -1,3 +1,5 @@
+using ..SimConfig: _run_position
+
 # Opt-in GRAM perturbed density in the dynamics.
 #
 # By default SpaceAGORA flies GRAM's UNPERTURBED mean density: every native path
@@ -126,7 +128,8 @@ end
 
 # Deterministic per-pass seed inside GRAM's documented seed range (1 .. 2^24-1).
 # `sat` is the spacecraft's position in the whole run, so a split ensemble member
-# (SimulationSettings.spacecraft_position_offset) draws its shared-solve stream.
+# (SimulationSettings.spacecraft_position_offset or spacecraft_positions) draws its
+# shared-solve stream.
 # Spacecraft 1 keeps the pass-only formula, so single-spacecraft runs and
 # spacecraft 1 of any run are unchanged; spacecraft i > 1 are offset by
 # (i - 1) * 104_729 (a prime) so that they do not repeat spacecraft 1's stream.
@@ -335,7 +338,7 @@ function get_gram_density_perturbation_callback(num_sats::Int, args::SimulationC
         "SPACEAGORA_GRAM_WIND_PERTURBATION=1 needs SPACEAGORA_GRAM_DENSITY_PERTURBATION=step; got $(mode)."
     ))
     ei_m = Float64(args.environment_model.EI) * 1e3
-    position_offset = args.simulation_settings.spacecraft_position_offset
+    settings = args.simulation_settings
 
     function invalidate!(p, i::Int)
         times = p.shared_buffers.density_sample_t
@@ -349,7 +352,7 @@ function get_gram_density_perturbation_callback(num_sats::Int, args::SimulationC
         entered = in_atm && !st.in_atm_prev[i]
         entered && (st.pass_count[i] += 1)
         if entered && st.reseed && (st.mode === :step || st.mode === :pass)
-            EnvironmentModels._gram_walk_reseed!(st.walk_models[i], _gram_pass_seed(st.base_seeds[i], st.pass_count[i], i + position_offset))
+            EnvironmentModels._gram_walk_reseed!(st.walk_models[i], _gram_pass_seed(st.base_seeds[i], st.pass_count[i], _run_position(settings, i)))
             st.walk_fresh[i] = true
         end
         if st.mode === :step
@@ -436,8 +439,8 @@ function get_gram_density_perturbation_callback(num_sats::Int, args::SimulationC
                 ))
                 st.walk_models[i] = EnvironmentModels._gram_walk_clone(model)
                 st.base_seeds[i] = EnvironmentModels._gram_recipe_seed(model)
-                if i + position_offset > 1
-                    EnvironmentModels._gram_walk_reseed!(st.walk_models[i], _gram_pass_seed(st.base_seeds[i], 0, i + position_offset))
+                if _run_position(settings, i) > 1
+                    EnvironmentModels._gram_walk_reseed!(st.walk_models[i], _gram_pass_seed(st.base_seeds[i], 0, _run_position(settings, i)))
                     st.walk_fresh[i] = true
                 end
             end

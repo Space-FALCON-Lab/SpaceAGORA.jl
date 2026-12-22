@@ -89,8 +89,14 @@ end # struct FilePaths
     resume_from_checkpoint::Bool = false # Resume run from latest checkpoint if present
     articulated_live_pose_loads::Bool = false # Articulated spacecraft: aero and facet SRP per link at the live link poses, per-body gravity gradient (default off: loads act on the root body from the configured geometry)
     spacecraft_position_offset::Int = 0 # Internal, set by run_constellation_ensemble: spacecraft i of this run is spacecraft i + offset of the run it was split from, for streams seeded by run position
+    spacecraft_positions::Vector{Int} = Int[] # Internal, set by run_constellation_ensemble for a member that runs several spacecraft: spacecraft i of this run is spacecraft spacecraft_positions[i] of the run it was split from; empty means i + spacecraft_position_offset
     results_layout::Symbol = :wide # :wide (one row per saved time, `sc<i>_` columns per spacecraft) or :long (one row per spacecraft and saved time, run-wide fields in a table of their own)
 end # struct SimulationSettings
+
+# The run position, in the run a split ensemble came from, of spacecraft `i` of a
+# run with `settings`; it seeds streams that are drawn per run position.
+_run_position(settings::SimulationSettings, i::Integer)::Int =
+    isempty(settings.spacecraft_positions) ? i + settings.spacecraft_position_offset : settings.spacecraft_positions[i]
 
 # 2.6. Mission Configuration
 # i) Struct

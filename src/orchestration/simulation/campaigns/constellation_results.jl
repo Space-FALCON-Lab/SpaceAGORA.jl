@@ -27,7 +27,9 @@ What [`run_constellation_ensemble`](@ref)`(args; merge_results=true)` returns.
   reads it in place, with read-only columns; otherwise `members` is built in
   memory.
 - `constellation::DataFrame`: one row per member, in position order:
-  `spacecraft`, `spacecraft_id`, `plane`, `slot`, `member_tag` (the member's
+  `spacecraft`, `spacecraft_id`, `plane`, `slot`, `solve` (the index of the solve,
+  the sample of `campaign` or the group of an automatic split, that ran the
+  spacecraft), `member_tag` (the member's
   folder name), `success`, `error` (the error text of a failed member, `missing`
   otherwise), `elapsed_s`, `rows` (its rows in `members`) and the member's last
   row in `members` under the same names (`missing` for a member without rows).
@@ -36,6 +38,8 @@ What [`run_constellation_ensemble`](@ref)`(args; merge_results=true)` returns.
   write theirs), `constellation_members.csv` (with `save_csv`) and
   `constellation_summary.csv`, in `results_directory` beside the member
   folders. Empty otherwise.
+- `split_reason::String`: why the call ran the solves it did (see
+  [`run_constellation_ensemble`](@ref), "Automatic splitting").
 
 Each member's rows come back from its run whole and are released once merged,
 so the merge holds the members' rows about once, besides the values the members
@@ -49,6 +53,7 @@ struct ConstellationEnsembleResult{M}
     members::M
     constellation::DataFrame
     files::Vector{String}
+    split_reason::String
 end
 
 const _CONSTELLATION_IDENTITY = ("spacecraft", "spacecraft_id", "plane", "slot")
@@ -143,7 +148,8 @@ end
 # value, so the members' tables are held once: in `member_rows`, from which
 # `_write_constellation_results!` writes or appends them one at a time and
 # releases each.
-function _constellation_ensemble_result(args::SimulationConfiguration, member_configs, campaign::MonteCarloResult)
+function _constellation_ensemble_result(args::SimulationConfiguration, member_configs, campaign::MonteCarloResult,
+                                        reason::String=""; solves=nothing)
     spacecraft = args.dynamics_model.spacecraft
     count = length(spacecraft)
     slot_part(sc, part) = sc.constellation_slot === nothing ? missing : Int16(getproperty(sc.constellation_slot, part))
@@ -187,6 +193,7 @@ function _constellation_ensemble_result(args::SimulationConfiguration, member_co
         spacecraft_id=Int64[spacecraft[k].id for k in positions],
         plane=Union{Missing, Int16}[slot_part(spacecraft[k], :plane) for k in positions],
         slot=Union{Missing, Int16}[slot_part(spacecraft[k], :slot) for k in positions],
+        solve=solves === nothing ? positions : solves,
         member_tag=String[_constellation_member_tag(member_configs[k], k, count, spacecraft[k].id) for k in positions],
         results_subdirectory=destinations,
     )
@@ -197,7 +204,65 @@ function _constellation_ensemble_result(args::SimulationConfiguration, member_co
     result_campaign = MonteCarloResult(campaign.samples, campaign.elapsed_s, campaign.threads;
                                        route=campaign.route, local_slots=campaign.local_slots)
     members, files = _write_constellation_results!(args, member_rows, constellation, presence)
-    return ConstellationEnsembleResult(result_campaign, members, constellation, files)
+    return ConstellationEnsembleResult(result_campaign, members, constellation, files, reason)
+end
+
+# The members' configurations of a run whose spacecraft share one or more solves
+# (`groups`, lists of run positions): per spacecraft, its tag and results folder
+# as a split of the whole constellation names them (`sat_<index>_id_<id>`), which
+# the merged tables report as `member_tag`. A spacecraft that runs alone keeps its
+# own configuration, with whatever resume folder it found.
+function _per_spacecraft_configs(args::SimulationConfiguration, groups, member_configs)
+    spacecraft = args.dynamics_model.spacecraft
+    count = length(spacecraft)
+    configs = Any[_ensemble_member_configuration(args, sc, _ensemble_member_tag(k, count, sc.id); effectors=())
+                  for (k, sc) in enumerate(spacecraft)]
+    for (g, group) in enumerate(groups)
+        length(group) == 1 && (configs[group[1]] = member_configs[g])
+    end
+    return configs
+end
+
+# One solve of several spacecraft as the samples of its spacecraft: its long
+# spacecraft table cut by its `spacecraft` column (the spacecraft's position in
+# the solve), each beside a copy of the run-wide columns. A failed solve fails
+# every spacecraft in it.
+function _group_spacecraft_samples(sample::MonteCarloSampleResult, group)
+    sample.success || return [_with_fields(sample; index=position) for position in group]
+    outcome = sample.value
+    table = outcome.spacecraft
+    return [_with_fields(sample; index=position, value=(value=nothing,
+                spacecraft=table[table.spacecraft .== local_index, :],
+                run=outcome.run === nothing ? nothing : copy(outcome.run),
+                results_directory=outcome.results_directory))
+            for (local_index, position) in enumerate(group)]
+end
+
+# The merged result of an ensemble whose samples are the solves of `groups`
+# (sample `g` ran the spacecraft at the run positions `groups[g]`). Its
+# `members` and `constellation` have one identity per spacecraft whatever the
+# grouping; `campaign` keeps one sample per solve.
+function _constellation_groups_result(args::SimulationConfiguration, groups, member_configs,
+                                      campaign::MonteCarloResult, reason::String)
+    if all(group -> length(group) == 1, groups) && first.(groups) == eachindex(groups)
+        return _constellation_ensemble_result(args, member_configs, campaign, reason)
+    end
+    per_spacecraft = MonteCarloSampleResult[]
+    solves = Int[]
+    for sample in campaign.samples
+        group = groups[sample.index]
+        parts = length(group) == 1 ? [_with_fields(sample; index=group[1])] : _group_spacecraft_samples(sample, group)
+        append!(per_spacecraft, parts)
+        append!(solves, fill(sample.index, length(parts)))
+    end
+    order = sortperm([sample.index for sample in per_spacecraft])
+    split_result = _constellation_ensemble_result(args, _per_spacecraft_configs(args, groups, member_configs),
+        MonteCarloResult(per_spacecraft[order], campaign.elapsed_s, campaign.threads), reason; solves=solves[order])
+    # The solves' samples hold only the caller's value, which each member's merge released.
+    released = [_with_fields(sample; value=sample.success ? sample.value.value : nothing) for sample in campaign.samples]
+    return ConstellationEnsembleResult(MonteCarloResult(released, campaign.elapsed_s, campaign.threads;
+            route=campaign.route, local_slots=campaign.local_slots),
+        split_result.members, split_result.constellation, split_result.files, reason)
 end
 
 # `run_constellation_ensemble(args; split=:auto, merge_results=true)` for a
@@ -207,11 +272,12 @@ end
 # goes through the merge of the split. `campaign` has the one sample holding the
 # run; the members' `elapsed_s` is the whole run's. A failed run fails every
 # member, as a split records a failed member, unless `fail_fast` rethrows it.
-function _run_constellation_one_solve(args::SimulationConfiguration, run_kwargs, fail_fast::Bool)
+function _run_constellation_one_solve(args::SimulationConfiguration, run_kwargs, fail_fast::Bool, reason::String)
     spacecraft = args.dynamics_model.spacecraft
     count = length(spacecraft)
     member_configs = [_ensemble_member_configuration(args, sc, _ensemble_member_tag(k, count, sc.id); effectors=())
                       for (k, sc) in enumerate(spacecraft)]
+    solves = ones(Int, count)
     started = time_ns()
     outcome = try
         _constellation_member_outcome(args, run_kwargs)
@@ -222,9 +288,9 @@ function _run_constellation_one_solve(args::SimulationConfiguration, run_kwargs,
         failed(k) = MonteCarloSampleResult(index=k, seed=k, success=false, elapsed_s=elapsed_s,
                                            error=err, backtrace=backtrace)
         split_result = _constellation_ensemble_result(args, member_configs,
-            MonteCarloResult([failed(k) for k in 1:count], elapsed_s, 1))
+            MonteCarloResult([failed(k) for k in 1:count], elapsed_s, 1), reason; solves)
         return ConstellationEnsembleResult(MonteCarloResult([failed(1)], elapsed_s, 1),
-            split_result.members, split_result.constellation, split_result.files)
+            split_result.members, split_result.constellation, split_result.files, reason)
     end
     elapsed_s = (time_ns() - started) / 1e9
     table = outcome.spacecraft
@@ -233,10 +299,10 @@ function _run_constellation_one_solve(args::SimulationConfiguration, run_kwargs,
                run=outcome.run === nothing ? nothing : copy(outcome.run),
                results_directory=outcome.results_directory)) for k in 1:count]
     split_result = _constellation_ensemble_result(args, member_configs,
-        MonteCarloResult(members, elapsed_s, 1))
+        MonteCarloResult(members, elapsed_s, 1), reason; solves)
     run = MonteCarloSampleResult(index=1, seed=1, success=true, elapsed_s=elapsed_s, value=outcome.value)
     return ConstellationEnsembleResult(MonteCarloResult([run], elapsed_s, 1),
-        split_result.members, split_result.constellation, split_result.files)
+        split_result.members, split_result.constellation, split_result.files, reason)
 end
 
 # The constellation table: the members' identity and folder (`identity`), their
@@ -375,7 +441,7 @@ Nothing is run again.
   to `constellation_members.feather`, one record batch per member, and read in
   place: only one member's rows are in memory at a time.
 - `constellation` has one row per member, as the ensemble's `constellation`
-  table, and a `read_status` column: `"read"`, or why the member's rows were not
+  table (its `solve` is `missing` without a summary), and a `read_status` column: `"read"`, or why the member's rows were not
   read (`"member failed"`, `"folder missing"`, `"no results bundle"`,
   `"unfinished run"`, `"files differ from manifest"`). The members are the
   folders found and, when `constellation_summary.csv` is there, the members it
@@ -476,6 +542,7 @@ function read_constellation_results(results_directory::AbstractString; overwrite
         spacecraft_id=Int64[member[2] for member in members_list],
         plane=planes,
         slot=slots,
+        solve=Union{Missing, Int}[recorded(member[3], "solve") for member in members_list],
         member_tag=String[member[3] for member in members_list],
         results_subdirectory=String[ismissing(recorded(member[3], "results_subdirectory")) ? "." :
             recorded(member[3], "results_subdirectory") for member in members_list],

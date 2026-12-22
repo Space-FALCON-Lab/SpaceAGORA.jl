@@ -7,6 +7,7 @@ module GramDensityPerturbationCallbackTests
 using Test, SpaceAGORA, SpaceAGORA.SimulationModel, StaticArrays, Serialization
 
 const SE = SpaceAGORA.SimulationEngine
+const SM = SpaceAGORA.SimulationModel
 const SC = SpaceAGORA.SimulationCampaigns
 const CB = SpaceAGORA.SimulationModel.SimulationCallbacks
 const EM = SpaceAGORA.SimulationModel.EnvironmentModels
@@ -316,6 +317,22 @@ end
             mcb.affect!((p=p, u=SE.build_initial_conditions(config), t=3.0))
             @test st.walk_models[1].seed == shared.walk_models[2].seed
         end
+    end
+end
+
+@testset "a member running several spacecraft draws each one's parent position stream" begin
+    mktempdir() do dir
+        args = perturbation_config(dir)
+        # Spacecraft 1 and 2 of this member are spacecraft 2 and 1 of the run it came from.
+        settings = SM.SimConfig._with_fields(args.simulation_settings; spacecraft_positions=[2, 1])
+        @test [SM.SimConfig._run_position(settings, i) for i in 1:2] == [2, 1]
+        config = SM.SimConfig._with_configuration(args; simulation_settings=settings)
+        cb = perturbation_callback(config, MODE_ENV => "step")
+        p = perturbation_params(config)
+        st = install_stub_state!(cb, p, :step, joinpath(dir, "group.csv"))
+        cb.affect!((p=p, u=SE.build_initial_conditions(config), t=3.0))
+        @test st.walk_models[1].seed == CB._gram_pass_seed(1001, 1, 2)
+        @test st.walk_models[2].seed == CB._gram_pass_seed(1002, 1, 1)
     end
 end
 

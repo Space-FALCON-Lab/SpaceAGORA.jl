@@ -92,12 +92,10 @@ function configuration(n_atm, n_vac)
         control_model=SM.ControlModel(control_effectors=(), control_rates=Float64[]))
 end
 
-# `shared`: a threshold no layout reaches keeps one solve; 1 splits any
-# atmospheric layout. A vacuum-only layout always stays shared under :auto, so
-# its split row uses split=:always.
+# `shared`: one solve for the whole layout (split=:never); otherwise one solve
+# per spacecraft (split=:always). Neither depends on the automatic grouping.
 function timed(args, shared::Bool, n_atm)
-    kw = shared ? (split=:auto, min_atmospheric=typemax(Int)) :
-         n_atm == 0 ? (split=:always,) : (split=:auto, min_atmospheric=1)
+    kw = shared ? (split=:never,) : (split=:always,)
     t = @elapsed res = with_logger(NullLogger()) do
         run_constellation_ensemble(args; merge_results=true, kw...)
     end

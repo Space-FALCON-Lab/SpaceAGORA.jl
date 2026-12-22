@@ -98,6 +98,33 @@ function _persistent_pool_for(source::Symbol)::_PersistentForeachPool
     end
 end
 
+# The calling task's own share of a `caller_share` dispatch: slot 1 of `workers`.
+function _run_caller_share!(f::F, num_items::Int, workers::Int, scheduler::Symbol, chunk::Int, next_index) where {F <: Function}
+    if scheduler == :dynamic
+        @inbounds while true
+            start_idx = Threads.atomic_add!(next_index, chunk)
+            start_idx > num_items && break
+            for idx in start_idx:min(num_items, start_idx + chunk - 1)
+                f(idx)
+            end
+        end
+    else
+        @inbounds for idx in 1:workers:num_items
+            f(idx)
+        end
+    end
+    return nothing
+end
+
+# `caller_share` makes the calling task slot 1 and sends requests only to pool
+# tasks 2..workers. Measured with two ~1 ms guidance items at `-t 8`, the two
+# pool tasks nearly always ran back to back on one OS thread because the second
+# thread had not woken in time; the caller is already awake, so it takes one
+# share instead of idling on `done_channel`. The partition is unchanged (slot k
+# runs k:workers:num_items). A caller that already holds `run_lock` (an item
+# that dispatches on the same pool) runs everything serially: queueing a second
+# round would mis-count `done_channel`. Only `_callback_foreach` turns it on;
+# the RHS regions were not measured with it and keep the old dispatch.
 function _threaded_foreach_persistent!(
     pool::_PersistentForeachPool,
     num_items::Int,
@@ -105,12 +132,20 @@ function _threaded_foreach_persistent!(
     f::F;
     scheduler::Symbol=:auto,
     chunk::Int=0,
+    caller_share::Bool=false,
 ) where {F <: Function}
+    if caller_share && Base.islocked(pool.run_lock) && pool.run_lock.locked_by === current_task()
+        @inbounds for idx in 1:num_items
+            f(idx)
+        end
+        return nothing
+    end
     resolved_scheduler = _resolve_scheduler(scheduler)
     resolved_chunk = resolved_scheduler == :dynamic ? _resolve_chunk(chunk) : 1
     next_index = Threads.Atomic{Int}(1)
+    first_worker = caller_share ? 2 : 1
     lock(pool.run_lock) do
-        @inbounds for worker_id in 1:workers
+        @inbounds for worker_id in first_worker:workers
             put!(
                 pool.request_channels[worker_id],
                 (
@@ -124,7 +159,15 @@ function _threaded_foreach_persistent!(
             )
         end
         first_error = nothing
-        @inbounds for _ in 1:workers
+        if caller_share
+            try
+                _run_caller_share!(f, num_items, workers, resolved_scheduler, resolved_chunk, next_index)
+            catch err
+                first_error = Base.CapturedException(err, catch_backtrace())
+            end
+        end
+        # Never return while a worker may still be running `f`.
+        @inbounds for _ in first_worker:workers
             captured = take!(pool.done_channel)
             if !(captured === nothing) && first_error === nothing
                 first_error = captured
@@ -144,6 +187,7 @@ function threaded_foreach_persistent(
     f::F;
     scheduler::Symbol=:auto,
     chunk::Int=0,
+    caller_share::Bool=false,
 ) where {F <: Function}
     num_items <= 0 && return nothing
     workers = _thread_worker_count(num_items, allotment)
@@ -152,7 +196,7 @@ function threaded_foreach_persistent(
     end
     pool = _persistent_pool_for(source)
     Base.inferencebarrier(_threaded_foreach_persistent!)(
-        pool, num_items, workers, f; scheduler=scheduler, chunk=chunk
+        pool, num_items, workers, f; scheduler=scheduler, chunk=chunk, caller_share=caller_share
     )
     return nothing
 end
@@ -164,9 +208,10 @@ function threaded_foreach_persistent(
     allotment::Int;
     scheduler::Symbol=:auto,
     chunk::Int=0,
+    caller_share::Bool=false,
 ) where {F <: Function}
     return threaded_foreach_persistent(
-        source, num_items, allotment, f; scheduler=scheduler, chunk=chunk
+        source, num_items, allotment, f; scheduler=scheduler, chunk=chunk, caller_share=caller_share
     )
 end
 

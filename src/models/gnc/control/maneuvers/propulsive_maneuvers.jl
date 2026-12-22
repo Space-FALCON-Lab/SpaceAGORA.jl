@@ -98,6 +98,34 @@ end
     return accepted !== nothing && accepted[3] == orbit ? accepted : nothing
 end
 
+"""
+    cancel_superseded_burns!(effector, p, i, orbit, t) -> Nothing
+
+Called when a state anchor sets spacecraft `i`'s orbit counter to `orbit` at
+time `t`. The anchored state already contains every burn keyed to an earlier
+orbit, so a campaign burn from such an orbit that has not completed (waiting
+for its window or still in it) is cancelled instead of being applied a second
+time. The per-orbit latch (`consumed_command`) stays as it is, so guidance does
+not issue the burn again. Burns that completed, burns keyed to `orbit` or later
+and configured (unkeyed) burns are untouched. Other effectors do nothing.
+"""
+cancel_superseded_burns!(::Any, p, i::Int, orbit::Int, t::Float64) = nothing
+
+function cancel_superseded_burns!(model::BaseThrusterModel, p, i::Int, orbit::Int, t::Float64)
+    1 <= i <= length(model.consumed_command) || return nothing
+    accepted = model.consumed_command[i]
+    (accepted !== nothing && 1 <= accepted[3] < orbit) || return nothing
+    start_s, stop_s = _effective_burn_window(model, p, i)
+    (isfinite(start_s) && isfinite(stop_s) && stop_s > start_s && t <= stop_s + 1e-9) || return nothing
+    _trace_maneuver_event!("anchor_cancel", model, p, i, t; start_burn_s=start_s, stop_burn_s=stop_s)
+    model.start_burn_time[i] = -1.0
+    model.stop_burn_time[i] = -1.0
+    _note_schedule!(model, i)
+    _clear_burn_plan!(p, i)
+    refresh_burn!(model, p, i, t)
+    return nothing
+end
+
 @inline function _commanded_maneuver(controlModel::BaseThrusterModel, p, i::Int64)
     command = _guidance_maneuver_command(p, i)
     if command !== nothing

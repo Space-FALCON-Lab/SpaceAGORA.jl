@@ -118,6 +118,10 @@ function get_state_anchor_callback(anchors::AbstractVector{StateAnchor}; verbose
             count_before = anchor.spacecraft_index <= length(p.orbit_counter) ? p.orbit_counter[anchor.spacecraft_index] : 0
             if anchor.orbit_count !== nothing && anchor.spacecraft_index <= length(p.orbit_counter)
                 p.orbit_counter[anchor.spacecraft_index] = anchor.orbit_count
+                # The anchored state already holds the burns of earlier orbits.
+                for effector in p.args.control_model.control_effectors
+                    cancel_superseded_burns!(effector, p, anchor.spacecraft_index, anchor.orbit_count, Float64(t))
+                end
             end
             if verbose
                 dr = norm(r_before - anchor.pos_ii_m)

@@ -9,16 +9,17 @@ const GH = SM.GuidanceHooks
 const PLANET = make_no_gram_planet(:earth)
 
 function configuration(; duration=18000.0, drag=true, guidance_period=1.0, control_period=1.0,
-        directory="", resume=false, interval=2200.0, flight_scaling=true)
+        directory="", resume=false, interval=2200.0, flight_scaling=true,
+        maneuver_orbits=[1,2,3], maneuver_dvs=[2.0,2.0,-1.0], thrust=2000.0)
     sats = [(r = Link(root=true, m=100.0, ref_area=2.0);
         SpacecraftModel(joints=Joint[], links=[r], root=r, prop_mass=50.0,
             inertia_tensor=r.inertia, id=k, initial_condition=InitialCondition(
                 ra=PLANET.Rp_e+2000e3, rp=PLANET.Rp_e+(drag ? 140e3 : 400e3),
                 i=60.0, ω=20.0k, Ω=40.0k, ν=10.0+30.0k))) for k in 1:3]
     campaign = SM.AerobrakingCampaignPropulsiveManeuverGuidanceModel(
-        maneuver_orbit_number=[1,2,3], maneuver_Δv=[2.0,2.0,-1.0],
-        maneuver_flight_apoapsis_radius_m=flight_scaling ? fill(PLANET.Rp_e+2010e3,3) : Float64[])
-    scheduler = BaseThrusterModel(thrust=fill(2000.0,3), direction=zeros(3), Δv=zeros(3),
+        maneuver_orbit_number=maneuver_orbits, maneuver_Δv=maneuver_dvs,
+        maneuver_flight_apoapsis_radius_m=flight_scaling ? fill(PLANET.Rp_e+2010e3,length(maneuver_orbits)) : Float64[])
+    scheduler = BaseThrusterModel(thrust=fill(thrust,3), direction=zeros(3), Δv=zeros(3),
         start_burn_time=fill(-1.0,3), stop_burn_time=fill(-1.0,3), Isp=fill(300.0,3))
     density = drag ? SM.ExponentialAtmosphereModel(1e-9, 1.4e5, 7e3;
         temperature_k=800.0, valid_min_altitude_m=0.0, valid_max_altitude_m=2e6) : NoAtmosphereModel()
@@ -77,6 +78,59 @@ end
             end
         end
     end
+end
+
+# A state anchor carries the burns of earlier orbits in its state, so a burn
+# keyed to an earlier orbit that is still waiting for its window must not fire
+# on top of it. One burn on `burn_orbit`, anchored at `anchor_time(baseline)`.
+@testset "State anchor cancels burns of earlier orbits" begin
+    function anchored(burn_orbit, count, anchor_time)
+        config(; kwargs...) = configuration(; duration=14000.0, thrust=5.0, drag=false, guidance_period=30.0,
+            control_period=10.0, flight_scaling=false, maneuver_orbits=[burn_orbit], maneuver_dvs=[2.0], kwargs...)
+        base, base_trace = traced(config())
+        start = only(base_trace[(base_trace.event .== "burn_start") .& (base_trace.spacecraft_idx .== 1), :t_s])
+        stop = only(base_trace[(base_trace.event .== "burn_end") .& (base_trace.spacecraft_idx .== 1), :t_s])
+        t_anchor = round(anchor_time(start, stop))
+        state = vcat(SE._state_position_ii(base(t_anchor), 1), SE._state_velocity_ii(base(t_anchor), 1))
+        sol, trace = traced(config(); extra_callbacks=(get_state_anchor_callback(
+            [StateAnchor(t_anchor, 1, state; orbit_count=count)]; verbose=false),))
+        events = trace[trace.spacecraft_idx .== 1, :]
+        return (; base, sol, events, t_anchor, mass0=base.u[1].sc[1].mass)
+    end
+    fired(r) = count(==("burn_start"), r.events.event)
+    cancelled(r) = r.events[r.events.event .== "anchor_cancel", :]
+
+    # The anchor falls before the burn's window and sets the counter one or two
+    # orbits past the burn's orbit: the burn is cancelled and uses no propellant.
+    for count in (2, 3)
+        r = anchored(1, count, (start, stop) -> start - 50.0)
+        @test fired(r) == 0
+        @test cancelled(r).t_s == [r.t_anchor]
+        @test r.sol.u[end].sc[1].mass == r.mass0
+    end
+
+    # The anchor falls inside the burn: the burn stops there, so propellant is
+    # used only up to the anchor.
+    r = anchored(1, 2, (start, stop) -> (start + stop) / 2)
+    @test fired(r) == 1
+    @test cancelled(r).t_s == [r.t_anchor]
+    @test r.events[r.events.event .== "burn_end", :t_s] == [r.t_anchor]
+    @test r.mass0 > r.sol.u[end].sc[1].mass > r.base.u[end].sc[1].mass
+
+    # The anchor falls after the burn completed: nothing is cancelled and the
+    # burn's mass change is the same as without the anchor.
+    r = anchored(1, 2, (start, stop) -> stop + 100.0)
+    @test fired(r) == 1
+    @test isempty(cancelled(r))
+    @test r.sol.u[end].sc[1].mass == r.base.u[end].sc[1].mass
+    @test r.sol.u[end].sc[1].mass < r.mass0
+
+    # The anchor's count is not past the burn's orbit: the burn fires once.
+    r = anchored(2, 2, (start, stop) -> start - 50.0)
+    @test fired(r) == 1
+    @test isempty(cancelled(r))
+    @test r.sol.u[end].sc[1].mass == r.base.u[end].sc[1].mass
+    @test r.sol.u[end].sc[1].mass < r.mass0
 end
 
 @testset "Campaign latch preserves request and checkpoint contracts" begin

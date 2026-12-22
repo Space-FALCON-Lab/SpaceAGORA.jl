@@ -96,6 +96,26 @@ function _extract_extrema_series(df::DataFrame, planet, altitude_mode::Symbol)
     end
     rdot = (x .* vx .+ y .* vy .+ z .* vz) ./ r
 
+    # A replay with state anchors replaces the simulated state with a flight state
+    # mid-run. An apsis detected across that replacement mixes two trajectories, so
+    # it is kept in the series (the event index fixes the orbit label of every later
+    # event) with NaN values and left out of scoring. The replacement shows as a
+    # position step the trapezoid of the two velocities cannot explain. The 1 km
+    # floor and the 1e-4 relative term cover the output rounding and the velocity
+    # change of an impulsive burn over one step; the last term is the trapezoid
+    # error itself (dt^2/12 |dv| |v|/r), which grows quickly with coarse output.
+    jump = falses(n - 1)
+    @inbounds for i in 1:(n - 1)
+        dt = t[i + 1] - t[i]
+        dr = SVector(x[i + 1] - x[i], y[i + 1] - y[i], z[i + 1] - z[i])
+        v0 = SVector(vx[i], vy[i], vz[i])
+        v1 = SVector(vx[i + 1], vy[i + 1], vz[i + 1])
+        vmean = 1e3 * 0.5 * (speed_kmps[i] + speed_kmps[i + 1])
+        trapezoid_err = dt^2 / 12 * norm(v1 - v0) * vmean / max(r[i], r[i + 1])
+        tol = 1000.0 + 1e-4 * vmean * abs(dt) + trapezoid_err
+        jump[i] = norm(dr - 0.5 * (v0 + v1) * dt) > tol
+    end
+
     peri_t = Float64[]
     peri_alt = Float64[]
     peri_speed = Float64[]
@@ -118,14 +138,16 @@ function _extract_extrema_series(df::DataFrame, planet, altitude_mode::Symbol)
         t_evt = (1.0 - w) * t[i] + w * t[i + 1]
         alt_evt = (1.0 - w) * alt_km[i] + w * alt_km[i + 1]
         speed_evt = (1.0 - w) * speed_kmps[i] + w * speed_kmps[i + 1]
+        # Spacing is judged on the real time; only the stored values are masked.
+        t_rec = jump[i] ? NaN : t_evt
 
         if s0 < 0.0 && s1 >= 0.0
             if isempty(peri_t) || (t_evt - last_peri_t) >= min_sep_s
-                push!(peri_t, t_evt)
-                push!(peri_alt, alt_evt)
-                push!(peri_speed, speed_evt)
+                push!(peri_t, t_rec)
+                push!(peri_alt, jump[i] ? NaN : alt_evt)
+                push!(peri_speed, jump[i] ? NaN : speed_evt)
                 last_peri_t = t_evt
-            elseif alt_evt < peri_alt[end]
+            elseif alt_evt < peri_alt[end] && !jump[i]
                 peri_t[end] = t_evt
                 peri_alt[end] = alt_evt
                 peri_speed[end] = speed_evt
@@ -133,11 +155,11 @@ function _extract_extrema_series(df::DataFrame, planet, altitude_mode::Symbol)
             end
         elseif s0 > 0.0 && s1 <= 0.0
             if isempty(apo_t) || (t_evt - last_apo_t) >= min_sep_s
-                push!(apo_t, t_evt)
-                push!(apo_alt, alt_evt)
-                push!(apo_speed, speed_evt)
+                push!(apo_t, t_rec)
+                push!(apo_alt, jump[i] ? NaN : alt_evt)
+                push!(apo_speed, jump[i] ? NaN : speed_evt)
                 last_apo_t = t_evt
-            elseif alt_evt > apo_alt[end]
+            elseif alt_evt > apo_alt[end] && !jump[i]
                 apo_t[end] = t_evt
                 apo_alt[end] = alt_evt
                 apo_speed[end] = speed_evt
@@ -157,13 +179,14 @@ function _extract_extrema_series(df::DataFrame, planet, altitude_mode::Symbol)
             a2 = alt_km[i + 1]
             ti = t[i]
             vi = speed_kmps[i]
+            straddles = jump[i - 1] || jump[i]
             if a1 <= a0 && a1 < a2
                 if isempty(peri_t) || (ti - last_peri_t) >= min_sep_s
-                    push!(peri_t, ti)
-                    push!(peri_alt, a1)
-                    push!(peri_speed, vi)
+                    push!(peri_t, straddles ? NaN : ti)
+                    push!(peri_alt, straddles ? NaN : a1)
+                    push!(peri_speed, straddles ? NaN : vi)
                     last_peri_t = ti
-                elseif a1 < peri_alt[end]
+                elseif a1 < peri_alt[end] && !straddles
                     peri_t[end] = ti
                     peri_alt[end] = a1
                     peri_speed[end] = vi
@@ -171,11 +194,11 @@ function _extract_extrema_series(df::DataFrame, planet, altitude_mode::Symbol)
                 end
             elseif a1 >= a0 && a1 > a2
                 if isempty(apo_t) || (ti - last_apo_t) >= min_sep_s
-                    push!(apo_t, ti)
-                    push!(apo_alt, a1)
-                    push!(apo_speed, vi)
+                    push!(apo_t, straddles ? NaN : ti)
+                    push!(apo_alt, straddles ? NaN : a1)
+                    push!(apo_speed, straddles ? NaN : vi)
                     last_apo_t = ti
-                elseif a1 > apo_alt[end]
+                elseif a1 > apo_alt[end] && !straddles
                     apo_t[end] = ti
                     apo_alt[end] = a1
                     apo_speed[end] = vi

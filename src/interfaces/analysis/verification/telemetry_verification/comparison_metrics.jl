@@ -16,7 +16,8 @@ function _interp_linear(x::Vector{Float64}, y::Vector{Float64}, xq::Vector{Float
         x0, x1 = x[j], x[j + 1]
         y0, y1 = y[j], y[j + 1]
         w = x1 == x0 ? 0.0 : (q - x0) / (x1 - x0)
-        out[i] = y0 + w * (y1 - y0)
+        # Exact node hits return the node, so a NaN neighbor (an excluded event) does not leak into it.
+        out[i] = w == 0.0 ? y0 : w == 1.0 ? y1 : y0 + w * (y1 - y0)
     end
     return out
 end
@@ -77,6 +78,12 @@ function _apo_decay_diagnostic(
     d_sim_interp = _interp_linear(mid_sim, d_sim, mid_tele[keep])
     d_tele_kept = d_tele[keep]
     spans_kept = (tele_orbit[2:end] .- tele_orbit[1:(end - 1)])[keep]
+    # Intervals touching an excluded (NaN) simulated apoapsis carry no rate.
+    finite = isfinite.(d_sim_interp)
+    any(finite) || return _DECAY_DIAGNOSTIC_EMPTY
+    d_sim_interp = d_sim_interp[finite]
+    d_tele_kept = d_tele_kept[finite]
+    spans_kept = spans_kept[finite]
 
     ratios = Float64[]
     @inbounds for i in eachindex(d_tele_kept)
@@ -136,6 +143,7 @@ function _compare_orbit_curve(
             bias_km=Inf,
             nmae=Inf,
             nrmse=Inf,
+            n_excluded_discontinuity=0,
             _DECAY_DIAGNOSTIC_EMPTY...,
             telemetry_axis_start=telemetry_axis[1],
             telemetry_axis_end=telemetry_axis[end]
@@ -165,6 +173,7 @@ function _compare_orbit_curve(
             bias_km=Inf,
             nmae=Inf,
             nrmse=Inf,
+            n_excluded_discontinuity=0,
             _DECAY_DIAGNOSTIC_EMPTY...,
             telemetry_axis_start=telemetry_axis[1],
             telemetry_axis_end=telemetry_axis[end]
@@ -190,6 +199,17 @@ function _compare_orbit_curve(
         ))
         _interp_linear(sim_axis, sim_values, tel_axis_used)
     end
+    # NaN simulated values are apsides detected across a state replacement; they
+    # are not scored.
+    scored = .!isnan.(sim_raw_interp)
+    n_excluded = count(!, scored)
+    if n_excluded > 0
+        sim_raw_interp = sim_raw_interp[scored]
+        tel_axis_used = tel_axis_used[scored]
+        tel_values_used = tel_values_used[scored]
+        n_compared = length(tel_values_used)
+        n_compared == 0 && error("Every simulated $event event for $scenario was excluded as a state discontinuity.")
+    end
     sim_interp = sim_raw_interp .+ bias
 
     err = sim_interp .- tel_values_used
@@ -209,6 +229,7 @@ function _compare_orbit_curve(
         bias_km=mean(err),
         nmae=mean(abs_err) / tel_range,
         nrmse=sqrt(mean(err .^ 2)) / tel_range,
+        n_excluded_discontinuity=n_excluded,
         _DECAY_DIAGNOSTIC_EMPTY...,
         telemetry_axis_start=telemetry_axis[1],
         telemetry_axis_end=telemetry_axis[end]
@@ -250,6 +271,7 @@ function _compare_time_series(
             bias_km=Inf,
             nmae=Inf,
             nrmse=Inf,
+            n_excluded_discontinuity=0,
             _DECAY_DIAGNOSTIC_EMPTY...,
             telemetry_axis_start=telemetry_time[1],
             telemetry_axis_end=telemetry_time[end]
@@ -283,6 +305,7 @@ function _compare_time_series(
         bias_km=mean(err),
         nmae=mean(abs_err) / tel_range,
         nrmse=sqrt(mean(err .^ 2)) / tel_range,
+        n_excluded_discontinuity=0,
         _DECAY_DIAGNOSTIC_EMPTY...,
         telemetry_axis_start=telemetry_time[1],
         telemetry_axis_end=telemetry_time[end]

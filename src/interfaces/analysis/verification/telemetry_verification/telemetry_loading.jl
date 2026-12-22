@@ -115,7 +115,9 @@ function _extract_extrema_series(df::DataFrame, planet, altitude_mode::Symbol; a
     # of scoring. The saved row at an anchor time holds the state before the
     # replacement (the data saver runs before the anchor callback), so the replacement
     # lies in the interval [t[i], t[i+1]) and an anchor on a row masks the interval
-    # that starts at that row, not the one that ends there.
+    # that starts at that row, not the one that ends there. This relies on that
+    # callback order; if the saver ever ran after the anchor, the rule would have to
+    # mask the interval ending at the row instead.
     mixed = falses(n - 1)
     for ta in anchor_times_s
         i = searchsortedlast(t, ta)

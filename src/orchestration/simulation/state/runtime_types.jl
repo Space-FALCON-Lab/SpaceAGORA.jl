@@ -724,6 +724,7 @@ export RhsEffectorDecision, RhsExecutionPlan
         # override: the per-call decision runs as usual. A positive value is
         # returned by _density_callback_thread_decision without consulting the
         # policy, with policy_applied=false since nothing was decided per call.
+        # The lock-free caller (the GRAM isolated pool) ignores it.
         density_callback_width::Base.RefValue{Int} = Ref{Int}(0)
         rhs_env_config::Base.RefValue{Union{Nothing, RhsPlanEnvConfig}} = Ref{Union{Nothing, RhsPlanEnvConfig}}(nothing)
         callback_env_config::Base.RefValue{Union{Nothing, CallbackEnvConfig}} = Ref{Union{Nothing, CallbackEnvConfig}}(nothing)

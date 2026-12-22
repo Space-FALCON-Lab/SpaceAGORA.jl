@@ -5,6 +5,7 @@
 # these header lines were added; the relative data/ paths below resolve against the
 # SpaceAGORA.jl tree root (telemetry_verification manifest parsing), so no path edit
 # was needed.
+# Changed since the copy: the burn orbits under [scenarios.maneuvers] follow the NAV kernel.
 # MarsGRAM comparator: the Mars Odyssey campaign with the Tolson density
 # replaced by the TES Mapping Year 2 MarsGRAM climatology while retaining the
 # remainder of the benchmark-of-record configuration
@@ -54,7 +55,10 @@ orbit_altitude_mode = "true"
 EI_km = 250.0
 
 [scenarios.maneuvers]
-orbit_numbers = [7, 10, 12, 14, 16, 25, 32, 45, 49, 53, 66, 74, 88, 91, 99, 105, 129, 146, 179, 197, 213, 229, 241, 257, 270, 282, 295, 306, 318, 330, 336]
+# Burn orbits follow the epochs of the kernel velocity changes (see
+# odyssey_tolson_passkeyed_anchored.toml): 26, 33, 54 and 106 were one orbit
+# early and 294 one orbit late.
+orbit_numbers = [7, 10, 12, 14, 16, 26, 33, 45, 49, 54, 66, 74, 88, 91, 99, 106, 129, 146, 179, 197, 213, 229, 241, 257, 270, 282, 294, 306, 318, 330, 336]
 delta_v_mps = [-0.549, -0.549, -0.301, -0.151, -0.303, 0.145, -0.151, -0.099, -0.099, -0.2, -0.2, 0.297, -0.149, -0.149, -0.147, 0.144, 0.144, 1.0, 0.844, 0.6, 0.844, 0.6, 0.6, 1.2, 1.0, 1.2, 1.2, 1.0, 1.0, 1.2, 19.82]
 orbit_number_offset = 18
 thrust_n = 4.0

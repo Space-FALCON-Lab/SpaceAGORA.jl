@@ -371,7 +371,7 @@ else
         @test isequal(callback_samples("auto"), callback_samples("off"))
     end
 
-    @testset "automatic routing times serial, then the pool, then keeps the verdict" begin
+    @testset "automatic routing alternates serial and the pool, then keeps the verdict" begin
         if Threads.nthreads() > 1
             n = 4
             original, _ = pool_params(n)
@@ -389,11 +389,12 @@ else
                 # A step's sample closes at the next entry; the first two steps of
                 # each route are discarded as warm-up.
                 sol = (prob=(tspan=(0.0, 1.0e6),),)
-                for t in 0.0:20.0
+                for t in 0.0:40.0
                     cb.affect!((p=p, u=u, t=t, sol=sol))
-                    # The pool is built by its first use, so it appears only once
-                    # the five serial samples are in (entries 1-7, closed at 8).
-                    @test isempty(p.shared_buffers.gram_isolated_pool_models) == (t < 7.0)
+                    # The routes alternate in blocks of three entries (two warm-up
+                    # and one sample), and the pool is built by its first use at
+                    # entry 4, so it appears once the first serial block is in.
+                    @test isempty(p.shared_buffers.gram_isolated_pool_models) == (t < 3.0)
                 end
                 (trial,) = values(p.shared_buffers.gram_route_trials)
                 @test length.(trial.samples) == [5, 5]

@@ -17,24 +17,32 @@ const _CS_PP = SpaceAGORA.SimulationModel.ParallelPolicy
         end
     end
 
+    # With one thread or the persistent workers off, the dispatch runs serially
+    # on the caller, so there is no worker to compare against.
+    pooled = Threads.nthreads() > 1 && _CS_PP.callback_persistent_workers_enabled()
+
     @testset "caller runs item 1" begin
-        tasks = Vector{Any}(nothing, 2)
-        run(:cs_caller, 2, 2, i -> (tasks[i] = current_task()); scheduler=:static)
-        @test tasks[1] === current_task()
-        @test tasks[2] !== current_task()
+        if pooled
+            tasks = Vector{Any}(nothing, 2)
+            run(:cs_caller, 2, 2, i -> (tasks[i] = current_task()); scheduler=:static)
+            @test tasks[1] === current_task()
+            @test tasks[2] !== current_task()
+        end
     end
 
     @testset "caller error waits for workers" begin
-        done = Threads.Atomic{Bool}(false)
-        f = i -> i == 1 ? error("caller boom") : (sleep(0.05); done[] = true)
-        err = try
-            run(:cs_cerr, 2, 2, f; scheduler=:static)
-            nothing
-        catch e
-            e
+        if pooled
+            done = Threads.Atomic{Bool}(false)
+            f = i -> i == 1 ? error("caller boom") : (sleep(0.05); done[] = true)
+            err = try
+                run(:cs_cerr, 2, 2, f; scheduler=:static)
+                nothing
+            catch e
+                e
+            end
+            @test err !== nothing
+            @test done[]
         end
-        @test err !== nothing
-        @test done[]
     end
 
     @testset "worker error rethrown" begin

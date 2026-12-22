@@ -463,7 +463,7 @@ end
                 CB._gnc_tick_scope!(SpaceAGORA.update_guidance!, model, nothing, stand_in, 0.0, n, slot, in((2, 3)))
             end
         end
-        @test slot.trials[2].decision !== nothing
+        Threads.nthreads() > 1 && @test slot.trials[2].decision !== nothing   # one thread: no trial
         @test findall(>(0), model.threads) == [2, 3]
     end
 

@@ -30,18 +30,24 @@ for (tag, dir) in runs
     stored_sum = CSV.read(joinpath(dir, "telemetry_orbit_accuracy_summary.csv"), DataFrame)
     sim = Dict(ev => sort(stored[stored.event .== ev, :], :telemetry_axis) for ev in ("peri", "apo"))
     for ev in ("peri", "apo")
-        @assert sim[ev].telemetry_axis == collect(19.0:sim[ev].telemetry_axis[end])
+        @assert issubset(sim[ev].telemetry_axis, 19.0:sim[ev].telemetry_axis[end])
     end
+    # A run leaves out an apsis detected across a state replacement; score on the full orbit axis with NaN
+    # there, so the scorer excludes it instead of interpolating over the gap.
+    full = Dict(ev => begin
+            ax = collect(19.0:sim[ev].telemetry_axis[end]); v = fill(NaN, length(ax))
+            v[Int.(sim[ev].telemetry_axis .- 18)] .= sim[ev].sim_raw_interp_value_km; (axis=ax, value=v)
+        end for ev in ("peri", "apo"))
     for (refname, paths) in sort(collect(refs); by=first)
         tele = Dict(ev => TV._load_telemetry_curve(getproperty(paths, Symbol(ev)), cfg.compare_points_full) for ev in ("peri", "apo"))
         score(bias) = Dict(ev => TV._compare_orbit_curve("odyssey_tolson", ev, tele[ev].orbit, tele[ev].altitude,
-                sim[ev].sim_raw_interp_value_km; sim_axis=sim[ev].telemetry_axis,
+                full[ev].value; sim_axis=full[ev].axis,
                 bias=get(bias, ev, 0.0), mask_to_sim_span=true) for ev in ("peri", "apo"))
         raw = score(Dict{String,Float64}())
         bias = TV._estimate_event_biases([raw["peri"][2], raw["apo"][2]], cfg.calibration.bias_abs_max_km)
         fin = score(bias)
-        dec = TV._apo_decay_diagnostic(tele["apo"].orbit, tele["apo"].altitude, sim["apo"].telemetry_axis,
-                                       sim["apo"].sim_raw_interp_value_km .+ bias["apo"], burns)
+        dec = TV._apo_decay_diagnostic(tele["apo"].orbit, tele["apo"].altitude, full["apo"].axis,
+                                       full["apo"].value .+ bias["apo"], burns)
         for ev in ("peri", "apo")
             s, e = fin[ev]
             push!(summary, (tag=tag, reference=refname, event=ev, n=nrow(e),

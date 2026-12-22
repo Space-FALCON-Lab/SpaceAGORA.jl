@@ -176,6 +176,14 @@ end
     # An effector that declares its own scope names positions of the whole run, which a group cannot remap.
     own = SM.SimConfig._with_configuration(args; dynamics_model=SM.DynamicsModel(args.dynamics_model.spacecraft, (OwnScoped(),)))
     @test_throws ArgumentError SC._ensemble_group_effectors(own, [2, 4])
+    # Under :auto a group it cannot build is not an error: the run keeps one shared solve.
+    # OwnScoped names position 3, which here is in the light group [2, 3].
+    mixed = [low(1), high(2), high(3), low(4)]
+    kept = quiet(() -> run_constellation_ensemble(
+        SM.SimConfig._with_configuration(configuration(mixed);
+            dynamics_model=SM.DynamicsModel(mixed, (SM.InverseSquaredGravityModel(), OwnScoped())));
+        split=:auto, merge_results=true))
+    @test length(kept.campaign.samples) == 1 && startswith(kept.split_reason, "its spacecraft cannot be grouped")
 end
 
 @testset "an automatic split stays in this process" begin
@@ -190,6 +198,8 @@ end
     @test_throws ArgumentError run_constellation_ensemble(args; split=:sometimes, merge_results=true)
     @test_throws ArgumentError run_constellation_ensemble(args; split=:auto)
     @test_throws ArgumentError run_constellation_ensemble(args; split=:never)
+    # The removed keyword is refused, not passed on silently to run_simulation.
+    @test_throws ArgumentError run_constellation_ensemble(args; merge_results=true, min_atmospheric=4)
     # :never keeps one shared solve whatever the atmospheric count.
     forced = quiet(() -> run_constellation_ensemble(args; split=:never, merge_results=true))
     @test forced isa ConstellationEnsembleResult && length(forced.campaign.samples) == 1

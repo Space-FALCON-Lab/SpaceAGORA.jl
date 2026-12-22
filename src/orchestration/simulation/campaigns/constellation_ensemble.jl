@@ -464,7 +464,7 @@ plus the entry interface altitude; it need not start inside the atmosphere, so
 an aerobraker near apoapsis counts. The check does not see an orbit that decays
 into the atmosphere, or maneuvers into it, during the run: that spacecraft counts
 as not reaching it. The solves are one shared solve when no spacecraft reaches
-the atmosphere, one solve for the spacecraft that do plus one for the rest
+the atmosphere, one solve for each spacecraft that does plus one for the rest
 otherwise, and one solve per spacecraft when all reach it; no solve is empty.
 In a shared solve a spacecraft in the atmosphere sets the step for every
 spacecraft and its cost adds up there, while spacecraft in vacuum cost almost
@@ -474,12 +474,14 @@ Any coupling keeps the whole constellation in one shared solve, not only the
 spacecraft it links: an interlink, contact models, external propagators,
 configuration-level guidance, navigation or control effectors, a cross-satellite
 effector, any other configuration the split refuses, or a single spacecraft. A
-coupled configuration is never an error under `:auto`. Configuration-level
+coupled configuration is never an error under `:auto`, and neither is a group the
+split cannot build (see below): `:auto` then keeps one shared solve too. Configuration-level
 guidance, navigation or control keeps one solve even with
 `allow_gnc_effectors=true`; pass `split=:always` to split it. A dynamic effector
 that acts on some but not all spacecraft of a shared group keeps acting only on
 those, but an effector that declares its own `spacecraft_scope` cannot be split
-into groups and is an `ArgumentError`; wrap it in `scoped` instead.
+into groups: `:auto` keeps one shared solve, and `split=:always` refuses it with
+an `ArgumentError`; wrap it in `scoped` to let it split.
 
 The choice is logged with its reason and stored: the result's `split_reason` holds the reason, and the `constellation` table's `solve` column gives the index of
 the solve that ran each spacecraft. `campaign` has one sample per solve. A
@@ -498,6 +500,15 @@ SpaceAGORAEDG); pass `route_tuning` to let the router choose the process pool.
 Remaining keyword arguments are forwarded to [`run_simulation`](@ref) (for example
 `return_solution=true`).
 """
+# The configuration of each solve of `groups` (lists of run positions): a single
+# spacecraft runs as an ensemble member, several as a group.
+_ensemble_solve_configurations(args::SimulationConfiguration, groups) = [
+    length(group) == 1 ?
+        _ensemble_member_configuration(args, args.dynamics_model.spacecraft[group[1]], group[1],
+                                       length(args.dynamics_model.spacecraft)) :
+        _ensemble_group_configuration(args, group)
+    for group in groups]
+
 function run_constellation_ensemble(
     args::SimulationConfiguration;
     threads=nothing,
@@ -508,6 +519,10 @@ function run_constellation_ensemble(
     route_tuning::Union{Nothing, OuterRouteTuning}=nothing,
     run_kwargs...
 )
+    # min_atmospheric (removed before 0.8.0 was tagged) would otherwise pass silently to run_simulation.
+    haskey(run_kwargs, :min_atmospheric) && throw(ArgumentError(
+        "run_constellation_ensemble: min_atmospheric was removed; split=:auto now gives each spacecraft that " *
+        "reaches the atmosphere its own solve and runs the rest together."))
     split in (:always, :auto, :never) || throw(ArgumentError(
         "run_constellation_ensemble: split must be :always, :auto or :never; got :$(split)."))
     split !== :always && !merge_results && throw(ArgumentError(
@@ -541,20 +556,26 @@ function run_constellation_ensemble(
     split === :never && return _run_constellation_one_solve(whole, run_kwargs, fail_fast, "split=:never")
     groups = [[k] for k in eachindex(spacecraft)]
     reason = "split=:always, one solve per spacecraft"
+    member_configs = nothing
     if split === :auto
         groups, reason = _auto_split_groups(args)
+        if length(groups) > 1
+            try
+                member_configs = _ensemble_solve_configurations(args, groups)
+            catch err
+                # A group the split cannot build is not an error under :auto, as a coupled
+                # configuration is not: the run keeps one shared solve.
+                err isa ArgumentError || rethrow()
+                groups, reason = [collect(eachindex(spacecraft))], "its spacecraft cannot be grouped: $(err.msg)"
+            end
+        end
         @info "run_constellation_ensemble split=:auto: $(length(groups)) " *
               "$(length(groups) == 1 ? "solve" : "solves") because $(reason); groups of run positions: $(groups)"
         length(groups) == 1 && return _run_constellation_one_solve(whole, run_kwargs, fail_fast, reason)
     end
     _validate_ensemble_uncoupled(args, allow_gnc_effectors)
     SimulationEngine._warn_repeated_spacecraft_ids(args)
-
-    member_configs = [
-        length(group) == 1 ? _ensemble_member_configuration(args, spacecraft[group[1]], group[1], length(spacecraft)) :
-            _ensemble_group_configuration(args, group)
-        for group in groups
-    ]
+    member_configs === nothing && (member_configs = _ensemble_solve_configurations(args, groups))
 
     warn_removed_campaign_keywords("run_constellation_ensemble", nothing, threads)
     SimulationEngine._note_single_thread_once()

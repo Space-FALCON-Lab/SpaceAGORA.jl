@@ -48,7 +48,7 @@ end
         return ParallelPolicy.threaded_foreach_worker_spin(
             (_, i) -> i <= num_items && f(i), :rhs_harmonics_batch, padded, max(allotment, padded))
     end
-    return ParallelPolicy.threaded_foreach_persistent(f, source, num_items, allotment)
+    return ParallelPolicy.threaded_foreach_persistent(f, source, num_items, allotment; caller_share=true)
 end
 
 # The slots (pool workers and the coordinator) the pool's latest dispatch used;

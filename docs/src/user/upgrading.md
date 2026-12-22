@@ -159,6 +159,14 @@ heuristic: each pin already carries its own 5% error bound. Stores keep
 loading; the `plan_votes` and `heuristic_votes` fields are ignored and not
 written again.
 
+### The `outputs_in_scope` conformance check is required
+
+The conformance kit's `outputs_in_scope` check, added in 0.7.0, was advisory in
+0.7 and is required from 0.8.0: a control model whose output reaches a
+spacecraft outside its scope now fails its conformance report instead of
+reporting `:advisory_fail`. Declare a scope that names every spacecraft the
+model acts on, or return zeros outside it.
+
 ## 0.7.1
 
 ### Retained history integrity

@@ -75,7 +75,8 @@ function run_member(seed::Int, perturbed::Bool, orbits::Int, out_dir::String; ke
     if isfile(csv)
         df = CSV.read(csv, DataFrame)
         t = Float64.(df.time); final_t = t[end]
-        ex = TV._extract_extrema_series(df, args.environment_model.planet, cfg.orbit_altitude_mode)
+        ex = TV._extract_extrema_series(df, args.environment_model.planet, cfg.orbit_altitude_mode;
+                                     anchor_times_s=[a.elapsed_s for a in TV._scenario_state_anchors(cfg)])
         hl_col = only(filter(c -> occursin("heat_load", c), names(df)))
         hr_col = only(filter(c -> occursin("heat_rate", c), names(df)))
         hl = Float64.(df[!, hl_col]); hr = Float64.(df[!, hr_col])
@@ -89,6 +90,7 @@ function run_member(seed::Int, perturbed::Bool, orbits::Int, out_dir::String; ke
         heat_pass = fill(NaN, n_rows); peak_rate = fill(NaN, n_rows)
         for k in 1:min(n_peri, n_apo)
             a = apo_t[k]; b = k + 1 <= n_apo ? apo_t[k + 1] : t[end]
+            (isnan(a) || isnan(b)) && continue   # an apoapsis masked at a state anchor bounds no segment
             heat_pass[k] = at_time(t, hl, b) - at_time(t, hl, a)
             peak_rate[k] = maximum(hr[(t .>= a) .& (t .<= b)]; init=0.0)
         end

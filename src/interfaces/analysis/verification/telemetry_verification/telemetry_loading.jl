@@ -65,7 +65,20 @@ _j2000_to_planet_fixed_state(planet_name::String, et::Float64, r_m::SVector{3, F
     throw(ArgumentError("Missing required column for $context. Tried: $(join(candidates, ", "))"))
 end
 
-function _extract_extrema_series(df::DataFrame, planet, altitude_mode::Symbol)
+"""
+    _extract_extrema_series(df, planet, altitude_mode; anchor_times_s=Float64[])
+
+Periapsis and apoapsis series of the saved rows `df` (`time` in elapsed seconds).
+`anchor_times_s` are the elapsed times at which state anchors were applied, on the
+same axis as `df.time`. An apsis whose bracketing row interval `[t[i], t[i+1])`
+contains an anchor time is kept with NaN `altitude`, `time_s` and `speed_kmps`,
+so the event count and the orbit labels are unchanged; with no anchors nothing is
+masked. A row exactly at an anchor time holds the state before the replacement.
+The scorer drops the NaN events and counts them in `n_excluded_discontinuity`; on
+an axis that is not one event per integer orbit that count is of telemetry
+points, not of events.
+"""
+function _extract_extrema_series(df::DataFrame, planet, altitude_mode::Symbol; anchor_times_s::AbstractVector{<:Real}=Float64[])
     x = _require_column(df, ["sc1_pos_1", "sc1_position_1"], "position-x")
     y = _require_column(df, ["sc1_pos_2", "sc1_position_2"], "position-y")
     z = _require_column(df, ["sc1_pos_3", "sc1_position_3"], "position-z")
@@ -96,24 +109,17 @@ function _extract_extrema_series(df::DataFrame, planet, altitude_mode::Symbol)
     end
     rdot = (x .* vx .+ y .* vy .+ z .* vz) ./ r
 
-    # A replay with state anchors replaces the simulated state with a flight state
-    # mid-run. An apsis detected across that replacement mixes two trajectories, so
-    # it is kept in the series (the event index fixes the orbit label of every later
-    # event) with NaN values and left out of scoring. The replacement shows as a
-    # position step the trapezoid of the two velocities cannot explain. The 1 km
-    # floor and the 1e-4 relative term cover the output rounding and the velocity
-    # change of an impulsive burn over one step; the last term is the trapezoid
-    # error itself (dt^2/12 |dv| |v|/r), which grows quickly with coarse output.
-    jump = falses(n - 1)
-    @inbounds for i in 1:(n - 1)
-        dt = t[i + 1] - t[i]
-        dr = SVector(x[i + 1] - x[i], y[i + 1] - y[i], z[i + 1] - z[i])
-        v0 = SVector(vx[i], vy[i], vz[i])
-        v1 = SVector(vx[i + 1], vy[i + 1], vz[i + 1])
-        vmean = 1e3 * 0.5 * (speed_kmps[i] + speed_kmps[i + 1])
-        trapezoid_err = dt^2 / 12 * norm(v1 - v0) * vmean / max(r[i], r[i + 1])
-        tol = 1000.0 + 1e-4 * vmean * abs(dt) + trapezoid_err
-        jump[i] = norm(dr - 0.5 * (v0 + v1) * dt) > tol
+    # A state anchor replaces the simulated state mid-run. An apsis detected across
+    # that replacement mixes two trajectories, so it is kept in the series (the event
+    # index fixes the orbit label of every later event) with NaN values and left out
+    # of scoring. The saved row at an anchor time holds the state before the
+    # replacement (the data saver runs before the anchor callback), so the replacement
+    # lies in the interval [t[i], t[i+1]) and an anchor on a row masks the interval
+    # that starts at that row, not the one that ends there.
+    mixed = falses(n - 1)
+    for ta in anchor_times_s
+        i = searchsortedlast(t, ta)
+        1 <= i <= n - 1 && (mixed[i] = true)
     end
 
     peri_t = Float64[]
@@ -139,15 +145,15 @@ function _extract_extrema_series(df::DataFrame, planet, altitude_mode::Symbol)
         alt_evt = (1.0 - w) * alt_km[i] + w * alt_km[i + 1]
         speed_evt = (1.0 - w) * speed_kmps[i] + w * speed_kmps[i + 1]
         # Spacing is judged on the real time; only the stored values are masked.
-        t_rec = jump[i] ? NaN : t_evt
+        t_rec = mixed[i] ? NaN : t_evt
 
         if s0 < 0.0 && s1 >= 0.0
             if isempty(peri_t) || (t_evt - last_peri_t) >= min_sep_s
                 push!(peri_t, t_rec)
-                push!(peri_alt, jump[i] ? NaN : alt_evt)
-                push!(peri_speed, jump[i] ? NaN : speed_evt)
+                push!(peri_alt, mixed[i] ? NaN : alt_evt)
+                push!(peri_speed, mixed[i] ? NaN : speed_evt)
                 last_peri_t = t_evt
-            elseif alt_evt < peri_alt[end] && !jump[i]
+            elseif alt_evt < peri_alt[end] && !mixed[i]
                 peri_t[end] = t_evt
                 peri_alt[end] = alt_evt
                 peri_speed[end] = speed_evt
@@ -156,10 +162,10 @@ function _extract_extrema_series(df::DataFrame, planet, altitude_mode::Symbol)
         elseif s0 > 0.0 && s1 <= 0.0
             if isempty(apo_t) || (t_evt - last_apo_t) >= min_sep_s
                 push!(apo_t, t_rec)
-                push!(apo_alt, jump[i] ? NaN : alt_evt)
-                push!(apo_speed, jump[i] ? NaN : speed_evt)
+                push!(apo_alt, mixed[i] ? NaN : alt_evt)
+                push!(apo_speed, mixed[i] ? NaN : speed_evt)
                 last_apo_t = t_evt
-            elseif alt_evt > apo_alt[end] && !jump[i]
+            elseif alt_evt > apo_alt[end] && !mixed[i]
                 apo_t[end] = t_evt
                 apo_alt[end] = alt_evt
                 apo_speed[end] = speed_evt
@@ -179,7 +185,7 @@ function _extract_extrema_series(df::DataFrame, planet, altitude_mode::Symbol)
             a2 = alt_km[i + 1]
             ti = t[i]
             vi = speed_kmps[i]
-            straddles = jump[i - 1] || jump[i]
+            straddles = mixed[i - 1] || mixed[i]
             if a1 <= a0 && a1 < a2
                 if isempty(peri_t) || (ti - last_peri_t) >= min_sep_s
                     push!(peri_t, straddles ? NaN : ti)

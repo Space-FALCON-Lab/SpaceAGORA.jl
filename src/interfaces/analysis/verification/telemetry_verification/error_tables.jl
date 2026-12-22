@@ -24,7 +24,9 @@ function _orbit_rows_errors(
     max_points::Int;
     bias_by_event::Dict{String, Float64}=Dict{String, Float64}()
 )
-    extrema = _extract_extrema_series(results_df, args.environment_model.planet, cfg.orbit_altitude_mode)
+    # The anchor epochs are the elapsed times the callback lands on exactly, on the saved rows' time axis.
+    anchor_times = [a.elapsed_s for a in _scenario_state_anchors(cfg)]
+    extrema = _extract_extrema_series(results_df, args.environment_model.planet, cfg.orbit_altitude_mode; anchor_times_s=anchor_times)
     tele_peri = _load_telemetry_curve(cfg.telemetry_peri_path, max_points)
     tele_apo = _load_telemetry_curve(cfg.telemetry_apo_path, max_points)
     peri_bias = get(bias_by_event, "peri", 0.0)

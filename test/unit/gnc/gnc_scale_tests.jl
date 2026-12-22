@@ -164,6 +164,11 @@ for (T, Abstract, tick, safe) in ((:ThreadedGd, :AbstractGuidanceModel, :update_
     end
 end
 
+# Marks which positions ran. Defined here, before any test starts a pool: a pool's
+# worker tasks cannot call methods defined after they were spawned.
+const RAN = zeros(Int, 16)
+mark_ran!(i::Int) = (RAN[i] = 1; nothing)
+
 # A thread-safe guidance model whose tick costs nothing.
 struct CheapGd <: AbstractGuidanceModel
     threads::Vector{Int}
@@ -430,28 +435,35 @@ end
         @test @allocated(CB._due_positions(slot, 1:n, in((3, 7)))) == 0
     end
 
-    @testset "a tick below the threshold threads only when timing says it pays" begin
+    @testset "a tick below the threshold follows its slot's timed choice" begin
+        # Which route wins is decided by `TimedChoice` (timed_choice_tests.jl, with
+        # injected timings); timing real ticks here made the verdict depend on the
+        # load of the machine running the tests. This checks the wiring: a tick
+        # below the threshold asks its slot's trial and runs the route it hands out.
         n = 16
         stand_in = (; is_active=trues(n), shared_buffers=(; rhs_env_config=Ref{Any}(nothing)))
-        # `ticks` ticks of `model` over the spacecraft 2 and 3, each time on a fresh
-        # `due` set, in one slot: long enough for the slot's trial to decide.
-        function decided_route(model, ticks)
+        # Spacecraft 2 and 3 run once through a slot whose two-due trial already
+        # decided `route`; returns whether they ran on the pool, and who ran.
+        function run_decided(route)
             slot = SM.GNCScopeSlot("test", AllSpacecraft(), collect(1:n))
-            withenv_plan("SPACEAGORA_CONTROL_CALLBACK_THREAD_THRESHOLD" => "8", "SPACEAGORA_AUTO_THREAD_MIN_BUDGET" => "2";
-                         control=:auto) do
-                for _ in 1:ticks
-                    CB._gnc_tick_scope!(SpaceAGORA.update_guidance!, model, nothing, stand_in, 0.0, n, slot, in((2, 3)))
-                end
-            end
-            return slot.trials[2].decision      # the bucket of two due spacecraft
+            SpaceAGORA.SimulationModel.ParallelPolicy.decide!(CB._tick_trial(slot, 2), route)
+            fill!(RAN, 0)
+            pooled = CB._run_due!(mark_ran!, (trial=true, use_threads=true, allotment=2), stand_in, slot, [2, 3])
+            return pooled, findall(>(0), RAN)
         end
-        # Two ticks of 2 ms each (a sleep, so the two overlap on any thread count).
-        Threads.nthreads() > 1 && @test decided_route(ThreadedGd(n), 20) === :pool
-        # Two ticks of microseconds never repay a dispatch.
-        @test decided_route(CheapGd(n), 20) === :serial
-        # Only the due spacecraft ran, whichever route the trial handed out.
-        model = ThreadedGd(n)
-        decided_route(model, 20)
+        @test run_decided(:serial) == (false, [2, 3])
+        Threads.nthreads() > 1 && @test run_decided(:pool) == (true, [2, 3])
+        # A fresh slot hands out both routes while it times them, and only the due
+        # spacecraft run on either.
+        slot = SM.GNCScopeSlot("test", AllSpacecraft(), collect(1:n))
+        model = CheapGd(n)
+        withenv_plan("SPACEAGORA_CONTROL_CALLBACK_THREAD_THRESHOLD" => "8", "SPACEAGORA_AUTO_THREAD_MIN_BUDGET" => "2";
+                     control=:auto) do
+            for _ in 1:40
+                CB._gnc_tick_scope!(SpaceAGORA.update_guidance!, model, nothing, stand_in, 0.0, n, slot, in((2, 3)))
+            end
+        end
+        @test slot.trials[2].decision !== nothing
         @test findall(>(0), model.threads) == [2, 3]
     end
 

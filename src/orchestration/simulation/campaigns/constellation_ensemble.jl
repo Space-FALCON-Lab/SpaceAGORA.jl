@@ -346,6 +346,15 @@ end
 _auto_split_route_tuning(route_tuning) =
     route_tuning === nothing ? _monte_carlo_tuning(nothing, nothing) : route_tuning
 
+# The configuration of each solve of `groups` (lists of run positions): a single
+# spacecraft runs as an ensemble member, several as a group.
+_ensemble_solve_configurations(args::SimulationConfiguration, groups) = [
+    length(group) == 1 ?
+        _ensemble_member_configuration(args, args.dynamics_model.spacecraft[group[1]], group[1],
+                                       length(args.dynamics_model.spacecraft)) :
+        _ensemble_group_configuration(args, group)
+    for group in groups]
+
 """
     run_constellation_ensemble(args::SimulationConfiguration; fail_fast=false,
                                allow_gnc_effectors=false, merge_results=false,
@@ -480,8 +489,9 @@ guidance, navigation or control keeps one solve even with
 `allow_gnc_effectors=true`; pass `split=:always` to split it. A dynamic effector
 that acts on some but not all spacecraft of a shared group keeps acting only on
 those, but an effector that declares its own `spacecraft_scope` cannot be split
-into groups: `:auto` keeps one shared solve, and `split=:always` refuses it with
-an `ArgumentError`; wrap it in `scoped` to let it split.
+into groups, so `:auto` keeps one shared solve; wrap it in `scoped` to let it
+split. Under `split=:always` the solve of the spacecraft it names fails with an
+`ArgumentError`, since that solve has one spacecraft at position 1.
 
 The choice is logged with its reason and stored: the result's `split_reason` holds the reason, and the `constellation` table's `solve` column gives the index of
 the solve that ran each spacecraft. `campaign` has one sample per solve. A
@@ -500,15 +510,6 @@ SpaceAGORAEDG); pass `route_tuning` to let the router choose the process pool.
 Remaining keyword arguments are forwarded to [`run_simulation`](@ref) (for example
 `return_solution=true`).
 """
-# The configuration of each solve of `groups` (lists of run positions): a single
-# spacecraft runs as an ensemble member, several as a group.
-_ensemble_solve_configurations(args::SimulationConfiguration, groups) = [
-    length(group) == 1 ?
-        _ensemble_member_configuration(args, args.dynamics_model.spacecraft[group[1]], group[1],
-                                       length(args.dynamics_model.spacecraft)) :
-        _ensemble_group_configuration(args, group)
-    for group in groups]
-
 function run_constellation_ensemble(
     args::SimulationConfiguration;
     threads=nothing,

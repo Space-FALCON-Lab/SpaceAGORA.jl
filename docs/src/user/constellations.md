@@ -267,8 +267,8 @@ shared solve writes the whole run's results in `results_directory`, with no
 member folders; a solve of one spacecraft writes `sat_<index>_id_<id>`, and a
 solve of several writes `group_<first position>_n<count>`. A dynamic effector
 scoped to some spacecraft of a group keeps acting on those only; one that
-declares its own `spacecraft_scope` cannot be split into groups and is an
-error, so wrap it in `scoped`.
+declares its own `spacecraft_scope` cannot be split into groups, so `:auto`
+keeps one shared solve; wrap it in `scoped` to let it split.
 
 To let an aerobraking constellation split, declare the energy-depletion
 guidance and control on each spacecraft rather than at configuration level:

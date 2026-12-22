@@ -184,6 +184,13 @@ end
             dynamics_model=SM.DynamicsModel(mixed, (SM.InverseSquaredGravityModel(), OwnScoped())));
         split=:auto, merge_results=true))
     @test length(kept.campaign.samples) == 1 && startswith(kept.split_reason, "its spacecraft cannot be grouped")
+    # Under :always the solve of the spacecraft it names (position 3) fails: that solve has one spacecraft.
+    each = quiet(() -> run_constellation_ensemble(
+        SM.SimConfig._with_configuration(configuration(mixed);
+            dynamics_model=SM.DynamicsModel(mixed, (SM.InverseSquaredGravityModel(), OwnScoped())));
+        split=:always, merge_results=true))
+    @test each.constellation.success == [true, true, false, true]
+    @test each.campaign.samples[3].error isa ArgumentError
 end
 
 @testset "an automatic split stays in this process" begin

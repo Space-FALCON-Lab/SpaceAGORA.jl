@@ -281,7 +281,10 @@ function _gram_process_consider!(p, trial, density_model, wind::Bool, t, tspan; 
     t - first(tspan) >= _GRAM_PROCESS_PROJECTION_SPAN * (last(tspan) - first(tspan)) || return nothing
     started_width = _gram_process_started_width(recipe)
     width = started_width > 0 ? started_width : _gram_process_width()
-    remaining_s = ParallelPolicy.decided_median(trial) *
+    # The service can save at most the GRAM batch, not the whole step (the step
+    # holds the guidance tick and the RHS too), as in `_gram_trial_prepare!`.
+    batch_s = min(ParallelPolicy.decided_median(trial), p.shared_buffers.gram_serial_batch_s[])
+    remaining_s = batch_s *
         _gram_remaining_batches(t, first(tspan), last(tspan), p.shared_buffers.gram_batches_seen[])
     warm = ParallelProcess.density_workers_ready(width, recipe)
     if _gram_process_earns(remaining_s, _gram_process_startup_estimate(width, warm))

@@ -416,7 +416,12 @@ function _gram_auto_route_trial(rhos, Ts, winds, density_model, hs, lats, lons, 
     native > 0 || return nothing
     bucket = 8 * sizeof(Int) - leading_zeros(native)
     return get!(p.shared_buffers.gram_route_trials, bucket) do
-        ParallelPolicy.TimedChoice([:serial, :pool]; samples=5, warmup=2)
+        # Step costs can cycle (the Mars runs' 3 Hz guidance tick lands on every
+        # second step), so the routes alternate in blocks of random length and
+        # every step after the first of a block is a sample; a fixed block
+        # length locks onto any period that divides its cycle.
+        ParallelPolicy.TimedChoice([:serial, :pool]; samples=32, warmup=1,
+                                   block_lengths=8:24, trim=0.03, seed=bucket)
     end::ParallelPolicy.TimedChoice{Symbol}
 end
 
@@ -464,7 +469,17 @@ saving itself.
 """
 function _gram_trial_prepare!(p, trial, workers::Int, t, tspan)
     p.shared_buffers.gram_batches_seen[] += 1
-    trial.decision === nothing || return nothing
+    if trial.decision !== nothing
+        # Once the pool exists its build is paid, so a verdict that the hurdle
+        # kept from re-checks is checked again on the usual doubling wait: a
+        # verdict taken early in the run can lose over the rest of it.
+        pool = findfirst(==(:pool), trial.options)
+        if pool !== nothing && trial.recheck_at == typemax(Int) &&
+           !isnan(p.shared_buffers.gram_pool_build_s[])
+            trial.recheck_at = trial.interval ÷ 2
+        end
+        return nothing
+    end
     trial.remaining = _gram_remaining_batches(
         t, first(tspan), last(tspan), p.shared_buffers.gram_batches_seen[])
     pool = findfirst(==(:pool), trial.options)

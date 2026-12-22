@@ -35,7 +35,8 @@ function decided_trial(serial_s)
     return tc
 end
 
-stub_p(batches) = (shared_buffers=(gram_batches_seen=Ref(batches),),)
+stub_p(batches; serial_batch=Inf) = (shared_buffers=(gram_batches_seen=Ref(batches),
+    gram_serial_batch_s=Ref(serial_batch)),)
 
 function clean!()
     lock(CB._GRAM_PROCESS_LOCK) do
@@ -229,6 +230,29 @@ end
     end
 end
 
+@testset "the earned start projects the GRAM batch, not the whole step" begin
+    withenv_plan("SPACEAGORA_GRAM_PROCESS_POOL" => "auto", "SPACEAGORA_GRAM_PROCESS_POOL_WORKERS" => "2") do
+        clean!()
+        startup = CB._gram_process_startup_estimate(CB._gram_process_width(), false)
+        started = Any[]
+        start(r, w) = (push!(started, (r, w)); nothing)
+        # A 4 s decided step median holding a 1 s GRAM batch: the 3 x startup test
+        # is passed at 100 remaining steps only by the step time.
+        t_end = 100.0 + (3 * startup) / 4 + 1
+        try
+            CB._gram_process_consider!(stub_p(100), decided_trial(4.0), model(), false, 100.0,
+                                       (0.0, t_end); start)
+            @test length(started) == 1
+            empty!(started)
+            CB._gram_process_consider!(stub_p(100; serial_batch=1.0), decided_trial(4.0), model(), false,
+                                       100.0, (0.0, t_end); start)
+            @test isempty(started)
+        finally
+            clean!()
+        end
+    end
+end
+
 # ---- the in-process trial: whole-step samples, warm-up, build charge ----
 
 stub_pending_p(batches; build=NaN, serial_batch=Inf) = (shared_buffers=(gram_batches_seen=Ref(batches),
@@ -294,6 +318,22 @@ end
     end
     @test verdict(0.04) === :pool     # saves 0.06 s x 100 = 6 s
     @test verdict(0.05) === :serial   # a 50% win per step that never repays 6 s
+end
+
+@testset "a verdict kept from re-checks is re-checked once the pool is built" begin
+    function decided(build)
+        tc = PPol.TimedChoice([:serial, :pool]; samples=5, warmup=0)
+        tc.hurdle[2] = 1.0   # a pool verdict with a hurdle is exempt from re-checks
+        for _ in 1:5
+            PPol.record!(tc, :serial, 2.0)
+            PPol.record!(tc, :pool, 1.0)
+        end
+        PPol.next_option(tc)
+        CB._gram_trial_prepare!(stub_pending_p(1; build), tc, 8, 1.0, (0.0, 100.0))
+        return tc
+    end
+    @test decided(NaN).recheck_at == typemax(Int)   # not built: the build is still to be repaid
+    @test decided(2.0).recheck_at < typemax(Int)
 end
 
 end # module

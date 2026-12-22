@@ -148,6 +148,7 @@ runs:
         JULIA_PKG_PRECOMPILE_AUTO: "0"
       run: |
         set -euo pipefail
+        bash .github/scripts/ci_seed_companion_env.sh edg "$RUNNER_TEMP/spaceagora-edg-env" Manifest.toml
         julia --startup-file=no --project=@stdlib scripts/setup_edg.jl "$RUNNER_TEMP/spaceagora-edg-env"
         echo "SPACEAGORA_EDG_TEST_ENV=$RUNNER_TEMP/spaceagora-edg-env" >> "$GITHUB_ENV"
         echo "SPACEAGORA_EDG_ENV=$RUNNER_TEMP/spaceagora-edg-env" >> "$GITHUB_ENV"

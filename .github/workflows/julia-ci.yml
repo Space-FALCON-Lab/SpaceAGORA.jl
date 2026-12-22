@@ -167,11 +167,17 @@ jobs:
 
       # Aqua and the other test tools live in the test environment, not in the
       # root project. The example and CLI children the tests start run in the
-      # examples environment.
+      # examples environment. The probe and unit subprocesses load HYPR through
+      # test/helpers/load_hypr.jl, which otherwise builds a fresh environment in
+      # each of them; one built here at the test environment's versions reuses
+      # that environment's package images.
       - name: Prepare test and examples environments
         run: |
           julia --startup-file=no test/setup.jl
           julia --startup-file=no examples/setup.jl
+          bash .github/scripts/ci_seed_companion_env.sh hypr "$RUNNER_TEMP/spaceagora-hypr-env" test/Manifest.toml
+          julia --startup-file=no scripts/setup_hypr.jl "$RUNNER_TEMP/spaceagora-hypr-env"
+          echo "SPACEAGORA_HYPR_TEST_ENV=$RUNNER_TEMP/spaceagora-hypr-env" >> "$GITHUB_ENV"
 
       - name: Run test suite shard
         run: |
@@ -275,11 +281,17 @@ jobs:
 
       # Aqua and the other test tools live in the test environment, not in the
       # root project. The example and CLI children the tests start run in the
-      # examples environment.
+      # examples environment. The probe and unit subprocesses load HYPR through
+      # test/helpers/load_hypr.jl, which otherwise builds a fresh environment in
+      # each of them; one built here at the test environment's versions reuses
+      # that environment's package images.
       - name: Prepare test and examples environments
         run: |
           julia --startup-file=no test/setup.jl
           julia --startup-file=no examples/setup.jl
+          bash .github/scripts/ci_seed_companion_env.sh hypr "$RUNNER_TEMP/spaceagora-hypr-env" test/Manifest.toml
+          julia --startup-file=no scripts/setup_hypr.jl "$RUNNER_TEMP/spaceagora-hypr-env"
+          echo "SPACEAGORA_HYPR_TEST_ENV=$RUNNER_TEMP/spaceagora-hypr-env" >> "$GITHUB_ENV"
 
       - name: Run test suite shard with coverage
         run: |

@@ -498,11 +498,13 @@ end
     # heavy_only is passed unconditionally: the guard only bites when the caller
     # says the per-satellite body is light, and `:on` overrides it either way.
     # See density_model_work_is_heavy for what "light" costs here.
-    # Measured work stands in for the item threshold and the minimum budget of
-    # a model that takes no lock. Native GRAM's per-item time says nothing of
-    # the process-wide lock the threads then queue on, so it keeps the floors.
-    work = source === :density_callback_lockfree && !lock_free ?
-        _region_site(p, :density_callback).work : ParallelPolicy.NO_ITEM_WORK
+    # Measured work stands in for the item threshold and the minimum budget.
+    # Where the loop's native GRAM calls queue on one lock, the per-item time
+    # does not show it, so the site's trial also times serial
+    # (`_density_loop_shares_lock`). The isolated pool's own width is its
+    # trial's.
+    work = lock_free ? ParallelPolicy.NO_ITEM_WORK :
+        _region_site(p, :density_callback, () -> _density_loop_shares_lock(p, model)).work
     policy = ParallelPolicy.thread_policy_decision(
         num_sats, penv;
         mode=mode,
@@ -516,6 +518,22 @@ end
     )
     return (use_threads=policy.use_threads, allotment=policy.allotment, mode=mode, policy_applied=true,
         modeled=policy.modeled, budget=policy.budget)
+end
+
+# Whether the threads of the per-satellite density loop queue on one lock. They
+# do for native GRAM unless each satellite has its own instance
+# (`SPACEAGORA_GRAM_PER_SAT_INSTANCES=1`, `density_models`, picked per satellite
+# by `_density_model_for_sat`) and the lock scope is the model: the default
+# scope takes the model's `instance_lock` (SpaceAGORAGRAMSuiteExt `_gram_scoped_lock`),
+# and with one shared fallback model every satellite takes the same one. Scope
+# `global`, or a library that does not allow concurrent instances, takes the
+# process-wide lock instead.
+function _density_loop_shares_lock(p, model)::Bool
+    model isa EnvironmentModels.GRAMAtmosphereModel || return false
+    separate = p !== nothing && hasproperty(p, :shared_buffers) &&
+        hasproperty(p.shared_buffers, :density_models) && !isempty(p.shared_buffers.density_models)
+    return !(separate && EnvironmentModels._gram_lock_scope() === :model &&
+             EnvironmentModels._gram_concurrent_instances_safe(model))
 end
 
 # Whether the periodic ticks of `model` (navigation, guidance or control) for

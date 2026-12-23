@@ -609,7 +609,9 @@ function get_density_callback(num_sats::Int, effectors::Tuple, args::SimulationC
             _write_density_time_buffers!(p, num_sats, Float64(integrator.t))
         else
             use_threads = _run_region!(
-                p, :density_callback, _region_site(p, :density_callback), decision, num_sats
+                p, :density_callback,
+                _region_site(p, :density_callback, () -> _density_loop_shares_lock(p, p.args.environment_model.density_model)),
+                decision, num_sats
             ) do i
                 @inbounds update_density_sat!(i, p, u, Float64(integrator.t))
             end > 1

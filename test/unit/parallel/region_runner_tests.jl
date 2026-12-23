@@ -90,6 +90,56 @@ end
     @test CB._region_site(nothing, :region_width_test) === PP.NO_REGION_SITE
 end
 
+# Items that queue on a lock: each holds it for `ns` nanoseconds of spinning.
+function hold(l::ReentrantLock, ns::Int)
+    lock(l)
+    try
+        t0 = time_ns()
+        while time_ns() - t0 < ns
+        end
+    finally
+        unlock(l)
+    end
+    return nothing
+end
+
+# Runs `regions` regions of `n` items, each holding `lock_of(i)` for 300 us, and
+# returns the site's trial. The first regions run serial,
+# which is how a site measures its work before the model sizes it.
+function width_under_locks(lock_of, source; n=8, regions=80)
+    width_budget = min(4, Threads.nthreads())
+    PP._width_cost_cache[width_budget] = PP.WidthCost(
+        [w for w in (2, 4) if w <= width_budget], [10e3, 20e3][1:(width_budget >= 4 ? 2 : 1)],
+        [10e3, 20e3][1:(width_budget >= 4 ? 2 : 1)], 200_000)
+    site = PP.RegionSite(; keep_serial=true)
+    for r in 1:regions
+        decision = (modeled=PP.item_work_ready(site.work), use_threads=false, allotment=1, budget=width_budget)
+        CB._run_region!(nothing, source, site, decision, n) do i
+            hold(lock_of(i), 300_000)
+        end
+    end
+    return site.trials[n]
+end
+
+@testset "a site whose items queue on one lock does not pick a width that loses to serial" begin
+    if Threads.nthreads() < 4
+        @test_skip "needs julia --threads>=4"
+    else
+        # Threads waiting on the one lock gain nothing: the width the trial keeps
+        # costs no more than serial within the margin a near tie keeps the model's
+        # choice for (an exact tie is not a loss).
+        shared = ReentrantLock()
+        trial = width_under_locks(_ -> shared, :region_shared_lock_test)
+        @test trial.decision !== nothing
+        @test PP.median_of(trial, trial.decision) <= (1 + PP.TRIAL_MARGIN) * PP.median_of(trial, 1)
+        # A lock each does not queue: threading is chosen, and it is faster.
+        separate = [ReentrantLock() for _ in 1:8]
+        trial = width_under_locks(i -> separate[i], :region_separate_lock_test)
+        @test trial.decision > 1
+        @test PP.median_of(trial, trial.decision) < PP.median_of(trial, 1)
+    end
+end
+
 @testset "each callback keeps its own site" begin
     p = (; shared_buffers=(; region_sites=Dict{Symbol, Any}()))
     thermal, density = CB._region_site(p, :thermal_callback), CB._region_site(p, :density_callback)

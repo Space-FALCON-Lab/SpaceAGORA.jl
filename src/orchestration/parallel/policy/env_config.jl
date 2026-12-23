@@ -129,8 +129,8 @@ end
 
 # The minimum budget for a source that has not yet measured its per-item work.
 # A site that has (`ItemWork`) is sized by the width model and does not read
-# this (`thread_policy_decision`), except native GRAM's density callback, whose
-# threads queue on a process-wide lock that the model does not see.
+# this (`thread_policy_decision`). A site whose items may queue on a lock has
+# its trial time serial too (`RegionSite`).
 @inline function auto_thread_min_budget(source::Symbol)::Int
     default_budget = auto_thread_min_budget()
     if source == :density_callback

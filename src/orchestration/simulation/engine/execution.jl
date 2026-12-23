@@ -1418,6 +1418,9 @@ function run_simulation(
              "full $(round(t.full_ns / 1e3; digits=1))us$(t.searching ? ", searching" : ""))"
              for (k, t) in sort!(collect(p.shared_buffers.rhs_region_tuners); by=first)), " "))
     end
+    if lowercase(strip(_engine_env_get("SPACEAGORA_REGION_WIDTH_TRACE", "0"))) in ("1", "true", "yes", "on")
+        _print_region_width_trace(p)
+    end
     sbt = p.shared_buffers.spin_barrier_tuner
     _spin_barrier_finish_solve!(sbt, _spin_barrier_workload_key(p))
     if sbt.enabled &&
@@ -1519,4 +1522,21 @@ function run_simulation(
             SimulationModel.EnvironmentModels.collect_unreferenced_gram_atmospheres!()
         end
     end
+end
+
+# One line per callback site that sized its regions (`SPACEAGORA_REGION_WIDTH_TRACE`):
+# the regions it ran serial and threaded, and the width its trial settled on for
+# each item count. Control ticks are listed by the owner of each GNC model.
+function _print_region_width_trace(p)::Nothing
+    PP = SimulationModel.ParallelPolicy
+    for (name, site) in sort!(collect(p.shared_buffers.region_sites); by=first)
+        println("[SpaceAGORA] region widths, ", PP.format_region_site(name, site))
+    end
+    scopes = p.shared_buffers.gnc_scopes[]
+    scopes === nothing && return nothing
+    for group in (:navigation, :guidance, :control), slot in getfield(scopes, group)
+        slot.site[] === nothing && continue
+        println("[SpaceAGORA] region widths, ", PP.format_region_site("$(group) $(slot.owner)", slot.site[]))
+    end
+    return nothing
 end

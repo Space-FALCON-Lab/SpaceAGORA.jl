@@ -55,6 +55,7 @@ end
         started_ns = time_ns()
         _foreach_at_width(f, p, source, num_items, width)
         ParallelPolicy.record!(trial, width, (time_ns() - started_ns) * 1e-9)
+        site.regions[width > 1 ? 2 : 1] += 1
         return width
     end
     width = decision.use_threads ? decision.allotment : 1
@@ -69,12 +70,14 @@ end
         end
         ParallelPolicy.record_item_work!(work, num_items)
     end
+    work === ParallelPolicy.NO_ITEM_WORK || (site.regions[width > 1 ? 2 : 1] += 1)
     return width
 end
 
 # The site `name` keeps for this run's regions (`NO_REGION_SITE` outside a run).
-@inline function _region_site(p, name::Symbol)::ParallelPolicy.RegionSite
+# `keep_serial` is asked only when the site is made.
+@inline function _region_site(p, name::Symbol, keep_serial::F=Returns(false))::ParallelPolicy.RegionSite where {F}
     (p !== nothing && hasproperty(p, :shared_buffers) && hasproperty(p.shared_buffers, :region_sites)) ||
         return ParallelPolicy.NO_REGION_SITE
-    return get!(ParallelPolicy.RegionSite, p.shared_buffers.region_sites, name)::ParallelPolicy.RegionSite
+    return get!(() -> ParallelPolicy.RegionSite(; keep_serial=keep_serial()), p.shared_buffers.region_sites, name)::ParallelPolicy.RegionSite
 end

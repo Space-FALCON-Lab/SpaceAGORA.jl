@@ -124,7 +124,22 @@ end
     # Tiny work and 2 items: one width worth timing, so it is decided without a trial.
     one = PP.RegionSite(measured_work(1.0), Dict{Int, PP.TimedChoice{Int}}())
     @test PP.width_trial!(one, 2, BUDGET).decision == 1
+
+    # A site whose items may queue on a lock also times serial, which the model
+    # rules out for large work (it sees only per-item time).
+    locked = PP.RegionSite(measured_work(100e3), Dict{Int, PP.TimedChoice{Int}}(); keep_serial=true)
+    @test PP.width_trial!(locked, 32, BUDGET).options[[1, end]] == [7, 1]
+    @test 1 ∉ PP.width_trial!(PP.RegionSite(measured_work(100e3), Dict{Int, PP.TimedChoice{Int}}()), 32, BUDGET).options
 end
 
+@testset "the trace line names the regions run and each item count's width" begin
+    site = PP.RegionSite(measured_work(100e3), Dict{Int, PP.TimedChoice{Int}}())
+    PP.decide!(PP.width_trial!(site, 32, BUDGET), 4)
+    site.regions .= [3, 9]
+    line = PP.format_region_site("thermal_callback", site)
+    @test occursin("serial 3, threaded 9", line)
+    @test occursin("32=4", line)
+    @test occursin("work not yet measured", PP.format_region_site("x", PP.RegionSite()))
+end
 
 end # module

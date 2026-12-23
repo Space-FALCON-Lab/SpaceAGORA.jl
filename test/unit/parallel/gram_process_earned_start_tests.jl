@@ -196,15 +196,26 @@ end
             # Early steps are short: 5 batches by t = 0.5 project 1.2e4 more.
             consider(decided_trial(1.0), 5, 0.5, 1200.0)
             @test isempty(started)                                    # before 5% of the span
-            consider(PPol.TimedChoice([:serial, :pool]), 100, 100.0, 1.0e6)
+            # Past the span gate (t = 1e5 of 1e6), 100 batches at 1 s project 900 s
+            # against 30 s, so each refusal below is the rule named in its comment.
+            consider(decided_trial(1.0), 100, 1.0e5, 1.0e6)
+            @test length(started) == 1                                # control: would start
+            empty!(started)
+            clean!()
+            lock(CB._GRAM_PROCESS_LOCK) do
+                for w in 1:64
+                    CB._GRAM_PROCESS_MEASURED_S[w] = 10.0
+                end
+            end
+            consider(PPol.TimedChoice([:serial, :pool]), 100, 1.0e5, 1.0e6)
             @test isempty(started)                                    # trial undecided
             withenv("SPACEAGORA_GRAM_PROCESS_POOL" => "off") do
-                consider(decided_trial(1.0), 100, 100.0, 1.0e6)
+                consider(decided_trial(1.0), 100, 1.0e5, 1.0e6)
             end
-            @test isempty(started)
+            @test isempty(started)                                    # pool off
             PP.record_density_service_failure!(full_recipe(), "test")
-            consider(decided_trial(1.0), 100, 100.0, 1.0e6)
-            @test isempty(started)
+            consider(decided_trial(1.0), 100, 1.0e5, 1.0e6)
+            @test isempty(started)                                    # service failed earlier
         finally
             clean!()
         end

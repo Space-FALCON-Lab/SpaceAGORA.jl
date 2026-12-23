@@ -510,10 +510,12 @@ export RhsEffectorDecision, RhsExecutionPlan
         # items (see `_gram_auto_route_trial`). Typed `Any` because ParallelPolicy
         # is defined after this file.
         gram_route_trials::Dict{Int, Any} = Dict{Int, Any}()
-        # The `ParallelPolicy.RegionSite` of each callback that sizes its own
-        # threaded region from measured work (`:thermal_callback`,
-        # `:density_callback`), made on first use (`_region_site`).
-        region_sites::Dict{Symbol, Any} = Dict{Symbol, Any}()
+        # The `ParallelPolicy.RegionSite` of the thermal and of the density
+        # callback, which size their threaded regions from measured work, made on
+        # first use (`_region_site`). Typed `Any` because ParallelPolicy is
+        # defined after this file.
+        thermal_region_site::Base.RefValue{Any} = Ref{Any}(nothing)
+        density_region_site::Base.RefValue{Any} = Ref{Any}(nothing)
         # Batches the density callback has run, for projecting the run's remaining
         # GRAM time (see `_gram_process_consider!`).
         gram_batches_seen::Base.RefValue{Int} = Ref(0)

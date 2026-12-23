@@ -74,9 +74,13 @@ end
     return width
 end
 
-# The site `name` keeps for this run's regions (`NO_REGION_SITE` outside a run).
+# The site of callback `name` (`:thermal_callback` or `:density_callback`) for
+# this run's regions (`NO_REGION_SITE` outside a run).
 @inline function _region_site(p, name::Symbol)::ParallelPolicy.RegionSite
-    (p !== nothing && hasproperty(p, :shared_buffers) && hasproperty(p.shared_buffers, :region_sites)) ||
+    field = name === :thermal_callback ? :thermal_region_site : :density_region_site
+    (p !== nothing && hasproperty(p, :shared_buffers) && hasproperty(p.shared_buffers, field)) ||
         return ParallelPolicy.NO_REGION_SITE
-    return get!(ParallelPolicy.RegionSite, p.shared_buffers.region_sites, name)::ParallelPolicy.RegionSite
+    slot = getproperty(p.shared_buffers, field)
+    slot[] === nothing && (slot[] = ParallelPolicy.RegionSite())
+    return slot[]::ParallelPolicy.RegionSite
 end

@@ -1529,8 +1529,9 @@ end
 # each item count. Control ticks are listed by the owner of each GNC model.
 function _print_region_width_trace(p)::Nothing
     PP = SimulationModel.ParallelPolicy
-    for (name, site) in sort!(collect(p.shared_buffers.region_sites); by=first)
-        println("[SpaceAGORA] region widths, ", PP.format_region_site(name, site))
+    for (name, slot) in (("density_callback", p.shared_buffers.density_region_site),
+                         ("thermal_callback", p.shared_buffers.thermal_region_site))
+        slot[] === nothing || println("[SpaceAGORA] region widths, ", PP.format_region_site(name, slot[]))
     end
     scopes = p.shared_buffers.gnc_scopes[]
     scopes === nothing && return nothing

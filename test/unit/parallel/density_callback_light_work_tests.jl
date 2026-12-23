@@ -242,7 +242,7 @@ end
         withenv_plan("SPACEAGORA_DENSITY_CALLBACK_PARALLEL" => "auto", "SPACEAGORA_DENSITY_CALLBACK_THREAD_THRESHOLD" => "64") do
             before = CB._density_callback_thread_decision(p, args, N_SATS; heavy_work=true)
             @test !before.use_threads && !before.modeled            # 8 satellites, threshold 64
-            p.shared_buffers.region_sites[:density_callback] = PP.RegionSite(work, Dict{Int, PP.TimedChoice{Int}}())
+            p.shared_buffers.density_region_site[] = PP.RegionSite(work, Dict{Int, PP.TimedChoice{Int}}())
             after = CB._density_callback_thread_decision(p, args, N_SATS; heavy_work=true)
             @test after.modeled && after.use_threads && after.allotment > 1
             # The isolated pool's own width (lock_free) is not this loop's to size.

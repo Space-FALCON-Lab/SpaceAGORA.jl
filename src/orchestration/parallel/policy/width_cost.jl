@@ -77,32 +77,6 @@ look scalable.
 region_time_ns(work_ns::Real, heaviest_ns::Real, width::Integer, cost_ns::Real)::Float64 =
     max(Float64(heaviest_ns), Float64(work_ns) / width) + Float64(cost_ns)
 
-"""
-    best_width(work_ns, heaviest_ns, widths, cost) -> Int
-
-The width in `widths` with the least predicted region time, where `cost(W)`
-gives `c(W)`. A tie goes to the narrower width.
-"""
-function best_width(work_ns::Real, heaviest_ns::Real, widths, cost)::Int
-    best, best_t = 0, Inf
-    for w in sort(collect(Int, widths))
-        t = region_time_ns(work_ns, heaviest_ns, w, cost(w))
-        t < best_t && ((best, best_t) = (w, t))
-    end
-    return best
-end
-
-"""
-    cannot_win(cost_ns, best_region_ns) -> Bool
-
-Whether a width whose start-and-join cost is `cost_ns` can be skipped without a
-trial: its region time is at least `cost_ns`, so it cannot beat a region time
-of `best_region_ns` already measured (Kalinnik 2014). Needs `cost_ns` taken
-after an idle gap when regions are spaced further apart than the gap, or the
-bound is optimistic.
-"""
-cannot_win(cost_ns::Real, best_region_ns::Real)::Bool = cost_ns >= best_region_ns
-
 # Samples per width of a back-to-back region. The median of 32 is steady to a
 # few percent on a quiet machine and costs about a millisecond in all.
 const _WIDTH_COST_SAMPLES = 32

@@ -16,27 +16,6 @@ const PP = SpaceAGORA.SimulationModel.ParallelPolicy
     @test PP.region_time_ns(800.0, 700.0, 1, 0.0) == 800.0
 end
 
-@testset "best width: scales when even, stops at the heaviest item, stays serial when work is small" begin
-    cost = w -> w <= 1 ? 0.0 : 100.0 * w
-    @test PP.best_width(80_000.0, 1_000.0, [1, 2, 4, 8], cost) == 8
-    # c(W) grows with W, so the widest width is not always the best.
-    @test PP.best_width(1_200.0, 500.0, [1, 2, 4, 8], cost) == 2
-    # Heaviest item is 70% of the work: width 2 is as fast as 8 and cheaper.
-    @test PP.best_width(10_000.0, 7_000.0, [1, 2, 4, 8], cost) == 2
-    # Less work than the cheapest start-and-join.
-    @test PP.best_width(150.0, 100.0, [1, 2, 4, 8], cost) == 1
-    # Ties go to the narrower width.
-    @test PP.best_width(100.0, 100.0, [1, 2, 4], w -> 0.0) == 1
-end
-
-@testset "a width whose start-and-join cost reaches the best time cannot win" begin
-    @test PP.cannot_win(500.0, 500.0)
-    @test PP.cannot_win(900.0, 500.0)
-    @test !PP.cannot_win(499.0, 500.0)
-    # Consistent with the model: a pruned width's predicted time is never lower.
-    @test PP.region_time_ns(10_000.0, 100.0, 16, 600.0) >= 600.0
-end
-
 @testset "candidate widths and the cost lookup" begin
     @test PP.candidate_widths(1) == [1]
     @test PP.candidate_widths(2) == [1, 2]

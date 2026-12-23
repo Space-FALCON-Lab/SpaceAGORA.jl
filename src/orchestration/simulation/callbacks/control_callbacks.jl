@@ -409,7 +409,7 @@ function _periodic_control_tick!(integrator, control_model, producers, num_sats:
     _check_run_scope(slot, scope, num_sats)
     positions = _run_tick_positions(slot, scope, num_sats)
     due_positions = _due_positions(slot, positions, due)
-    decision = _gnc_tick_thread_decision(integrator.p, control_model, length(due_positions), _trial_floor(slot))
+    decision = _gnc_tick_thread_decision(integrator.p, control_model, length(due_positions); work=_slot_site(slot).work)
     started_ns = time_ns()
     pooled = _apply_control_ticks!(integrator, control_model, due_positions, period, decision, slot)
     _register_control_stops!(integrator, control_model, positions)

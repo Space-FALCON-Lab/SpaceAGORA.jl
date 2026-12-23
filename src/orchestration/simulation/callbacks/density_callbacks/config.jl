@@ -541,15 +541,13 @@ concurrency(::_simulation_model_module.AerobrakingEnergyDepletionGuidanceModel) 
 # The decision for a navigation, guidance or control tick over `num_sats`
 # spacecraft. All three share the control settings and policy source.
 #
-# A tick of at least the control threshold spacecraft threads. A shorter one
-# (down to `trial_floor`, the fewest spacecraft worth timing: 2 inside a run,
-# where the scope's slot can hold the trial) is not known to be too cheap to
-# thread: under `auto` the decision then reports `trial=true`, and the caller
-# times a serial and a pooled tick (`_run_due!`) and keeps the faster. What a
-# tick of a given model costs is only known by running it, and two EDG ticks
-# of 2.4 ms each repay a dispatch where two navigation ticks of microseconds do
-# not.
-@inline function _gnc_tick_thread_decision(p, model, num_sats::Int, trial_floor::Int=typemax(Int))
+# What a tick of a given model costs is only known by running it, and two EDG
+# ticks of 2.4 ms each repay a dispatch where two navigation ticks of
+# microseconds do not. So until the model's ticks have measured their
+# per-spacecraft work (`work`, `ParallelPolicy.ItemWork`) the control threshold
+# decides, and after it the width model does, confirmed by the model's trial
+# for this due count (`_run_region!`).
+@inline function _gnc_tick_thread_decision(p, model, num_sats::Int; work::ParallelPolicy.ItemWork=ParallelPolicy.NO_ITEM_WORK)
     env = _callback_env_config(p)
     penv = _policy_env_config(p)
     mode = env.control_parallel_mode
@@ -558,19 +556,19 @@ concurrency(::_simulation_model_module.AerobrakingEnergyDepletionGuidanceModel) 
 
     model_threadsafe = _may_thread(model, p, gnc_model_threadsafe(model))
     if !model_threadsafe && !env.control_assume_threadsafe
-        return (use_threads=false, allotment=1, mode=mode, policy_applied=false, trial=false)
+        return (use_threads=false, allotment=1, mode=mode, policy_applied=false, modeled=false, budget=1)
     end
-    threshold = env.control_thread_threshold
     policy = ParallelPolicy.thread_policy_decision(
         num_sats, penv;
         mode=mode,
-        threshold=min(threshold, trial_floor),
+        threshold=env.control_thread_threshold,
         outer_active=outer_active,
         allow_with_outer=allow_with_outer,
         source=:control_callback,
+        work=work,
     )
-    trial = policy.use_threads && mode === :auto && num_sats < threshold
-    return (use_threads=policy.use_threads, allotment=policy.allotment, mode=mode, policy_applied=true, trial=trial)
+    return (use_threads=policy.use_threads, allotment=policy.allotment, mode=mode, policy_applied=true,
+        modeled=policy.modeled, budget=policy.budget)
 end
 
 # `heavy_work` is a keyword with the same contract as the density version, and

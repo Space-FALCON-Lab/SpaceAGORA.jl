@@ -436,44 +436,63 @@ end
     end
 
     @testset "each due count has its own trial" begin
+        PP = SpaceAGORA.SimulationModel.ParallelPolicy
+        PP._width_cost_cache[7] = PP.WidthCost([2, 4, 7], [1e3, 2e3, 3e3], [1e3, 2e3, 3e3], 200_000)
         slot = SM.GNCScopeSlot("test", AllSpacecraft(), collect(1:16))
-        two, three, four = CB._tick_trial(slot, 2), CB._tick_trial(slot, 3), CB._tick_trial(slot, 4)
-        @test two !== three && three !== four            # 2 and 3 shared a power-of-two bucket before
-        @test two === CB._tick_trial(slot, 2)
-        @test sort(collect(keys(slot.trials))) == [2, 3, 4]
-        SpaceAGORA.SimulationModel.ParallelPolicy.decide!(two, :pool)
-        @test three.decision === nothing
+        site = CB._slot_site(slot)
+        @test CB._slot_site(slot) === site
+        for _ in 1:(PP.ITEM_WORK_WARMUP + PP.ITEM_WORK_SAMPLES)       # 1 ms an item: threading pays
+            fill!(PP.item_ns_scratch!(site.work, 4), 1e6)
+            PP.record_item_work!(site.work, 4)
+        end
+        two, three, four = (PP.width_trial!(site, n, 7) for n in (2, 3, 4))
+        @test two !== three && three !== four
+        @test two === PP.width_trial!(site, 2, 7)
+        @test sort(collect(keys(site.trials))) == [2, 3, 4]
+        PP.decide!(two, 1)
+        @test three.decision === nothing || length(three.options) == 1
     end
 
-    @testset "a tick below the threshold follows its slot's timed choice" begin
-        # Which route wins is decided by `TimedChoice` (timed_choice_tests.jl, with
+    @testset "a tick whose width the model chose follows its slot's trial" begin
+        # Which width wins is decided by `TimedChoice` (timed_choice_tests.jl, with
         # injected timings); timing real ticks here made the verdict depend on the
         # load of the machine running the tests. This checks the wiring: a tick
-        # below the threshold asks its slot's trial and runs the route it hands out.
+        # the model sized asks its slot's trial and runs the width it hands out.
+        PP = SpaceAGORA.SimulationModel.ParallelPolicy
         n = 16
         stand_in = (; is_active=trues(n), shared_buffers=(; rhs_env_config=Ref{Any}(nothing)))
-        # Spacecraft 2 and 3 run once through a slot whose two-due trial already
-        # decided `route`; returns whether they ran on the pool, and who ran.
-        function run_decided(route)
+        PP._width_cost_cache[7] = PP.WidthCost([2, 4, 7], [1e3, 2e3, 3e3], [1e3, 2e3, 3e3], 200_000)
+        function measured_slot()
             slot = SM.GNCScopeSlot("test", AllSpacecraft(), collect(1:n))
-            SpaceAGORA.SimulationModel.ParallelPolicy.decide!(CB._tick_trial(slot, 2), route)
+            work = CB._slot_site(slot).work
+            for _ in 1:(PP.ITEM_WORK_WARMUP + PP.ITEM_WORK_SAMPLES)
+                fill!(PP.item_ns_scratch!(work, 2), 1e6)
+                PP.record_item_work!(work, 2)
+            end
+            return slot
+        end
+        # Spacecraft 2 and 3 run once through a slot whose two-due trial already
+        # decided `width`; returns whether they ran on the pool, and who ran.
+        function run_decided(width)
+            slot = measured_slot()
+            PP.decide!(PP.width_trial!(CB._slot_site(slot), 2, 7), width)
             fill!(RAN, 0)
-            pooled = CB._run_due!(mark_ran!, (trial=true, use_threads=true, allotment=2), stand_in, slot, [2, 3])
+            pooled = CB._run_due!(mark_ran!, (modeled=true, budget=7, use_threads=true, allotment=2), stand_in, slot, [2, 3])
             return pooled, findall(>(0), RAN)
         end
-        @test run_decided(:serial) == (false, [2, 3])
-        Threads.nthreads() > 1 && @test run_decided(:pool) == (true, [2, 3])
-        # A fresh slot hands out both routes while it times them, and only the due
-        # spacecraft run on either.
+        @test run_decided(1) == (false, [2, 3])
+        Threads.nthreads() > 1 && @test run_decided(2) == (true, [2, 3])
+        # Before the slot has measured its ticks the control threshold decides, and
+        # each spacecraft times itself; once it has, the slot sizes the ticks itself.
         slot = SM.GNCScopeSlot("test", AllSpacecraft(), collect(1:n))
         model = CheapGd(n)
         withenv_plan("SPACEAGORA_CONTROL_CALLBACK_THREAD_THRESHOLD" => "8", "SPACEAGORA_AUTO_THREAD_MIN_BUDGET" => "2";
                      control=:auto) do
-            for _ in 1:40
+            for _ in 1:(PP.ITEM_WORK_WARMUP + PP.ITEM_WORK_SAMPLES + 3)
                 CB._gnc_tick_scope!(SpaceAGORA.update_guidance!, model, nothing, stand_in, 0.0, n, slot, in((2, 3)))
             end
         end
-        Threads.nthreads() > 1 && @test slot.trials[2].decision !== nothing   # one thread: no trial
+        @test PP.item_work_ready(CB._slot_site(slot).work)
         @test findall(>(0), model.threads) == [2, 3]
     end
 

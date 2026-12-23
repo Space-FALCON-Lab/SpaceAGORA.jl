@@ -41,7 +41,9 @@ by the same rule. A re-trial that changes the decision restarts the wait at
 `RECHECK_CUTOFF` times the incumbent's is dropped from it. Worst case, with `n`
 options, `q` re-trial samples and `w = warmup + 1`: a re-trial costs `q * w`
 uses on each losing option (defaults `samples=5, warmup=2`, two options: 9
-uses), so the fraction of uses on a losing route is at most
+uses; with random blocks, as for GRAM with blocks `8:24` and `warmup=1`, a
+re-check spends about 17 to 24 uses on the losing route, 25% to 37% of the
+first 64-use interval), so the fraction of uses on a losing route is at most
 `q * w / RECHECK_FIRST_USES` (9/64, 14%) in the first interval, halving with
 each later one (7%, 3.5%, ...) while the decision holds. A route slower than
 the cutoff costs one block (`w` uses) per re-trial. No re-check follows

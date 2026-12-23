@@ -322,36 +322,23 @@ end
     @test long.hurdle[2] ≈ 3 * 0.05 * 8
 end
 
-@testset "a built pool charges its measured build to the verdict" begin
-    # Built in 2 s: the pool must save 6 s over the remaining 100 steps, 0.06 s each.
-    function verdict(pool_step)
+@testset "a built pool is charged no hurdle: its build is already paid" begin
+    # Built in 2 s. A 50% win per step cannot repay a 6 s charge over about 1
+    # remaining step, but the build is sunk, so the pool keeps it.
+    function verdict(t)
         tc = PPol.TimedChoice([:serial, :pool]; samples=5, warmup=0)
         p = stub_pending_p(100; build=2.0)
-        CB._gram_trial_prepare!(p, tc, 8, 100.0, (0.0, 200.0))
+        CB._gram_trial_prepare!(p, tc, 8, t, (0.0, 100.0))
         for _ in 1:5
             PPol.record!(tc, :serial, 0.10)
-            PPol.record!(tc, :pool, pool_step)
+            PPol.record!(tc, :pool, 0.05)
         end
-        return PPol.next_option(tc)
+        return tc, PPol.next_option(tc)
     end
-    @test verdict(0.04) === :pool     # saves 0.06 s x 100 = 6 s
-    @test verdict(0.05) === :serial   # a 50% win per step that never repays 6 s
-end
-
-@testset "a verdict kept from re-checks is re-checked once the pool is built" begin
-    function decided(build)
-        tc = PPol.TimedChoice([:serial, :pool]; samples=5, warmup=0)
-        tc.hurdle[2] = 1.0   # a pool verdict with a hurdle is exempt from re-checks
-        for _ in 1:5
-            PPol.record!(tc, :serial, 2.0)
-            PPol.record!(tc, :pool, 1.0)
-        end
-        PPol.next_option(tc)
-        CB._gram_trial_prepare!(stub_pending_p(1; build), tc, 8, 1.0, (0.0, 100.0))
-        return tc
-    end
-    @test decided(NaN).recheck_at == typemax(Int)   # not built: the build is still to be repaid
-    @test decided(2.0).recheck_at < typemax(Int)
+    tc, route = verdict(99.0)   # about 1 step remains
+    @test tc.hurdle[2] == 0.0
+    @test route === :pool
+    @test tc.recheck_at < typemax(Int)   # re-checks on the doubling schedule
 end
 
 end # module

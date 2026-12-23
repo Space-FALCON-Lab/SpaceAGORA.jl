@@ -459,7 +459,8 @@ end
     _gram_trial_prepare!(p, trial, workers, t, tspan)
 
 Before the trial hands out a route: count the batch, project the remaining
-batches, and charge the pool's build to its hurdle. If serial for the rest of
+batches, and charge the pool's build to its hurdle while the pool is unbuilt
+(a built pool's hurdle is zero, so re-checks see only the saving). If serial for the rest of
 the run costs less than 3 builds (the earn factor of the process service's
 start), the pool is not worth trying and the trial ends on serial.
 
@@ -469,24 +470,17 @@ saving itself.
 """
 function _gram_trial_prepare!(p, trial, workers::Int, t, tspan)
     p.shared_buffers.gram_batches_seen[] += 1
-    if trial.decision !== nothing
-        # Once the pool exists its build is paid, so a verdict that the hurdle
-        # kept from re-checks is checked again on the usual doubling wait: a
-        # verdict taken early in the run can lose over the rest of it.
-        pool = findfirst(==(:pool), trial.options)
-        if pool !== nothing && trial.recheck_at == typemax(Int) &&
-           !isnan(p.shared_buffers.gram_pool_build_s[])
-            trial.recheck_at = trial.interval ÷ 2
-        end
-        return nothing
-    end
+    trial.decision !== nothing && return nothing
     trial.remaining = _gram_remaining_batches(
         t, first(tspan), last(tspan), p.shared_buffers.gram_batches_seen[])
     pool = findfirst(==(:pool), trial.options)
     pool === nothing && return nothing
     built = p.shared_buffers.gram_pool_build_s[]
     build_s = isnan(built) ? _GRAM_POOL_BUILD_DEFAULT_S * workers : built
-    trial.hurdle[pool] = _GRAM_PROCESS_EARN_FACTOR * build_s
+    # Only an unbuilt pool owes a build. Once it exists the cost is paid, so a
+    # re-check must not charge it again (late in a run that would move a
+    # winning pool back to serial), and a zero hurdle lets the verdict re-check.
+    trial.hurdle[pool] = isnan(built) ? _GRAM_PROCESS_EARN_FACTOR * build_s : 0.0
     # Before building, the bound is the serial GRAM batch time, not the whole
     # step: the pool can save at most the batch. Whole-step time let Earth 256
     # build 32 clones (1.6 s) the saving could not repay; trx50 gate, 2026-12-12.

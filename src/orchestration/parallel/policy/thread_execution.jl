@@ -90,10 +90,13 @@ end
 end
 
 function _persistent_pool_for(source::Symbol)::_PersistentForeachPool
-    key = _persistent_pool_key(source)
+    # Pools live as long as their scope, but the budget or the solves in flight
+    # can change meanwhile: a pool is reused only under the pinning it was made for.
+    first_thread = _pool_pin_first_thread()
+    key = (_persistent_pool_key(source)..., first_thread)
     lock(_persistent_foreach_lock) do
         return get!(_persistent_foreach_pools, key) do
-            _create_persistent_foreach_pool(_default_thread_pool_size())
+            _create_persistent_foreach_pool(_default_thread_pool_size(), first_thread)
         end
     end
 end
@@ -216,10 +219,13 @@ function threaded_foreach_persistent(
 end
 
 function _persistent_worker_pool_for(source::Symbol)::_PersistentForeachPool
-    key = _persistent_pool_key(source)
+    # Pools live as long as their scope, but the budget or the solves in flight
+    # can change meanwhile: a pool is reused only under the pinning it was made for.
+    first_thread = _pool_pin_first_thread()
+    key = (_persistent_pool_key(source)..., first_thread)
     lock(_persistent_foreach_lock) do
         return get!(_persistent_foreach_worker_pools, key) do
-            _create_persistent_foreach_worker_pool(_default_thread_pool_size())
+            _create_persistent_foreach_worker_pool(_default_thread_pool_size(), first_thread)
         end
     end
 end

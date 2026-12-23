@@ -113,7 +113,51 @@ function _persistent_foreach_worker_loop_w(
     end
 end
 
-function _create_persistent_foreach_worker_pool(workers::Int)::_PersistentForeachPool
+# Thread (1-based) of the first spare thread that channel-pool workers are pinned
+# to, or 0 for no pinning. The spare threads are budget+1..nthreads: the RHS
+# spin pool's active spinners and the coordinator sit on threads 1..budget, and
+# its spinners beyond the width are parked.
+#
+# Why pin: workers are plain tasks, and a `put!` to a sleeping one makes Julia
+# wake every sleeping thread. At -t 64 with a budget of 4 (laser-linked 8+8
+# case) the 60 spare threads woke ~24,000 times each per run, ~65 cores stayed
+# awake and the boost clock fell from 5405 to 4753 MHz (67.6 s). Pinned to the
+# spare threads the wake-ups dropped to ~400 per thread, the clock held and the
+# run took 56.9 s with the same final state.
+#
+# No pinning when
+#   - no thread is spare (budget = nthreads, e.g. the Mars runs): pinned workers
+#     would share threads with the RHS spinners, whose periodic yield() held a
+#     thread ~13 ms; an unpinned worker can move away from them;
+#   - another solve may run (several scopes in flight, or a campaign sample):
+#     the threads beyond this solve's budget belong to those solves.
+#
+# All pools map worker w to the same spare thread, so a dispatch nested in
+# another pool's item (the density track-cache refresh inside the per-satellite
+# density region) puts its workers on threads the outer workers also use. That
+# is safe: an outer worker waiting on `take!` or `wait` yields its thread, and
+# nothing on these paths busy-waits. It can queue behind an outer worker that is
+# still computing, which costs time, not progress.
+function _pool_pin_first_thread()::Int
+    budget = effective_inner_thread_budget()
+    budget >= Threads.nthreads() && return 0
+    (_solves_in_flight[] > 1 || outer_parallel_active()) && return 0
+    return budget + 1
+end
+
+# Starts one pool worker task: on spare thread `first_thread + mod(worker_id-1,
+# nspare)` when `first_thread > 0`, else as an ordinary spawned task.
+function _spawn_pool_task(body::Function, worker_id::Int, first_thread::Int)::Task
+    first_thread <= 0 && return Threads.@spawn body()
+    nspare = Threads.nthreads() - first_thread + 1
+    task = Task(body)
+    task.sticky = true
+    ccall(:jl_set_task_tid, Cint, (Any, Cint), task, first_thread - 1 + mod(worker_id - 1, nspare))
+    schedule(task)
+    return task
+end
+
+function _create_persistent_foreach_worker_pool(workers::Int, first_thread::Int=0)::_PersistentForeachPool
     workers = max(2, workers)
     request_channels = [Channel{Any}(1) for _ in 1:workers]
     done_channel = Channel{Any}(workers)
@@ -123,16 +167,14 @@ function _create_persistent_foreach_worker_pool(workers::Int)::_PersistentForeac
         done_channel=done_channel
     )
     @inbounds for worker_id in 1:workers
-        Threads.@spawn _persistent_foreach_worker_loop_w(
-            worker_id,
-            request_channels[worker_id],
-            done_channel
-        )
+        _spawn_pool_task(worker_id, first_thread) do
+            _persistent_foreach_worker_loop_w(worker_id, request_channels[worker_id], done_channel)
+        end
     end
     return pool
 end
 
-function _create_persistent_foreach_pool(workers::Int)::_PersistentForeachPool
+function _create_persistent_foreach_pool(workers::Int, first_thread::Int=0)::_PersistentForeachPool
     workers = max(2, workers)
     request_channels = [Channel{Any}(1) for _ in 1:workers]
     done_channel = Channel{Any}(workers)
@@ -142,11 +184,9 @@ function _create_persistent_foreach_pool(workers::Int)::_PersistentForeachPool
         done_channel=done_channel
     )
     @inbounds for worker_id in 1:workers
-        Threads.@spawn _persistent_foreach_worker_loop(
-            worker_id,
-            request_channels[worker_id],
-            done_channel
-        )
+        _spawn_pool_task(worker_id, first_thread) do
+            _persistent_foreach_worker_loop(worker_id, request_channels[worker_id], done_channel)
+        end
     end
     return pool
 end
@@ -424,7 +464,7 @@ function _destroy_persistent_foreach_scope!(scope_id::UInt)::Nothing
     spin_pools    = _SpinBarrierPool[]
     lock(_persistent_foreach_lock) do
         for dict in (_persistent_foreach_pools, _persistent_foreach_worker_pools)
-            stale_keys = Tuple{UInt, Symbol}[]
+            stale_keys = Tuple{UInt, Symbol, Int}[]
             for (key, pool) in dict
                 if key[1] == scope_id
                     push!(stale_keys, key)

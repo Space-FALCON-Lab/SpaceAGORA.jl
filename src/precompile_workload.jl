@@ -223,6 +223,8 @@ function _reset_process_local_state!()::Nothing
     PPol = SimulationModel.ParallelPolicy
     PPol._MULTIBODY_MODE_CACHE[] = nothing
     PPol._global_policy_context[] = PPol.PolicyContext()
+    # Start-and-join costs of the build host's threads.
+    @lock PPol._width_cost_lock empty!(PPol._width_cost_cache)
 
     SC = SimulationCampaigns
     SC._GC_DEBT[] = false

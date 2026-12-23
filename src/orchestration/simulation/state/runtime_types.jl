@@ -454,7 +454,7 @@ export RhsEffectorDecision, RhsExecutionPlan
     # - `due`: scratch the tick loops fill with the positions due at one tick, so
     #   a tick allocates nothing (`_due_positions`);
     # - `trials`: the `ParallelPolicy.TimedChoice{Symbol}` between a serial and a
-    #   pooled tick, one per power-of-two bucket of due spacecraft
+    #   pooled tick, one per due count
     #   (`_tick_trial`). Typed `Any` because ParallelPolicy is defined after this
     #   file.
     struct GNCScopeSlot

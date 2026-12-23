@@ -435,6 +435,16 @@ end
         @test @allocated(CB._due_positions(slot, 1:n, in((3, 7)))) == 0
     end
 
+    @testset "each due count has its own trial" begin
+        slot = SM.GNCScopeSlot("test", AllSpacecraft(), collect(1:16))
+        two, three, four = CB._tick_trial(slot, 2), CB._tick_trial(slot, 3), CB._tick_trial(slot, 4)
+        @test two !== three && three !== four            # 2 and 3 shared a power-of-two bucket before
+        @test two === CB._tick_trial(slot, 2)
+        @test sort(collect(keys(slot.trials))) == [2, 3, 4]
+        SpaceAGORA.SimulationModel.ParallelPolicy.decide!(two, :pool)
+        @test three.decision === nothing
+    end
+
     @testset "a tick below the threshold follows its slot's timed choice" begin
         # Which route wins is decided by `TimedChoice` (timed_choice_tests.jl, with
         # injected timings); timing real ticks here made the verdict depend on the

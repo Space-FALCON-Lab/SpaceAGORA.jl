@@ -129,8 +129,9 @@ end
 
 # `f` for each of the due `positions` as `decision` says (`_foreach_due`), or,
 # when it asks for a trial, as the slot's `TimedChoice` between a serial and a
-# pooled tick hands out, timing each. The trial is bucketed by the power of two
-# of the due count, since what a pool saves depends on how many ticks it splits.
+# pooled tick hands out, timing each. There is one trial per due count, since what
+# a pool saves depends on how many ticks it splits and each count is a different
+# workload.
 # It ends after a few ticks and the verdict stays: serial unless the pool is at
 # least `TRIAL_MARGIN` faster. Either route gives the same results. Returns
 # whether the ticks ran on the pool.
@@ -149,8 +150,7 @@ end
 end
 
 @inline function _tick_trial(slot::GNCScopeSlot, num_due::Int)
-    bucket = 8 * sizeof(Int) - leading_zeros(num_due)
-    return get!(slot.trials, bucket) do
+    return get!(slot.trials, num_due) do
         ParallelPolicy.TimedChoice([:serial, :pool]; samples=5, warmup=2)
     end::ParallelPolicy.TimedChoice{Symbol}
 end

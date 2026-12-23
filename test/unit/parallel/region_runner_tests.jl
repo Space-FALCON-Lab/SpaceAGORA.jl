@@ -87,6 +87,30 @@ end
         nothing
     end
     @test PP.NO_ITEM_WORK.seen == 0
+    @test CB._region_site(nothing, :region_width_test) === PP.NO_REGION_SITE
+end
+
+@testset "each callback keeps its own site" begin
+    p = (; shared_buffers=(; region_sites=Dict{Symbol, Any}()))
+    thermal, density = CB._region_site(p, :thermal_callback), CB._region_site(p, :density_callback)
+    @test thermal !== density
+    @test CB._region_site(p, :thermal_callback) === thermal
+end
+
+@testset "the thermal and density decisions size from the site's measured work" begin
+    if Threads.nthreads() >= 2
+        sites = Dict{Symbol, Any}()
+        p = (; shared_buffers=(; region_sites=sites, policy_env_config=Ref{Any}(ENV7)))
+        withenv_plan("SPACEAGORA_THERMAL_CALLBACK_PARALLEL" => "auto", "SPACEAGORA_DENSITY_CALLBACK_PARALLEL" => "auto") do
+            # Three single-link spacecraft: the classification keeps them serial, the
+            # item threshold too, until the callback has measured them.
+            before = CB._thermal_callback_thread_decision(p, 3; heavy_work=false)
+            @test !before.use_threads && !before.modeled
+            sites[:thermal_callback] = PP.RegionSite(measured_work(1e6), Dict{Int, PP.TimedChoice{Int}}())
+            after = CB._thermal_callback_thread_decision(p, 3; heavy_work=false)
+            @test after.use_threads && after.modeled && after.allotment >= 2
+        end
+    end
 end
 
 end # module

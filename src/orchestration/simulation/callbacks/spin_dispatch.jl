@@ -71,3 +71,10 @@ end
     end
     return width
 end
+
+# The site `name` keeps for this run's regions (`NO_REGION_SITE` outside a run).
+@inline function _region_site(p, name::Symbol)::ParallelPolicy.RegionSite
+    (p !== nothing && hasproperty(p, :shared_buffers) && hasproperty(p.shared_buffers, :region_sites)) ||
+        return ParallelPolicy.NO_REGION_SITE
+    return get!(ParallelPolicy.RegionSite, p.shared_buffers.region_sites, name)::ParallelPolicy.RegionSite
+end

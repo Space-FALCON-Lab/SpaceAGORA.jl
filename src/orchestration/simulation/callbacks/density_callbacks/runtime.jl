@@ -607,14 +607,12 @@ function get_density_callback(num_sats::Int, effectors::Tuple, args::SimulationC
             end
             EnvironmentModels._zero_environment_winds!(p, p.shared_buffers.winds)
             _write_density_time_buffers!(p, num_sats, Float64(integrator.t))
-        elseif use_threads
-            _callback_foreach(p, :density_callback, num_sats, decision.allotment) do i
-                @inbounds update_density_sat!(i, p, u, Float64(integrator.t))
-            end
         else
-            @inbounds for i in 1:num_sats
-                update_density_sat!(i, p, u, Float64(integrator.t))
-            end
+            use_threads = _run_region!(
+                p, :density_callback, _region_site(p, :density_callback), decision, num_sats
+            ) do i
+                @inbounds update_density_sat!(i, p, u, Float64(integrator.t))
+            end > 1
         end
         if decision.policy_applied
             ParallelPolicy.record_policy_observation!(

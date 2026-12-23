@@ -42,7 +42,7 @@ end
     @test PP.candidate_widths(2) == [1, 2]
     @test PP.candidate_widths(8) == [1, 2, 4, 8]
     @test PP.candidate_widths(12) == [1, 2, 4, 8, 12]
-    c = PP.WidthCost([2, 4, 12], [10.0, 20.0, 30.0], [110.0, 120.0, 130.0], 16_000_000)
+    c = PP.WidthCost([2, 4, 12], [10.0, 20.0, 30.0], [110.0, 120.0, 130.0], 200_000)
     @test PP.start_join_cost_ns(c, 1) == 0.0
     @test PP.start_join_cost_ns(c, 4) == 20.0
     @test PP.start_join_cost_ns(c, 4; idle=true) == 120.0

@@ -7,8 +7,9 @@ using Statistics: median
 
 # JULIA_THREAD_SLEEP_THRESHOLD (Julia manual, environment variables): how long
 # a spinning thread waits for work before it sleeps; "infinite..." means never.
-# The default is the runtime's, 16 ms (DEFAULT_THREAD_SLEEP_THRESHOLD, partr.c).
-const _DEFAULT_THREAD_SLEEP_NS = 16_000_000
+# The default is the runtime's, 100 us (DEFAULT_THREAD_SLEEP_THRESHOLD in
+# src/options.h, read in src/scheduler.c).
+const _DEFAULT_THREAD_SLEEP_NS = 100_000
 
 function _thread_sleep_threshold_ns()::Int
     raw = lowercase(strip(get(ENV, "JULIA_THREAD_SLEEP_THRESHOLD", "")))
@@ -106,6 +107,10 @@ cannot_win(cost_ns::Real, best_region_ns::Real)::Bool = cost_ns >= best_region_n
 # few percent on a quiet machine and costs about a millisecond in all.
 const _WIDTH_COST_SAMPLES = 32
 
+# Samples per width after an idle gap; each needs its own gap, so this is what
+# the measurement time scales with.
+const _IDLE_SAMPLES = 5
+
 # One near-empty region of `width` items on the pool and dispatch the callbacks
 # use, timed in nanoseconds. Each item writes its own slot, so the work is the
 # dispatch itself.
@@ -123,22 +128,27 @@ end
 
 Time near-empty regions on the callback pool at each candidate width up to
 `budget`. The warm cost is the median of repeated back-to-back regions. The idle
-cost is one region after sleeping for the thread sleep threshold, the time a
-spinning worker takes to give up and sleep; one sample per width, since each
-needs its own gap, and floored at the warm cost. Takes about one gap per width
-above 1 (16 ms by default) plus a millisecond or so.
+cost is the median of `_IDLE_SAMPLES` regions, each after sleeping for twice the
+thread sleep threshold (100 us by default, so 200 us), floored at the warm cost.
+`sleep` takes at least a millisecond in practice, so the time is about
+`_IDLE_SAMPLES` milliseconds per width above 1 plus the warm samples.
 """
 function measure_width_costs(budget::Integer)::WidthCost
     widths = filter(>(1), candidate_widths(budget))
-    gap_ns = _thread_sleep_threshold_ns()
+    # Twice the threshold: the scheduler checks it only between spin polls, so
+    # a gap of exactly the threshold can land on a worker still spinning.
+    gap_ns = 2 * _thread_sleep_threshold_ns()
     sink = zeros(Int, max(1, maximum(widths; init=1)))
     warm = Float64[]
     idle = Float64[]
     for w in widths
         foreach(_ -> _time_empty_region_ns(sink, w), 1:4)
         push!(warm, median([_time_empty_region_ns(sink, w) for _ in 1:_WIDTH_COST_SAMPLES]))
-        gap_ns > 0 && sleep(gap_ns / 1e9)
-        push!(idle, max(_time_empty_region_ns(sink, w), warm[end]))
+        samples = map(1:_IDLE_SAMPLES) do _
+            gap_ns > 0 && sleep(gap_ns / 1e9)
+            _time_empty_region_ns(sink, w)
+        end
+        push!(idle, max(median(samples), warm[end]))
     end
     return WidthCost(widths, warm, idle, gap_ns)
 end

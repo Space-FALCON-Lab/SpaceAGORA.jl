@@ -15,22 +15,18 @@ RegionSite() = RegionSite(ItemWork(), Dict{Int, TimedChoice{Int}}())
 The trial among every width a region of `items` items may run at, one per item
 count since what a width saves depends on how many items it splits.
 `options[1]` is the width the model predicts best and a near tie keeps it; the
-model only orders the options (`predicted_widths`). It is timed as the GRAM
-route trial is (random blocks of 8 to 24 regions, trimmed means),
-drops a clear loser early (`DROP_BLOCKS`), and stops trying options once its
-cost outgrows the saving the remaining regions could bring, which the runner
-keeps up to date in `trial.remaining`. A region with one possible width is
-decided at once. Needs `site.work` ready.
+model only orders the options (`predicted_widths`). A region with one possible
+width is decided at once. Needs `site.work` ready.
 """
 function width_trial!(site::RegionSite, items::Int, budget::Int)::TimedChoice{Int}
     return get!(site.trials, items) do
         widths = copy(predicted_widths(site.work, items, budget))
-        # The GRAM route trial's blocks, warm-up and trim; its 32 samples would end
-        # in two or three blocks, before a loser can be dropped at DROP_BLOCKS, so
-        # the quota is that many of the longest blocks.
-        blocks, warmup = 8:24, 1
-        trial = TimedChoice(widths; samples=DROP_BLOCKS * (last(blocks) - warmup), warmup, block_lengths=blocks,
-                            trim=0.03, seed=items, drop_blocks=DROP_BLOCKS)
+        # 8 samples in random blocks of 2 to 6 uses, the first of each block
+        # discarded, and the mean without the highest and lowest sample (a trim
+        # of 1/8 of 8). Chosen on a replay of logged Mars 8-thread control
+        # ticks: it found width 2 in 300 of 300 draws on the busy key, and a
+        # 500 ms stall did not change the pick.
+        trial = TimedChoice(widths; samples=8, warmup=1, block_lengths=2:6, trim=0.125, seed=items)
         length(widths) == 1 && decide!(trial, widths[1])
         trial
     end

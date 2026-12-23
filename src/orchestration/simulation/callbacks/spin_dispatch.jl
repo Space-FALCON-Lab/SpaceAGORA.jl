@@ -51,9 +51,6 @@ end
     work = site.work
     if decision.modeled
         trial = ParallelPolicy.width_trial!(site, num_items, decision.budget)
-        # Regions still to come, taken to be as many as have run: a site seen n
-        # times is expected to be seen about n more.
-        trial.remaining = Float64(site.regions[1] + site.regions[2])
         width = ParallelPolicy.next_option(trial)::Int
         started_ns = time_ns()
         _foreach_at_width(f, p, source, num_items, width)

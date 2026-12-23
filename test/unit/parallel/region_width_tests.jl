@@ -130,15 +130,14 @@ end
 
 end
 
-# Runs a site's trial on injected region times, as `_run_region!` does: the
-# runner keeps `remaining` up to date and reports the time of the width it was
-# handed. Returns the uses until the trial decided, or `nothing`.
-function drive!(trial, seconds; remaining=1e6, limit=3000)
+# Runs a site's trial on injected region times, as `_run_region!` does: takes
+# the width it hands out and reports that width's time. Returns the uses until
+# the trial decided, or `nothing`.
+function drive!(trial, seconds; limit=3000)
     for use in 1:limit
-        trial.remaining = remaining
         width = PP.next_option(trial)
         trial.decision === nothing || return use
-        PP.record!(trial, width, seconds[width])
+        PP.record!(trial, width, seconds(width))
     end
     return nothing
 end
@@ -149,51 +148,35 @@ fresh_trial(items=32) = PP.width_trial!(PP.RegionSite(measured_work(100e3), Dict
     @test model_pick == 7
     # Contention makes width 2 the fastest; the model offered 7 first.
     trial = fresh_trial()
-    @test drive!(trial, Dict(1 => 1.0e-2, 2 => 3.0e-3, 4 => 5.0e-3, 7 => 6.0e-3)) !== nothing
+    @test drive!(trial, w -> Dict(1 => 1.0e-2, 2 => 3.0e-3, 4 => 5.0e-3, 7 => 6.0e-3)[w]) !== nothing
     @test trial.decision == 2
     # Threading loses everywhere: serial.
     trial = fresh_trial()
-    @test drive!(trial, Dict(1 => 1.0e-3, 2 => 2.0e-3, 4 => 3.0e-3, 7 => 4.0e-3)) !== nothing
+    @test drive!(trial, w -> Dict(1 => 1.0e-3, 2 => 2.0e-3, 4 => 3.0e-3, 7 => 4.0e-3)[w]) !== nothing
     @test trial.decision == 1
     # The model's pick stays when nothing beats it by the margin.
     trial = fresh_trial()
-    drive!(trial, Dict(1 => 1.0e-2, 2 => 5.0e-3, 4 => 5.0e-3, 7 => 4.8e-3))
+    drive!(trial, w -> Dict(1 => 1.0e-2, 2 => 5.0e-3, 4 => 5.0e-3, 7 => 4.8e-3)[w])
     @test trial.decision == 7
 end
 
-@testset "a clear loser is dropped once every width has had 4 blocks, not before" begin
-    trial = fresh_trial()
-    seconds = Dict(1 => 1.0e-2, 2 => 3.0e-3, 4 => 3.1e-3, 7 => 3.2e-3)   # serial is 3x the leader
-    first_drop = nothing
-    for use in 1:2000
-        trial.remaining = 1e6
-        width = PP.next_option(trial)
-        trial.decision === nothing || break
-        PP.record!(trial, width, seconds[width])
-        if first_drop === nothing && any(trial.dropped)
-            first_drop = use
-            @test all(>=(PP.DROP_BLOCKS), trial.blocks)     # not before every width had 4 blocks
-            @test trial.dropped[findfirst(==(1), trial.options)]     # the loser, and only widths 2x worse go
-        end
+@testset "one outlier sample 50 times the rest does not flip the pick" begin
+    seconds = Dict(1 => 1.0e-2, 2 => 3.0e-3, 4 => 5.0e-3, 7 => 6.0e-3)
+    for stalled in (2, 4, 7, 1), at in (3, 9, 15)       # a stall on any width, early or late in the trial
+        trial = fresh_trial()
+        uses = 0
+        drive!(trial, function (w)
+            uses += 1
+            return w == stalled && uses == at ? 50 * seconds[w] : seconds[w]
+        end)
+        @test trial.decision == 2
     end
-    @test first_drop !== nothing
-    @test !trial.dropped[findfirst(==(2), trial.options)]     # the best is never dropped
-    # Widths within the margin of the leader stay in.
-    close_trial = fresh_trial()
-    drive!(close_trial, Dict(1 => 1.2e-2, 2 => 3.0e-3, 4 => 3.3e-3, 7 => 3.6e-3))
-    @test !any(close_trial.dropped[findall(w -> w != 1, close_trial.options)])
 end
 
-@testset "a site with little work to come does not run the whole ladder" begin
-    seconds = Dict(1 => 1.0e-3, 2 => 5.0e-3, 4 => 5.0e-3, 7 => 5.0e-3)
-    short = drive!(fresh_trial(), seconds; remaining=20.0)
-    long = drive!(fresh_trial(), seconds; remaining=1e6)
-    @test short < long
+@testset "the trial is short: eight samples a width" begin
     trial = fresh_trial()
-    drive!(trial, seconds; remaining=20.0)
-    @test trial.decision == 1
-    # Without a count of regions to come the trial is not cut short.
-    @test drive!(fresh_trial(), seconds; remaining=Inf) == long
+    used = drive!(trial, w -> Dict(1 => 1.0e-2, 2 => 3.0e-3, 4 => 5.0e-3, 7 => 6.0e-3)[w])
+    @test used < 4 * 8 * 7                                  # four widths, eight samples, blocks of up to six
 end
 
 @testset "the trace line names the regions run and each item count's width" begin

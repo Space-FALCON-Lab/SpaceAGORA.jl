@@ -50,6 +50,17 @@ const _PT_PP = SpaceAGORA.SimulationModel.ParallelPolicy
             end
         end
 
+        @testset "campaign sample: not pinned" begin
+            _PT_PP.with_policy_context() do
+                with_budget(budget) do
+                    _PT_PP.ParallelProfiles.with_outer_split(nothing) do
+                        @test _PT_PP.outer_parallel_active()
+                        @test _PT_PP._pool_pin_first_thread() == 0
+                    end
+                end
+            end
+        end
+
         @testset "same results pinned and unpinned" begin
             function squares(b)
                 acc = zeros(Int, 50)

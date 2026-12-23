@@ -35,7 +35,8 @@ function decided_trial(serial_s)
     return tc
 end
 
-stub_p(batches) = (shared_buffers=(gram_batches_seen=Ref(batches),),)
+stub_p(batches; serial_batch=Inf) = (shared_buffers=(gram_batches_seen=Ref(batches),
+    gram_serial_batch_s=Ref(serial_batch)),)
 
 function clean!()
     lock(CB._GRAM_PROCESS_LOCK) do
@@ -169,18 +170,25 @@ end
 @testset "the callback starts the service only for a run that repays it" begin
     withenv_plan("SPACEAGORA_GRAM_PROCESS_POOL" => "auto", "SPACEAGORA_GRAM_PROCESS_POOL_WORKERS" => "2") do
         clean!()
+        # The default startup depends on the width, which depends on free memory,
+        # and the boundary check needs an exact startup.
+        lock(CB._GRAM_PROCESS_LOCK) do
+            for w in 1:64
+                CB._GRAM_PROCESS_MEASURED_S[w] = 10.0
+            end
+        end
         width = CB._gram_process_width()
-        startup = CB._gram_process_startup_estimate(width, false)
+        startup = 10.0
         started = Any[]
         start(r, w) = (push!(started, (r, w)); nothing)
         consider(trial, batches, t, t_end) = CB._gram_process_consider!(
             stub_p(batches), trial, model(), false, t, (0.0, t_end); start)
         try
-            # 1 s batches, 100 done at t = 100: the remaining batches equal the
-            # remaining mission seconds.
-            consider(decided_trial(1.0), 100, 100.0, 100.0 + 3 * startup - 1)
+            # 1 s batches, 128 done at t = 128: the remaining batches equal the
+            # remaining mission seconds, and the arithmetic is exact.
+            consider(decided_trial(1.0), 128, 128.0, 128.0 + 3 * startup - 1)
             @test isempty(started)                                    # short run: no start
-            consider(decided_trial(1.0), 100, 100.0, 100.0 + 3 * startup)
+            consider(decided_trial(1.0), 128, 128.0, 128.0 + 3 * startup)
             @test length(started) == 1                                # exactly at the factor
             @test started[1] == (full_recipe(), width)
 
@@ -188,15 +196,26 @@ end
             # Early steps are short: 5 batches by t = 0.5 project 1.2e4 more.
             consider(decided_trial(1.0), 5, 0.5, 1200.0)
             @test isempty(started)                                    # before 5% of the span
-            consider(PPol.TimedChoice([:serial, :pool]), 100, 100.0, 1.0e6)
+            # Past the span gate (t = 1e5 of 1e6), 100 batches at 1 s project 900 s
+            # against 30 s, so each refusal below is the rule named in its comment.
+            consider(decided_trial(1.0), 100, 1.0e5, 1.0e6)
+            @test length(started) == 1                                # control: would start
+            empty!(started)
+            clean!()
+            lock(CB._GRAM_PROCESS_LOCK) do
+                for w in 1:64
+                    CB._GRAM_PROCESS_MEASURED_S[w] = 10.0
+                end
+            end
+            consider(PPol.TimedChoice([:serial, :pool]), 100, 1.0e5, 1.0e6)
             @test isempty(started)                                    # trial undecided
             withenv("SPACEAGORA_GRAM_PROCESS_POOL" => "off") do
-                consider(decided_trial(1.0), 100, 100.0, 1.0e6)
+                consider(decided_trial(1.0), 100, 1.0e5, 1.0e6)
             end
-            @test isempty(started)
+            @test isempty(started)                                    # pool off
             PP.record_density_service_failure!(full_recipe(), "test")
-            consider(decided_trial(1.0), 100, 100.0, 1.0e6)
-            @test isempty(started)
+            consider(decided_trial(1.0), 100, 1.0e5, 1.0e6)
+            @test isempty(started)                                    # service failed earlier
         finally
             clean!()
         end
@@ -223,6 +242,29 @@ end
                 PPol.record!(trial, :process, 0.8)
             end
             @test PPol.next_option(trial) === :process
+        finally
+            clean!()
+        end
+    end
+end
+
+@testset "the earned start projects the GRAM batch, not the whole step" begin
+    withenv_plan("SPACEAGORA_GRAM_PROCESS_POOL" => "auto", "SPACEAGORA_GRAM_PROCESS_POOL_WORKERS" => "2") do
+        clean!()
+        startup = CB._gram_process_startup_estimate(CB._gram_process_width(), false)
+        started = Any[]
+        start(r, w) = (push!(started, (r, w)); nothing)
+        # A 4 s decided step median holding a 1 s GRAM batch: the 3 x startup test
+        # is passed at 100 remaining steps only by the step time.
+        t_end = 100.0 + (3 * startup) / 4 + 1
+        try
+            CB._gram_process_consider!(stub_p(100), decided_trial(4.0), model(), false, 100.0,
+                                       (0.0, t_end); start)
+            @test length(started) == 1
+            empty!(started)
+            CB._gram_process_consider!(stub_p(100; serial_batch=1.0), decided_trial(4.0), model(), false,
+                                       100.0, (0.0, t_end); start)
+            @test isempty(started)
         finally
             clean!()
         end
@@ -280,20 +322,23 @@ end
     @test long.hurdle[2] ≈ 3 * 0.05 * 8
 end
 
-@testset "a built pool charges its measured build to the verdict" begin
-    # Built in 2 s: the pool must save 6 s over the remaining 100 steps, 0.06 s each.
-    function verdict(pool_step)
+@testset "a built pool is charged no hurdle: its build is already paid" begin
+    # Built in 2 s. A 50% win per step cannot repay a 6 s charge over about 1
+    # remaining step, but the build is sunk, so the pool keeps it.
+    function verdict(t)
         tc = PPol.TimedChoice([:serial, :pool]; samples=5, warmup=0)
         p = stub_pending_p(100; build=2.0)
-        CB._gram_trial_prepare!(p, tc, 8, 100.0, (0.0, 200.0))
+        CB._gram_trial_prepare!(p, tc, 8, t, (0.0, 100.0))
         for _ in 1:5
             PPol.record!(tc, :serial, 0.10)
-            PPol.record!(tc, :pool, pool_step)
+            PPol.record!(tc, :pool, 0.05)
         end
-        return PPol.next_option(tc)
+        return tc, PPol.next_option(tc)
     end
-    @test verdict(0.04) === :pool     # saves 0.06 s x 100 = 6 s
-    @test verdict(0.05) === :serial   # a 50% win per step that never repays 6 s
+    tc, route = verdict(99.0)   # about 1 step remains
+    @test tc.hurdle[2] == 0.0
+    @test route === :pool
+    @test tc.recheck_at < typemax(Int)   # re-checks on the doubling schedule
 end
 
 end # module

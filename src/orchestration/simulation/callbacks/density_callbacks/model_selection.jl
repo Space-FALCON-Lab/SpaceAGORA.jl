@@ -416,7 +416,12 @@ function _gram_auto_route_trial(rhos, Ts, winds, density_model, hs, lats, lons, 
     native > 0 || return nothing
     bucket = 8 * sizeof(Int) - leading_zeros(native)
     return get!(p.shared_buffers.gram_route_trials, bucket) do
-        ParallelPolicy.TimedChoice([:serial, :pool]; samples=5, warmup=2)
+        # Step costs can cycle (the Mars runs' 3 Hz guidance tick lands on every
+        # second step), so the routes alternate in blocks of random length and
+        # every step after the first of a block is a sample; a fixed block
+        # length locks onto any period that divides its cycle.
+        ParallelPolicy.TimedChoice([:serial, :pool]; samples=32, warmup=1,
+                                   block_lengths=8:24, trim=0.03, seed=bucket)
     end::ParallelPolicy.TimedChoice{Symbol}
 end
 
@@ -454,7 +459,8 @@ end
     _gram_trial_prepare!(p, trial, workers, t, tspan)
 
 Before the trial hands out a route: count the batch, project the remaining
-batches, and charge the pool's build to its hurdle. If serial for the rest of
+batches, and charge the pool's build to its hurdle while the pool is unbuilt
+(a built pool's hurdle is zero, so re-checks see only the saving). If serial for the rest of
 the run costs less than 3 builds (the earn factor of the process service's
 start), the pool is not worth trying and the trial ends on serial.
 
@@ -464,14 +470,17 @@ saving itself.
 """
 function _gram_trial_prepare!(p, trial, workers::Int, t, tspan)
     p.shared_buffers.gram_batches_seen[] += 1
-    trial.decision === nothing || return nothing
+    trial.decision !== nothing && return nothing
     trial.remaining = _gram_remaining_batches(
         t, first(tspan), last(tspan), p.shared_buffers.gram_batches_seen[])
     pool = findfirst(==(:pool), trial.options)
     pool === nothing && return nothing
     built = p.shared_buffers.gram_pool_build_s[]
     build_s = isnan(built) ? _GRAM_POOL_BUILD_DEFAULT_S * workers : built
-    trial.hurdle[pool] = _GRAM_PROCESS_EARN_FACTOR * build_s
+    # Only an unbuilt pool owes a build. Once it exists the cost is paid, so a
+    # re-check must not charge it again (late in a run that would move a
+    # winning pool back to serial), and a zero hurdle lets the verdict re-check.
+    trial.hurdle[pool] = isnan(built) ? _GRAM_PROCESS_EARN_FACTOR * build_s : 0.0
     # Before building, the bound is the serial GRAM batch time, not the whole
     # step: the pool can save at most the batch. Whole-step time let Earth 256
     # build 32 clones (1.6 s) the saving could not repay; trx50 gate, 2026-12-12.

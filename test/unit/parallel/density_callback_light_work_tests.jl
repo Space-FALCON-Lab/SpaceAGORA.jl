@@ -134,6 +134,30 @@ end
     end
 end
 
+# The pre-solve width sweep times the callback with GRAM serial, so its pin
+# must not set the width of the isolated GRAM pool (the lock-free caller): a
+# pin of 1 would switch the pool and its trial off for the whole run.
+@testset "the pinned callback width leaves the lock-free pool width alone" begin
+    if Threads.nthreads() < 2
+        @test_skip "needs julia --threads>=2 to exercise the threaded dispatch"
+    else
+        args = light_work_config(N_SATS)
+        withenv_plan(WIDE_ENV...) do
+            p = light_work_params(args)
+            unpinned = CB._density_callback_thread_decision(p, args, N_SATS; heavy_work=true, lock_free=true)
+            @test unpinned.allotment > 1
+            p.shared_buffers.density_callback_width[] = 1
+            pooled = CB._density_callback_thread_decision(p, args, N_SATS; heavy_work=true, lock_free=true)
+            @test pooled.allotment == unpinned.allotment
+            @test pooled.use_threads == unpinned.use_threads
+            # The staging loop still follows the pin.
+            staging = CB._density_callback_thread_decision(p, args, N_SATS; heavy_work=true)
+            @test staging.allotment == 1
+            @test !staging.use_threads
+        end
+    end
+end
+
 # A callback that captures the run configuration carries its whole type, and
 # every callback set and solver signature built from it does too.
 @testset "the density callback does not carry the configuration type" begin

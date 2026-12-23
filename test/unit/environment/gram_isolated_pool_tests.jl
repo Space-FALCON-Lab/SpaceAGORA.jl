@@ -386,18 +386,20 @@ else
                 p.shared_buffers.callback_env_config[] = CB._snapshot_callback_env_config()
                 u = SpaceAGORA.SimulationEngine.build_initial_conditions(args)
                 cb = CB.get_density_callback(n, args.dynamics_model.dynamic_effectors, args)
-                # A step's sample closes at the next entry; the first two steps of
-                # each route are discarded as warm-up.
+                # A step's sample closes at the next entry. The routes alternate in
+                # blocks of random length (8 to 24 entries, the first of each a
+                # warm-up) until each has 32 samples; the pool is built by its
+                # first use, which comes after the first serial block.
                 sol = (prob=(tspan=(0.0, 1.0e6),),)
-                for t in 0.0:40.0
+                for t in 0.0:600.0
                     cb.affect!((p=p, u=u, t=t, sol=sol))
-                    # The routes alternate in blocks of three entries (two warm-up
-                    # and one sample), and the pool is built by its first use at
-                    # entry 4, so it appears once the first serial block is in.
-                    @test isempty(p.shared_buffers.gram_isolated_pool_models) == (t < 3.0)
+                    t < 8.0 && @test isempty(p.shared_buffers.gram_isolated_pool_models)
+                    isempty(p.shared_buffers.gram_route_trials) ||
+                        first(values(p.shared_buffers.gram_route_trials)).decision === nothing || break
                 end
+                @test !isempty(p.shared_buffers.gram_isolated_pool_models)
                 (trial,) = values(p.shared_buffers.gram_route_trials)
-                @test length.(trial.samples) == [5, 5]
+                @test length.(trial.samples) == [32, 32]
                 @test p.shared_buffers.gram_pool_build_s[] > 0
                 @test trial.decision in (:serial, :pool)
             end

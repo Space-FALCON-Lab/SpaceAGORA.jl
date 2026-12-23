@@ -193,4 +193,61 @@ end
     @test isnan(POL.median_of(tc, :pool))
 end
 
+# ---- cyclic step costs: random blocks and a trimmed mean ----
+
+# A heavy step (a guidance tick) on every `period`-th use, light otherwise; the
+# pool is 20% cheaper on every use.
+cyclic(period) = (o, k) -> (k % period == 0 ? 0.026 : 0.007) * (o === :pool ? 0.8 : 1.0)
+
+const RANDOM_BLOCKS = seed -> POL.TimedChoice([:serial, :pool]; samples=32, warmup=1,
+                                              block_lengths=8:24, trim=0.03, seed)
+
+@testset "random blocks pick the faster route under a cyclic cost" begin
+    for period in (2, 3, 4, 7), seed in 1:5
+        tc = RANDOM_BLOCKS(seed)
+        drive!(tc, cyclic(period), 2000)
+        @test tc.decision === :pool
+    end
+end
+
+@testset "fixed blocks lock onto a cycle that divides them" begin
+    # Blocks of 3 alternate, so with a period of 2 the serial samples fall on
+    # odd uses (light) and the pool's on even uses (heavy): the slower route
+    # wins. This is what the random blocks above prevent.
+    tc = REALISTIC()
+    drive!(tc, cyclic(2), 200)
+    @test tc.decision === :serial
+end
+
+@testset "the trimmed mean drops a lone spike but keeps a regular heavy step" begin
+    spike = POL.TimedChoice([:serial]; samples=32, trim=0.03)
+    for k in 1:32
+        POL.record!(spike, :serial, k == 7 ? 20.0 : 1.0)
+    end
+    @test POL.median_of(spike, :serial) ≈ 1.0
+
+    regular = POL.TimedChoice([:serial]; samples=35, trim=0.03)
+    for k in 1:35
+        POL.record!(regular, :serial, k % 7 == 0 ? 26.0 : 7.0)
+    end
+    true_mean = (26 + 6 * 7) / 7
+    @test abs(POL.median_of(regular, :serial) - true_mean) / true_mean < 0.06
+    # The median would report the light step.
+    plain = POL.TimedChoice([:serial]; samples=35)
+    for k in 1:35
+        POL.record!(plain, :serial, k % 7 == 0 ? 26.0 : 7.0)
+    end
+    @test POL.median_of(plain, :serial) == 7.0
+end
+
+@testset "a trial given only samples and warmup behaves as before" begin
+    tc = POL.TimedChoice([:serial, :pool]; samples=2, warmup=2)
+    @test tc.block_lengths == 3:3
+    @test tc.trim == 0
+    for s in (1.0, 5.0, 2.0, 9.0)
+        POL.record!(tc, :serial, s)   # the first two are warm-up
+    end
+    @test POL.median_of(tc, :serial) == 2.0
+end
+
 end

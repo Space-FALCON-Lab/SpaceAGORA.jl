@@ -2,6 +2,7 @@ module ParallelPolicy
 
 using Base.Threads
 using TOML
+import Random
 import ...RuntimeServices
 import ...ParallelProfiles
 using ..ConfigTypes: PolicyDecisionEnvConfig, AbstractPolicyContext

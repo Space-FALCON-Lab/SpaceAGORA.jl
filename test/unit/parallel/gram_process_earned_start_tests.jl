@@ -170,18 +170,25 @@ end
 @testset "the callback starts the service only for a run that repays it" begin
     withenv_plan("SPACEAGORA_GRAM_PROCESS_POOL" => "auto", "SPACEAGORA_GRAM_PROCESS_POOL_WORKERS" => "2") do
         clean!()
+        # The default startup depends on the width, which depends on free memory,
+        # and the boundary check needs an exact startup.
+        lock(CB._GRAM_PROCESS_LOCK) do
+            for w in 1:64
+                CB._GRAM_PROCESS_MEASURED_S[w] = 10.0
+            end
+        end
         width = CB._gram_process_width()
-        startup = CB._gram_process_startup_estimate(width, false)
+        startup = 10.0
         started = Any[]
         start(r, w) = (push!(started, (r, w)); nothing)
         consider(trial, batches, t, t_end) = CB._gram_process_consider!(
             stub_p(batches), trial, model(), false, t, (0.0, t_end); start)
         try
-            # 1 s batches, 100 done at t = 100: the remaining batches equal the
-            # remaining mission seconds.
-            consider(decided_trial(1.0), 100, 100.0, 100.0 + 3 * startup - 1)
+            # 1 s batches, 128 done at t = 128: the remaining batches equal the
+            # remaining mission seconds, and the arithmetic is exact.
+            consider(decided_trial(1.0), 128, 128.0, 128.0 + 3 * startup - 1)
             @test isempty(started)                                    # short run: no start
-            consider(decided_trial(1.0), 100, 100.0, 100.0 + 3 * startup)
+            consider(decided_trial(1.0), 128, 128.0, 128.0 + 3 * startup)
             @test length(started) == 1                                # exactly at the factor
             @test started[1] == (full_recipe(), width)
 

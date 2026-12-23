@@ -1,35 +1,36 @@
 # The state one callback site keeps for its regions: what it has measured of
-# its per-item work, and the trial that confirms the width model's choice for
-# each item count.
-#
-# `keep_serial` marks a site whose items may queue on a lock the per-item time
-# does not show (native GRAM on one shared instance). Its trial always times
-# serial too, since the model, seeing only per-item work, predicts a threaded
-# width that the lock can make slower than serial. `regions` counts the
-# regions run serial and threaded, for the trace.
+# its per-item work, and the trial that picks the width for each item count.
+# `regions` counts the regions run serial and threaded, for the trace.
 struct RegionSite
     work::ItemWork
     trials::Dict{Int, TimedChoice{Int}}
-    keep_serial::Bool
     regions::Vector{Int}   # [serial, threaded]
 end
-RegionSite(work::ItemWork, trials::Dict{Int, TimedChoice{Int}}; keep_serial::Bool=false) =
-    RegionSite(work, trials, keep_serial, [0, 0])
-RegionSite(; keep_serial::Bool=false) = RegionSite(ItemWork(), Dict{Int, TimedChoice{Int}}(); keep_serial)
+RegionSite(work::ItemWork, trials::Dict{Int, TimedChoice{Int}}) = RegionSite(work, trials, [0, 0])
+RegionSite() = RegionSite(ItemWork(), Dict{Int, TimedChoice{Int}}())
 
 """
     width_trial!(site, items, budget) -> TimedChoice{Int}
 
-The trial between `predicted_widths` for a region of `items` items (and serial,
-for a `keep_serial` site), one per item count since what a width saves depends
-on how many items it splits. `options[1]` is the model's choice and a near tie
-keeps it; a trial with one width is decided at once. Needs `site.work` ready.
+The trial among every width a region of `items` items may run at, one per item
+count since what a width saves depends on how many items it splits.
+`options[1]` is the width the model predicts best and a near tie keeps it; the
+model only orders the options (`predicted_widths`). It is timed as the GRAM
+route trial is (random blocks of 8 to 24 regions, trimmed means),
+drops a clear loser early (`DROP_BLOCKS`), and stops trying options once its
+cost outgrows the saving the remaining regions could bring, which the runner
+keeps up to date in `trial.remaining`. A region with one possible width is
+decided at once. Needs `site.work` ready.
 """
 function width_trial!(site::RegionSite, items::Int, budget::Int)::TimedChoice{Int}
     return get!(site.trials, items) do
         widths = copy(predicted_widths(site.work, items, budget))
-        site.keep_serial && 1 ∉ widths && push!(widths, 1)
-        trial = TimedChoice(widths; samples=ITEM_WORK_SAMPLES, warmup=ITEM_WORK_WARMUP)
+        # The GRAM route trial's blocks, warm-up and trim; its 32 samples would end
+        # in two or three blocks, before a loser can be dropped at DROP_BLOCKS, so
+        # the quota is that many of the longest blocks.
+        blocks, warmup = 8:24, 1
+        trial = TimedChoice(widths; samples=DROP_BLOCKS * (last(blocks) - warmup), warmup, block_lengths=blocks,
+                            trim=0.03, seed=items, drop_blocks=DROP_BLOCKS)
         length(widths) == 1 && decide!(trial, widths[1])
         trial
     end

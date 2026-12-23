@@ -65,31 +65,22 @@ end
 """
     predicted_widths(w::ItemWork, items, budget) -> Vector{Int}
 
-The widths worth running a region of `items` items at, from the work `w` has
-measured: the width with the least predicted time (`best_width`), then the
-runner-up if its predicted time is within `RECHECK_CUTOFF` times the best's.
-A slower width cannot win a trial, so it is not offered one. The start-and-join
-cost is the one after an idle gap, since callbacks are spaced by whole steps.
-The vector is reused; do not keep it.
+Every width a region of `items` items may run at under `budget` threads
+(`candidate_widths`: serial, each power of two, and the widest), ordered by the
+time the width model predicts from the work `w` has measured, best first, ties
+to the narrower. The model only orders: its start-and-join cost cannot see
+contention with other threads (the RHS spinners, a lock), so it never rules a
+width out, and the trial times them. The start-and-join cost is the one after an
+idle gap, since callbacks are spaced by whole steps. The vector is reused; do
+not keep it.
 """
 function predicted_widths(w::ItemWork, items::Int, budget::Int)::Vector{Int}
     items == w.widths_items && budget == w.widths_budget && return w.widths
     mean_ns = median(w.mean_ns)
     heaviest_ns = max(median(w.max_ns), mean_ns)
     costs = width_costs(budget)
-    cost(width) = start_join_cost_ns(costs, width; idle=true)
-    time_at(width) = region_time_ns(mean_ns * items, heaviest_ns, width, cost(width))
-    widths = candidate_widths(min(budget, items))
-    best = best_width(mean_ns * items, heaviest_ns, widths, cost)
-    runner = 0
-    for width in widths
-        width == best && continue
-        time_at(width) <= RECHECK_CUTOFF * time_at(best) || continue
-        (runner == 0 || time_at(width) < time_at(runner)) && (runner = width)
-    end
-    empty!(w.widths)
-    push!(w.widths, best)
-    runner > 0 && push!(w.widths, runner)
+    time_at(width) = region_time_ns(mean_ns * items, heaviest_ns, width, start_join_cost_ns(costs, width; idle=true))
+    w.widths = sort!(candidate_widths(min(budget, items)); by=width -> (time_at(width), width))
     w.widths_items, w.widths_budget = items, budget
     return w.widths
 end

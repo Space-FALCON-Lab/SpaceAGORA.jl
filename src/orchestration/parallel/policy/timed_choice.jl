@@ -73,6 +73,9 @@ mutable struct TimedChoice{T}
     block_lengths::UnitRange{Int}  # uses per block, drawn from this range
     rng::Random.Xoshiro      # the trial's own generator: draws nothing from the run's
     trim::Float64            # 0: compare medians; else means without this share of each tail
+    blocks::Vector{Int}      # blocks each option has been handed in the first trial
+    eliminated::Vector{Bool} # first trial: option dropped as a clear loser, for good
+    drop_blocks::Int         # blocks every live option needs before a loser is dropped; 0: never
 end
 
 const TRIAL_SAMPLES = 3
@@ -84,15 +87,23 @@ const RECHECK_FIRST_USES = 64
 # A route this many times slower than the incumbent cannot win, so a re-trial
 # stops spending uses on it.
 const RECHECK_CUTOFF = 4.0
+# The first trial of a trial that opts in (`drop_blocks`) drops an option once
+# every live option has had `DROP_BLOCKS` blocks and its estimate is at least
+# `DROP_MARGIN` above the leader's. Chosen on logged control ticks of the Mars
+# 8-thread run: at 4 blocks and 25% the eventual best width was dropped in
+# 0.25-0.30% of replays on the busiest key. Dropped options stay out of re-checks.
+const DROP_BLOCKS = 4
+const DROP_MARGIN = 0.25
 
 function TimedChoice(options::AbstractVector{T}; samples::Int=TRIAL_SAMPLES, warmup::Int=0,
                      block_lengths::UnitRange{Int}=(warmup + 1):(warmup + 1), trim::Float64=0.0,
-                     seed::Integer=0) where {T}
+                     seed::Integer=0, drop_blocks::Int=0) where {T}
     rng = Random.Xoshiro(seed)
     return TimedChoice{T}(collect(options), [Float64[] for _ in options], nothing, samples, warmup, 0,
                           nothing, zeros(length(options)), Inf, samples, 1, rand(rng, block_lengths),
                           fill(false, length(options)), 0, NaN, 0, typemax(Int), RECHECK_FIRST_USES,
-                          block_lengths, rng, trim)
+                          block_lengths, rng, trim, zeros(Int, length(options)), fill(false, length(options)),
+                          drop_blocks)
 end
 
 _median(s) = sort(s)[cld(length(s), 2)]
@@ -115,12 +126,27 @@ function next_option(tc::TimedChoice)
         tc.uses >= tc.recheck_at && _start_recheck!(tc)
         tc.decision === nothing || return tc.decision
     end
-    all(i -> _filled(tc, i), eachindex(tc.options)) && return _decide!(tc)
+    (all(i -> _filled(tc, i), eachindex(tc.options)) || _exploring_too_dear(tc)) && return _decide!(tc)
     while tc.left == 0 || _filled(tc, tc.cursor)
         tc.cursor = tc.cursor % length(tc.options) + 1
         tc.left = _block_length(tc)
     end
     return tc.options[tc.cursor]
+end
+
+# Whether the first trial has already spent more on options other than its
+# leader than the regions still to come could repay: the seconds those samples
+# took beyond the leader's estimate, against `remaining` uses (the caller sets
+# it) times `TRIAL_MARGIN` of the leader's estimate, the least saving that would
+# be adopted. Judged once every live option has a sample, so the leader rests
+# on all of them; a trial without a finite `remaining` is never cut short.
+function _exploring_too_dear(tc::TimedChoice)::Bool
+    (tc.incumbent == 0 && isfinite(tc.remaining) && tc.drop_blocks > 0) || return false
+    live = [i for i in eachindex(tc.options) if !tc.dropped[i]]
+    all(i -> !isempty(tc.samples[i]), live) || return false
+    leader = minimum(_estimate(tc, tc.samples[i]) for i in live)
+    excess = sum(sum(max.(tc.samples[i] .- leader, 0.0)) for i in live)
+    return excess > tc.remaining * TRIAL_MARGIN * leader
 end
 
 function _decide!(tc::TimedChoice)
@@ -148,7 +174,7 @@ function _start_recheck!(tc::TimedChoice)
     tc.incumbent = findfirst(==(tc.decision), tc.options)
     tc.incumbent_s = median_of(tc, tc.decision)
     foreach(empty!, tc.samples)
-    fill!(tc.dropped, false)
+    copyto!(tc.dropped, tc.eliminated)
     tc.quota = cld(tc.nsamples, 2)
     tc.decision = nothing
     tc.cursor = 1
@@ -170,6 +196,7 @@ function record!(tc::TimedChoice, option, seconds::Real)
     i === nothing && return nothing
     option == tc.options[tc.cursor] && tc.left > 0 && (tc.left -= 1)
     if option != tc.last
+        tc.blocks[i] += 1
         tc.last = option
         tc.skip = tc.warmup
     end
@@ -181,6 +208,19 @@ function record!(tc::TimedChoice, option, seconds::Real)
     if length(s) < tc.quota
         push!(s, Float64(seconds))
         tc.incumbent != 0 && i != tc.incumbent && _drop_if_hopeless!(tc, i)
+        tc.incumbent == 0 && tc.drop_blocks > 0 && _drop_losers!(tc)
+    end
+    return nothing
+end
+
+# See `DROP_MARGIN`. Needs every live option to have had `drop_blocks` blocks.
+function _drop_losers!(tc::TimedChoice)
+    live = [i for i in eachindex(tc.options) if !tc.dropped[i]]
+    all(i -> tc.blocks[i] >= tc.drop_blocks && !isempty(tc.samples[i]), live) || return nothing
+    estimates = [_estimate(tc, tc.samples[i]) for i in live]
+    leader = minimum(estimates)
+    for (i, e) in zip(live, estimates)
+        e >= (1 + DROP_MARGIN) * leader && (tc.dropped[i] = tc.eliminated[i] = true)
     end
     return nothing
 end
@@ -237,6 +277,8 @@ function restart!(tc::TimedChoice{T}, options::AbstractVector{T}) where {T}
     tc.last = nothing
     tc.quota = tc.nsamples
     tc.dropped = fill(false, length(options))
+    tc.blocks = zeros(Int, length(options))
+    tc.eliminated = fill(false, length(options))
     tc.incumbent = 0
     tc.cursor = 1
     tc.left = _block_length(tc)

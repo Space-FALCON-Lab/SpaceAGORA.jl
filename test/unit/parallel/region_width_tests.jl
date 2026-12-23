@@ -54,15 +54,17 @@ end
 @testset "predicted widths: serial for tiny work, threaded for large, bounded by the heaviest item" begin
     # 64 items of 50 ns are 3.2 us of work, less than the cheapest region start.
     @test first(PP.predicted_widths(measured_work(50.0), 64, BUDGET)) == 1
-    # 64 items of 100 us: the widest width, and serial is too slow to be worth a trial.
+    # 64 items of 100 us: the widest width first. The model only orders: serial is
+    # last, not left out, since contention it cannot see could make it the best.
     large = PP.predicted_widths(measured_work(100e3), 64, BUDGET)
     @test first(large) == 7
-    @test 1 ∉ large
+    @test last(large) == 1
+    @test sort(large) == [1, 2, 4, 7]
     # Two items of 1 ms split in two; a third width has no item to take.
     @test first(PP.predicted_widths(measured_work(1e6), 2, BUDGET)) == 2
     # One item of 6 ms among 63 of 10 us: past width 2 the heaviest item bounds the region.
     @test first(PP.predicted_widths(measured_work(10e3; items=64, heaviest_ns=6e6), 64, BUDGET)) == 2
-    # The model's choice is options[1] of the trial, with a runner-up when one is close.
+    # The model's choice is options[1] of the trial.
     @test PP.predicted_widths(measured_work(50.0), 64, BUDGET)[1] == 1
     # Asking again for the same region allocates nothing.
     work = measured_work(100e3)
@@ -121,15 +123,77 @@ end
     @test PP.width_trial!(site, 32, BUDGET) === PP.width_trial!(site, 32, BUDGET)
     @test PP.width_trial!(site, 32, BUDGET).options[1] == 7
     @test PP.width_trial!(site, 16, BUDGET) !== PP.width_trial!(site, 32, BUDGET)
-    # Tiny work and 2 items: one width worth timing, so it is decided without a trial.
+    @test sort(PP.width_trial!(site, 32, BUDGET).options) == [1, 2, 4, 7]
+    # One item has one width: decided without a trial.
     one = PP.RegionSite(measured_work(1.0), Dict{Int, PP.TimedChoice{Int}}())
-    @test PP.width_trial!(one, 2, BUDGET).decision == 1
+    @test PP.width_trial!(one, 1, BUDGET).decision == 1
 
-    # A site whose items may queue on a lock also times serial, which the model
-    # rules out for large work (it sees only per-item time).
-    locked = PP.RegionSite(measured_work(100e3), Dict{Int, PP.TimedChoice{Int}}(); keep_serial=true)
-    @test PP.width_trial!(locked, 32, BUDGET).options[[1, end]] == [7, 1]
-    @test 1 ∉ PP.width_trial!(PP.RegionSite(measured_work(100e3), Dict{Int, PP.TimedChoice{Int}}()), 32, BUDGET).options
+end
+
+# Runs a site's trial on injected region times, as `_run_region!` does: the
+# runner keeps `remaining` up to date and reports the time of the width it was
+# handed. Returns the uses until the trial decided, or `nothing`.
+function drive!(trial, seconds; remaining=1e6, limit=3000)
+    for use in 1:limit
+        trial.remaining = remaining
+        width = PP.next_option(trial)
+        trial.decision === nothing || return use
+        PP.record!(trial, width, seconds[width])
+    end
+    return nothing
+end
+fresh_trial(items=32) = PP.width_trial!(PP.RegionSite(measured_work(100e3), Dict{Int, PP.TimedChoice{Int}}()), items, BUDGET)
+
+@testset "the trial finds a width the model did not propose, and serial when it wins" begin
+    model_pick = first(PP.predicted_widths(measured_work(100e3), 32, BUDGET))
+    @test model_pick == 7
+    # Contention makes width 2 the fastest; the model offered 7 first.
+    trial = fresh_trial()
+    @test drive!(trial, Dict(1 => 1.0e-2, 2 => 3.0e-3, 4 => 5.0e-3, 7 => 6.0e-3)) !== nothing
+    @test trial.decision == 2
+    # Threading loses everywhere: serial.
+    trial = fresh_trial()
+    @test drive!(trial, Dict(1 => 1.0e-3, 2 => 2.0e-3, 4 => 3.0e-3, 7 => 4.0e-3)) !== nothing
+    @test trial.decision == 1
+    # The model's pick stays when nothing beats it by the margin.
+    trial = fresh_trial()
+    drive!(trial, Dict(1 => 1.0e-2, 2 => 5.0e-3, 4 => 5.0e-3, 7 => 4.8e-3))
+    @test trial.decision == 7
+end
+
+@testset "a clear loser is dropped once every width has had 4 blocks, not before" begin
+    trial = fresh_trial()
+    seconds = Dict(1 => 1.0e-2, 2 => 3.0e-3, 4 => 3.1e-3, 7 => 3.2e-3)   # serial is 3x the leader
+    first_drop = nothing
+    for use in 1:2000
+        trial.remaining = 1e6
+        width = PP.next_option(trial)
+        trial.decision === nothing || break
+        PP.record!(trial, width, seconds[width])
+        if first_drop === nothing && any(trial.dropped)
+            first_drop = use
+            @test all(>=(PP.DROP_BLOCKS), trial.blocks)     # not before every width had 4 blocks
+            @test trial.dropped[findfirst(==(1), trial.options)]     # the loser, and only widths 2x worse go
+        end
+    end
+    @test first_drop !== nothing
+    @test !trial.dropped[findfirst(==(2), trial.options)]     # the best is never dropped
+    # Widths within the margin of the leader stay in.
+    close_trial = fresh_trial()
+    drive!(close_trial, Dict(1 => 1.2e-2, 2 => 3.0e-3, 4 => 3.3e-3, 7 => 3.6e-3))
+    @test !any(close_trial.dropped[findall(w -> w != 1, close_trial.options)])
+end
+
+@testset "a site with little work to come does not run the whole ladder" begin
+    seconds = Dict(1 => 1.0e-3, 2 => 5.0e-3, 4 => 5.0e-3, 7 => 5.0e-3)
+    short = drive!(fresh_trial(), seconds; remaining=20.0)
+    long = drive!(fresh_trial(), seconds; remaining=1e6)
+    @test short < long
+    trial = fresh_trial()
+    drive!(trial, seconds; remaining=20.0)
+    @test trial.decision == 1
+    # Without a count of regions to come the trial is not cut short.
+    @test drive!(fresh_trial(), seconds; remaining=Inf) == long
 end
 
 @testset "the trace line names the regions run and each item count's width" begin

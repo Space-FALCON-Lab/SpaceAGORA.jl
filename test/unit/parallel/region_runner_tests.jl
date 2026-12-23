@@ -103,22 +103,27 @@ function hold(l::ReentrantLock, ns::Int)
     return nothing
 end
 
-# Runs `regions` regions of `n` items, each holding `lock_of(i)` for 300 us, and
-# returns the site's trial. The first regions run serial,
-# which is how a site measures its work before the model sizes it.
-function width_under_locks(lock_of, source; n=8, regions=80)
+# Runs regions of `n` items, each holding `lock_of(i)` for 300 us, until the
+# site's trial first decides, and returns its decision with the seconds per
+# width it measured (a later re-check discards them). The first regions run
+# serial, which is how a site measures its work before the model sizes it.
+function width_under_locks(lock_of, source; n=8, regions=3000)
     width_budget = min(4, Threads.nthreads())
     PP._width_cost_cache[width_budget] = PP.WidthCost(
         [w for w in (2, 4) if w <= width_budget], [10e3, 20e3][1:(width_budget >= 4 ? 2 : 1)],
         [10e3, 20e3][1:(width_budget >= 4 ? 2 : 1)], 200_000)
-    site = PP.RegionSite(; keep_serial=true)
+    site = PP.RegionSite()
     for r in 1:regions
         decision = (modeled=PP.item_work_ready(site.work), use_threads=false, allotment=1, budget=width_budget)
         CB._run_region!(nothing, source, site, decision, n) do i
             hold(lock_of(i), 300_000)
         end
+        trial = get(site.trials, n, nothing)
+        if trial !== nothing && trial.decision !== nothing
+            return trial.decision, Dict(w => PP.median_of(trial, w) for w in trial.options)
+        end
     end
-    return site.trials[n]
+    error("the trial did not decide in $regions regions")
 end
 
 @testset "a site whose items queue on one lock does not pick a width that loses to serial" begin
@@ -129,14 +134,13 @@ end
         # costs no more than serial within the margin a near tie keeps the model's
         # choice for (an exact tie is not a loss).
         shared = ReentrantLock()
-        trial = width_under_locks(_ -> shared, :region_shared_lock_test)
-        @test trial.decision !== nothing
-        @test PP.median_of(trial, trial.decision) <= (1 + PP.TRIAL_MARGIN) * PP.median_of(trial, 1)
+        width, seconds = width_under_locks(_ -> shared, :region_shared_lock_test)
+        @test seconds[width] <= (1 + PP.TRIAL_MARGIN) * seconds[1]
         # A lock each does not queue: threading is chosen, and it is faster.
         separate = [ReentrantLock() for _ in 1:8]
-        trial = width_under_locks(i -> separate[i], :region_separate_lock_test)
-        @test trial.decision > 1
-        @test PP.median_of(trial, trial.decision) < PP.median_of(trial, 1)
+        width, seconds = width_under_locks(i -> separate[i], :region_separate_lock_test)
+        @test width > 1
+        @test seconds[width] < seconds[1]
     end
 end
 

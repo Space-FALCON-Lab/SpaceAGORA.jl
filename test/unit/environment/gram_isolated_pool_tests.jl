@@ -607,33 +607,4 @@ end
     end
 end
 
-# Whether the per-satellite density loop's threads queue on one GRAM lock: they
-# do with one shared instance, or under the global lock scope, and do not with an
-# instance per satellite under the model scope.
-if POOL_GRAM_READY
-    @testset "the density loop's lock sharing follows the instances and the lock scope" begin
-        _, p = pool_params(3)
-        model = POOL_MODEL
-        shares() = CB._density_loop_shares_lock(p, model)
-        if !EM._gram_concurrent_instances_safe(model)
-            @test_skip "this libGRAM does not allow concurrent instances"
-        else
-            withenv("SPACEAGORA_GRAM_PER_SAT_INSTANCES" => "0", "SPACEAGORA_GRAM_LOCK_SCOPE" => nothing) do
-                SpaceAGORA.SimulationEngine._initialize_density_model_instances!(p)
-                @test isempty(p.shared_buffers.density_models)
-                @test shares()                                   # (a) one shared instance
-            end
-            withenv("SPACEAGORA_GRAM_PER_SAT_INSTANCES" => "1", "SPACEAGORA_GRAM_LOCK_SCOPE" => "model") do
-                SpaceAGORA.SimulationEngine._initialize_density_model_instances!(p)
-                @test length(p.shared_buffers.density_models) == 3
-                @test !shares()                                  # (b) a lock each
-            end
-            withenv("SPACEAGORA_GRAM_LOCK_SCOPE" => "global") do
-                @test shares()                                   # (c) the process-wide lock
-            end
-        end
-        @test !CB._density_loop_shares_lock(p, SM.ExponentialAtmosphereModel(SM.Earth()))
-    end
-end
-
 end # module

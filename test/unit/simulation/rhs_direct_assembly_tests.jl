@@ -807,8 +807,9 @@ end
     @test isequal(finals["auto"], finals["0"])
 end
 
-# The solve's callback regions (thermal, density, control) follow the same arm.
-@testset "Spin barrier covers the callback regions" begin
+# The solve's callback regions (thermal, density, control) stay on the channel
+# pool whatever the spin arm is: the spin workers pick a request up ms late.
+@testset "Callback regions stay on the channel pool" begin
     CB = SpaceAGORA.SimulationModel.SimulationCallbacks
     PP = SpaceAGORA.SimulationModel.ParallelPolicy
     args = _rhs_direct_assembly_config(n_sats=3)
@@ -823,10 +824,8 @@ end
         end
         @test seen == [1, 1, 1]
         opened = any(key -> key[2] === :thermal_callback, keys(PP._persistent_foreach_pools))
-        Threads.nthreads() > 1 && @test opened == !spin
+        Threads.nthreads() > 1 && @test opened
     end
-    # No RHS env snapshot yet (before the first RHS call): channel pool.
-    @test !CB._callback_spin_active(ODEParams(n_sats=3, args=args))
     PP._destroy_persistent_foreach_scope!(PP._active_policy_scope_id())
 end
 

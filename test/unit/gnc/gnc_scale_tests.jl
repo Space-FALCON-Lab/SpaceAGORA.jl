@@ -478,8 +478,9 @@ end
         @test estimate((Float64[], Float64[], Float64[])) ≈ 16392 / 20.0   # no clocks: the step bound
     end
 
-    @testset "two due ticks on the spin pool overlap and leave its width alone" begin
-        # Needs a pool of at least two workers; with fewer there is no width to keep.
+    @testset "two due ticks leave a live spin pool alone" begin
+        # The callback pool's spin dispatch took 11-13 ms to be picked up, so ticks run on
+        # their own channel pool; the spin pool's generations and width stay as the RHS left them.
         if Threads.nthreads() >= 3
             PP = SpaceAGORA.SimulationModel.ParallelPolicy
             nt = Threads.nthreads()
@@ -489,10 +490,11 @@ end
                     PP.threaded_foreach_worker_spin((_, _) -> nothing, :rhs_harmonics_batch, nt, nt)   # an RHS dispatch
                     pool = PP._spin_barrier_pool_for(:rhs_harmonics_batch)
                     width = pool.width[]
+                    gens = [g[] for g in pool.worker_gen]
                     @test width >= 2
                     ran = zeros(Int, 2)
                     ids = zeros(Int, 2)
-                    CB._callback_foreach(p, :control_callback, 2, nt) do i
+                    CB._callback_foreach(p, :spin_probe_callback, 2, nt) do i
                         ran[i] += 1
                         ids[i] = Threads.threadid()
                         t0 = time_ns()
@@ -500,10 +502,10 @@ end
                     end
                     @test ran == [1, 1]
                     @test ids[1] != ids[2]
-                    # Narrowing it would park the other workers, and the RHS's next dispatch
-                    # would pay their wake-ups, every step.
                     @test pool.width[] == width
+                    @test [g[] for g in pool.worker_gen] == gens
                 finally
+                    PP._destroy_persistent_foreach_scope!(PP._active_policy_scope_id())
                     PP.release_spin_barrier_pool!(:rhs_harmonics_batch)
                 end
             end

@@ -506,8 +506,7 @@ end
     wind::Bool,
     p;
     allotment_hint::Int=max(1, Threads.nthreads()),
-    auto_pool::Bool=false,
-    spin::Bool=false
+    auto_pool::Bool=false
 )::Bool
     return false
 end
@@ -524,8 +523,7 @@ function _gram_isolated_pool_batch_eval!(
     wind::Bool,
     p;
     allotment_hint::Int=max(1, Threads.nthreads()),
-    auto_pool::Bool=false,
-    spin::Bool=false
+    auto_pool::Bool=false
 )::Bool
     n = length(hs)
     _gram_isolated_pool_native_items(rhos, Ts, winds, density_model, hs, lats, lons, el_time, wind, p) > 0 || return false
@@ -535,10 +533,7 @@ function _gram_isolated_pool_batch_eval!(
     workers > 1 || return false
 
     models, locks = _ensure_gram_isolated_pool!(p, density_model, workers)
-    dispatch = spin && _callback_spin_active(p) ?
-        (f -> ParallelPolicy.threaded_foreach_worker_spin(f, :rhs_harmonics_batch, n, workers)) :
-        (f -> ParallelPolicy.threaded_foreach_worker_persistent(f, :rhs_gram_batch, n, workers))
-    dispatch() do worker_id, idx
+    ParallelPolicy.threaded_foreach_worker_persistent(:rhs_gram_batch, n, workers) do worker_id, idx
         model_i = models[worker_id]::EnvironmentModels.GRAMAtmosphereModel
         lock_i = locks[worker_id]
         h = Float64(hs[idx])

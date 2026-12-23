@@ -11,6 +11,9 @@ using .SimulationModel
 
 const PP_PROBES = SimulationModel.ParallelPolicy
 
+# Pool keys also carry the first pinned thread; a probe only cares about scope and source.
+_has_pool(pools, scope, source) = any(k -> k[1] == scope && k[2] == source, keys(pools))
+
 @testset "Parallel Policy Coverage Debt Probes" begin
     policy = PP_PROBES
     @test Threads.nthreads() > 1
@@ -218,16 +221,16 @@ const PP_PROBES = SimulationModel.ParallelPolicy
                 @test policy.threaded_foreach_worker_persistent(:probe_work, 0, 2, (w, i) -> error("never")) === nothing
 
                 lock(policy._persistent_foreach_lock) do
-                    @test haskey(policy._persistent_foreach_pools, (scope_id, :probe_chan))
-                    @test haskey(policy._persistent_foreach_worker_pools, (scope_id, :probe_work))
+                    @test _has_pool(policy._persistent_foreach_pools, scope_id, :probe_chan)
+                    @test _has_pool(policy._persistent_foreach_worker_pools, scope_id, :probe_work)
                 end
                 return scope_id
             end
 
             # Scope teardown removed and shut down both pools.
             lock(policy._persistent_foreach_lock) do
-                @test !haskey(policy._persistent_foreach_pools, (scope_used, :probe_chan))
-                @test !haskey(policy._persistent_foreach_worker_pools, (scope_used, :probe_work))
+                @test !_has_pool(policy._persistent_foreach_pools, scope_used, :probe_chan)
+                @test !_has_pool(policy._persistent_foreach_worker_pools, scope_used, :probe_work)
             end
         end
 
@@ -248,8 +251,8 @@ const PP_PROBES = SimulationModel.ParallelPolicy
             @test acc_off_w[] == sum(1:5)
             global_id = policy._active_policy_scope_id()
             lock(policy._persistent_foreach_lock) do
-                @test !haskey(policy._persistent_foreach_pools, (global_id, :probe_disabled))
-                @test !haskey(policy._persistent_foreach_worker_pools, (global_id, :probe_disabled))
+                @test !_has_pool(policy._persistent_foreach_pools, global_id, :probe_disabled)
+                @test !_has_pool(policy._persistent_foreach_worker_pools, global_id, :probe_disabled)
             end
         end
 
@@ -398,8 +401,8 @@ const PP_PROBES = SimulationModel.ParallelPolicy
                 )
                 @test acc[] == 3 * sum(1:4)
                 lock(policy._persistent_foreach_lock) do
-                    @test haskey(policy._persistent_foreach_pools, (scope_id, :probe_all))
-                    @test haskey(policy._persistent_foreach_worker_pools, (scope_id, :probe_all))
+                    @test _has_pool(policy._persistent_foreach_pools, scope_id, :probe_all)
+                    @test _has_pool(policy._persistent_foreach_worker_pools, scope_id, :probe_all)
                 end
                 lock(policy._spin_barrier_lock) do
                     @test haskey(policy._spin_barrier_pools, (scope_id, :probe_all))
@@ -407,8 +410,8 @@ const PP_PROBES = SimulationModel.ParallelPolicy
                 return scope_id
             end
             lock(policy._persistent_foreach_lock) do
-                @test !haskey(policy._persistent_foreach_pools, (all_scope, :probe_all))
-                @test !haskey(policy._persistent_foreach_worker_pools, (all_scope, :probe_all))
+                @test !_has_pool(policy._persistent_foreach_pools, all_scope, :probe_all)
+                @test !_has_pool(policy._persistent_foreach_worker_pools, all_scope, :probe_all)
             end
             lock(policy._spin_barrier_lock) do
                 @test !haskey(policy._spin_barrier_pools, (all_scope, :probe_all))

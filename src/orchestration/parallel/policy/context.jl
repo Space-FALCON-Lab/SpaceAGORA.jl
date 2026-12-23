@@ -132,12 +132,14 @@ end
 #   - another solve may run (several scopes in flight, or a campaign sample):
 #     the threads beyond this solve's budget belong to those solves.
 #
-# All pools map worker w to the same spare thread, so a dispatch nested in
-# another pool's item (the density track-cache refresh inside the per-satellite
-# density region) puts its workers on threads the outer workers also use. That
-# is safe: an outer worker waiting on `take!` or `wait` yields its thread, and
-# nothing on these paths busy-waits. It can queue behind an outer worker that is
-# still computing, which costs time, not progress.
+# All pools map worker w to the same spare thread. The one nested dispatch is
+# the :rhs_gram_batch worker pool opened by the GRAM track-cache refresh
+# (callbacks/gram_track_cache/refresh.jl) inside a :density_callback item, and
+# only with the isolated GRAM pool forced on. Safe: the outer worker blocks in
+# `take!` on the inner done channel, or in `lock` on the inner run lock, and both
+# yield its thread to the inner worker sticky to it; nothing on these paths
+# busy-waits. An inner worker can queue behind an outer worker that is still
+# computing, which costs time, not progress.
 function _pool_pin_first_thread()::Int
     budget = effective_inner_thread_budget()
     budget >= Threads.nthreads() && return 0

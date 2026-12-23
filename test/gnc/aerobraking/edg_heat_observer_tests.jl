@@ -472,4 +472,38 @@ end
  @test solve_with(8)==one
 end
 
+# Counts the collections of the EDG heat states, which visit every GNC model.
+struct HeatStateScanCounter
+ scans::Base.RefValue{Int}
+end
+CH._edg_heat_state(m::HeatStateScanCounter)=(m.scans[]+=1;nothing)
+
+@testset "Heat states are collected once per pass, not once per spacecraft" begin
+ function initialize_with(num_sats)
+  c=_edg_test_context(heat_load_limit_j_cm2=30.)
+  planet=c.args.environment_model.planet
+  # Separate control and guidance states: a pass must reach both.
+  states=[_EDG_SM.AerobrakingEnergyDepletionState(num_sats=num_sats) for _ in 1:2]
+  scans=Ref(0)
+  args=_EDG_SM.SimulationConfiguration(
+   environment_model=c.args.environment_model,
+   dynamics_model=_EDG_SM.DynamicsModel(fill(c.spacecraft,num_sats),(_EDG_SM.InverseSquaredGravityModel(),)),
+   control_model=_EDG_SM.ControlModel((_EDG_SM.AerobrakingEnergyDepletionControlModel(c.config,states[1]),),[1.]),
+   guidance_model=_EDG_SM.GuidanceModel((_EDG_SM.AerobrakingEnergyDepletionGuidanceModel(c.config,states[2]),HeatStateScanCounter(scans)),[1.,1.]),
+   initial_time=c.args.initial_time)
+  p=_EDG_SM.ODEParams(n_sats=num_sats,args=args)
+  # Odd spacecraft start below the entry interface (160 km), even ones above.
+  u=ComponentVector(sc=[(pos=[planet.Rp_e+(isodd(i) ? 140000. : 180000.),0.,0.],vel=[1000.,0.,0.],mass=461.,heat_loads=zeros(3)) for i in 1:num_sats])
+  wrapped=_edg_observe_heat_callbacks(CallbackSet(),num_sats)
+  w=ObserverWitness(p,t->u,u,0.,0.,false)
+  foreach(cb->cb.initialize(cb,u,0.,w),wrapped.discrete_callbacks)
+  found=CH._edg_heat_states(args)
+  @test length(found)==2 && all(found.===states)
+  @test all(state->state.heat_boundary_inside==isodd.(1:num_sats),states)
+  return scans[]-1 # without the collection just above
+ end
+ @test initialize_with(1)==1
+ @test initialize_with(4)==1
+end
+
 end

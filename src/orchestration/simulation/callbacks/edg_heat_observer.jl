@@ -151,9 +151,11 @@ function _edg_observe_heat_callbacks(callbacks::CallbackSet, num_sats::Int)
     end
     function record_initial_side!(u, t, integrator)
         u = state_view(u, integrator.p)
+        # The same for every spacecraft: collecting it scans every GNC model.
+        states = _edg_heat_states(integrator.p.args)
         for idx in 1:num_sats
             initial_inside = initial_side(u, t, integrator.p, idx)
-            for state in _edg_heat_states(integrator.p.args)
+            for state in states
                 # This records the initial side, without inventing an entry or
                 # altering a guidance plan already constructed at solve start.
                 state.heat_boundary_inside[idx] = initial_inside

@@ -459,7 +459,7 @@ end
     # make the winds follow thread scheduling. The lock-free caller is the
     # isolated pool, which owns its own instances and declines such winds.
     if env.density_history_dependent && !lock_free
-        return (use_threads=false, allotment=1, mode=mode, policy_applied=false)
+        return (use_threads=false, allotment=1, mode=mode, policy_applied=false, modeled=false, budget=1)
     end
     # A width pinned by the pre-solve sweep (V2) short-circuits the per-call
     # decision. It is only ever set after the static decision below said
@@ -472,7 +472,7 @@ end
         if hasproperty(sb, :density_callback_width)
             w = sb.density_callback_width[]
             if w > 0
-                return (use_threads=w > 1, allotment=w, mode=mode, policy_applied=false)
+                return (use_threads=w > 1, allotment=w, mode=mode, policy_applied=false, modeled=false, budget=w)
             end
         end
     end
@@ -482,7 +482,7 @@ end
     model = args.environment_model.density_model
     model_threadsafe = density_model_threadsafe(model)
     if !model_threadsafe && !env.density_assume_threadsafe
-        return (use_threads=false, allotment=1, mode=mode, policy_applied=false)
+        return (use_threads=false, allotment=1, mode=mode, policy_applied=false, modeled=false, budget=1)
     end
     # Native/point GRAM is serialized behind a process-wide lock (GRAM_LOCK), so
     # oversubscribing it below a reasonably high thread count wastes cycles
@@ -498,6 +498,11 @@ end
     # heavy_only is passed unconditionally: the guard only bites when the caller
     # says the per-satellite body is light, and `:on` overrides it either way.
     # See density_model_work_is_heavy for what "light" costs here.
+    # Measured work stands in for the item threshold and the minimum budget. The
+    # site's trial times every width, serial included, so native GRAM threads
+    # queueing on its `instance_lock` (one shared instance, the default) show up
+    # as a slower region. The isolated pool's own width is its trial's.
+    work = lock_free ? ParallelPolicy.NO_ITEM_WORK : _region_site(p, :density_callback).work
     policy = ParallelPolicy.thread_policy_decision(
         num_sats, penv;
         mode=mode,
@@ -507,8 +512,10 @@ end
         heavy_only=true,
         heavy_work=heavy_work,
         source=source,
+        work=work,
     )
-    return (use_threads=policy.use_threads, allotment=policy.allotment, mode=mode, policy_applied=true)
+    return (use_threads=policy.use_threads, allotment=policy.allotment, mode=mode, policy_applied=true,
+        modeled=policy.modeled, budget=policy.budget)
 end
 
 # Whether the periodic ticks of `model` (navigation, guidance or control) for
@@ -541,15 +548,13 @@ concurrency(::_simulation_model_module.AerobrakingEnergyDepletionGuidanceModel) 
 # The decision for a navigation, guidance or control tick over `num_sats`
 # spacecraft. All three share the control settings and policy source.
 #
-# A tick of at least the control threshold spacecraft threads. A shorter one
-# (down to `trial_floor`, the fewest spacecraft worth timing: 2 inside a run,
-# where the scope's slot can hold the trial) is not known to be too cheap to
-# thread: under `auto` the decision then reports `trial=true`, and the caller
-# times a serial and a pooled tick (`_run_due!`) and keeps the faster. What a
-# tick of a given model costs is only known by running it, and two EDG ticks
-# of 2.4 ms each repay a dispatch where two navigation ticks of microseconds do
-# not.
-@inline function _gnc_tick_thread_decision(p, model, num_sats::Int, trial_floor::Int=typemax(Int))
+# What a tick of a given model costs is only known by running it, and two EDG
+# ticks of 2.4 ms each repay a dispatch where two navigation ticks of
+# microseconds do not. So until the model's ticks have measured their
+# per-spacecraft work (`work`, `ParallelPolicy.ItemWork`) the control threshold
+# decides, and after it the width model does, confirmed by the model's trial
+# for this due count (`_run_region!`).
+@inline function _gnc_tick_thread_decision(p, model, num_sats::Int; work::ParallelPolicy.ItemWork=ParallelPolicy.NO_ITEM_WORK)
     env = _callback_env_config(p)
     penv = _policy_env_config(p)
     mode = env.control_parallel_mode
@@ -558,19 +563,19 @@ concurrency(::_simulation_model_module.AerobrakingEnergyDepletionGuidanceModel) 
 
     model_threadsafe = _may_thread(model, p, gnc_model_threadsafe(model))
     if !model_threadsafe && !env.control_assume_threadsafe
-        return (use_threads=false, allotment=1, mode=mode, policy_applied=false, trial=false)
+        return (use_threads=false, allotment=1, mode=mode, policy_applied=false, modeled=false, budget=1)
     end
-    threshold = env.control_thread_threshold
     policy = ParallelPolicy.thread_policy_decision(
         num_sats, penv;
         mode=mode,
-        threshold=min(threshold, trial_floor),
+        threshold=env.control_thread_threshold,
         outer_active=outer_active,
         allow_with_outer=allow_with_outer,
         source=:control_callback,
+        work=work,
     )
-    trial = policy.use_threads && mode === :auto && num_sats < threshold
-    return (use_threads=policy.use_threads, allotment=policy.allotment, mode=mode, policy_applied=true, trial=trial)
+    return (use_threads=policy.use_threads, allotment=policy.allotment, mode=mode, policy_applied=true,
+        modeled=policy.modeled, budget=policy.budget)
 end
 
 # `heavy_work` is a keyword with the same contract as the density version, and
@@ -605,6 +610,8 @@ end
         heavy_only=true,
         heavy_work=heavy_work,
         source=:thermal_callback,
+        work=_region_site(p, :thermal_callback).work,
     )
-    return (use_threads=policy.use_threads, allotment=policy.allotment, mode=mode, policy_applied=true)
+    return (use_threads=policy.use_threads, allotment=policy.allotment, mode=mode, policy_applied=true,
+        modeled=policy.modeled, budget=policy.budget)
 end

@@ -453,19 +453,19 @@ export RhsEffectorDecision, RhsExecutionPlan
     #   primary, or a SpacecraftSelection's resolved positions;
     # - `due`: scratch the tick loops fill with the positions due at one tick, so
     #   a tick allocates nothing (`_due_positions`);
-    # - `trials`: the `ParallelPolicy.TimedChoice{Symbol}` between a serial and a
-    #   pooled tick, one per power-of-two bucket of due spacecraft
-    #   (`_tick_trial`). Typed `Any` because ParallelPolicy is defined after this
-    #   file.
+    # - `site`: the `ParallelPolicy.RegionSite` of the model's ticks, made on the
+    #   first one (`_slot_site`): the per-spacecraft work they measured and the
+    #   trial between widths for each due count. Typed `Any` because ParallelPolicy
+    #   is defined after this file.
     struct GNCScopeSlot
         owner::String
         declared::Any
         positions::Vector{Int}
         due::Vector{Int}
-        trials::Dict{Int, Any}
+        site::Base.RefValue{Any}
     end
     GNCScopeSlot(owner, declared, positions) =
-        GNCScopeSlot(owner, declared, positions, similar(positions), Dict{Int, Any}())
+        GNCScopeSlot(owner, declared, positions, similar(positions), Ref{Any}(nothing))
 
     # The run's GNC scopes, one slot per model of each group in configuration
     # order (the configuration's models, then each spacecraft's bound copies), and,
@@ -510,6 +510,12 @@ export RhsEffectorDecision, RhsExecutionPlan
         # items (see `_gram_auto_route_trial`). Typed `Any` because ParallelPolicy
         # is defined after this file.
         gram_route_trials::Dict{Int, Any} = Dict{Int, Any}()
+        # The `ParallelPolicy.RegionSite` of the thermal and of the density
+        # callback, which size their threaded regions from measured work, made on
+        # first use (`_region_site`). Typed `Any` because ParallelPolicy is
+        # defined after this file.
+        thermal_region_site::Base.RefValue{Any} = Ref{Any}(nothing)
+        density_region_site::Base.RefValue{Any} = Ref{Any}(nothing)
         # Batches the density callback has run, for projecting the run's remaining
         # GRAM time (see `_gram_process_consider!`).
         gram_batches_seen::Base.RefValue{Int} = Ref(0)

@@ -26,6 +26,9 @@ its budget covers at least half the items it would have to spread.
 
 Two is also the smallest whole number that declines the reproduced loss: the
 density callback's own item count there is 16 on a budget of 4.
+
+A site that has measured its per-item work does not use this gate: the width
+model sees the budget and the work and picks the width (`ItemWork`).
 """
 const NESTED_INNER_MAX_ITEMS_PER_THREAD = 2
 
@@ -57,6 +60,7 @@ end
     outer_active::Bool=false,
     allow_with_outer::Bool=true,
     source::Symbol=:other,
+    work::ItemWork=NO_ITEM_WORK,
     env::Union{Nothing, PolicyDecisionEnvConfig}=nothing
 )
     # One OS thread: nothing here can thread, and the two ENV reads below
@@ -83,24 +87,29 @@ end
             threshold=max(1, threshold),
             num_items=max(0, num_items),
             adaptive_enabled=one_thread_adaptive,
-            desire=1
+            desire=1,
+            modeled=false
         )
     end
     budget = env === nothing ? effective_inner_thread_budget() : env.inner_thread_budget
-    min_auto_budget = env === nothing ? auto_thread_min_budget(source) : _snapshot_auto_min_budget(env, source)
-    auto_budget_allowed = mode != :auto || budget >= min_auto_budget
     adaptive_enabled = (mode == :auto) && (env === nothing ? adaptive_policy_enabled() : env.adaptive_enabled)
     policy_v2 = env !== nothing && env.policy_v2
-    # Permission to thread under an outer split is not an instruction to.
-    # See NESTED_INNER_MAX_ITEMS_PER_THREAD.
-    nested_inner_declined = policy_v2 && outer_active && allow_with_outer &&
-        !_nested_inner_split_pays(num_items, budget)
+    # A site that has measured its per-item work lets the width model choose in
+    # place of the fixed rules: the item threshold, the minimum budget, the
+    # nested-split gate and the light-work classification of `heavy_only`. The
+    # caller confirms the choice with a trial (`width_trial!`), so a wrong
+    # prediction costs a few regions, not the run.
+    measured = item_work_ready(work)
+    declined = (outer_active && !allow_with_outer) || (heavy_only && !heavy_work && !measured)
+    modeled = mode == :auto && policy_v2 && budget > 1 && num_items > 1 && !declined && measured
     # Callback and effector widths are the static rule, min(items, budget).
     # The per-call hint store and the AIMD controller that used to adapt them
     # were removed: the 2026-09-02 paper run shows no case where either won,
     # and R7 already bypassed both through `policy_v2`.
     desire = 1
-    if mode == :on
+    if modeled
+        desire = predicted_widths(work, num_items, budget)[1]
+    elseif mode == :on
         desire = max(2, budget)
     elseif mode == :auto
         desire = max(1, budget)
@@ -110,20 +119,21 @@ end
     use_threads =
         if budget <= 1 || num_items <= 1
             false
-        elseif !auto_budget_allowed
-            false
         elseif mode == :off
             false
         elseif mode == :on
             true
-        elseif outer_active && !allow_with_outer
+        elseif declined
             false
-        elseif nested_inner_declined
-            false
-        elseif heavy_only && !heavy_work
-            false
+        elseif modeled
+            desire > 1
         else
-            num_items >= max(1, threshold)
+            min_auto_budget = env === nothing ? auto_thread_min_budget(source) : _snapshot_auto_min_budget(env, source)
+            # Permission to thread under an outer split is not an instruction to.
+            # See NESTED_INNER_MAX_ITEMS_PER_THREAD.
+            nested_inner_declined = policy_v2 && outer_active && allow_with_outer &&
+                !_nested_inner_split_pays(num_items, budget)
+            budget >= min_auto_budget && !nested_inner_declined && num_items >= max(1, threshold)
         end
 
     allotted = use_threads ? allotment : 1
@@ -150,6 +160,7 @@ end
         threshold=max(1, threshold),
         num_items=max(0, num_items),
         adaptive_enabled=adaptive_enabled,
-        desire=max(1, desire)
+        desire=max(1, desire),
+        modeled=modeled
     )
 end

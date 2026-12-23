@@ -380,29 +380,43 @@ else
                 thermal_model=original.environment_model.thermal_model,
                 ephemerides_model=SM.SimpleEphemeridesModel())
             args = SM.SimConfig._with_configuration(original; environment_model=env)
-            withenv_plan("SPACEAGORA_GRAM_ISOLATED_POOL" => "auto", "SPACEAGORA_DENSITY_BATCH_PARALLEL" => "on", "SPACEAGORA_GRAM_WIND_MODE" => "nominal"; density=:on) do
-                p = SM.ODEParams(n_sats=n, args=args)
-                p.shared_buffers.et_start[] = SM.ephemerides_epoch_seconds(env.ephemerides_model, args.initial_time)
-                p.shared_buffers.callback_env_config[] = CB._snapshot_callback_env_config()
-                u = SpaceAGORA.SimulationEngine.build_initial_conditions(args)
-                cb = CB.get_density_callback(n, args.dynamics_model.dynamic_effectors, args)
-                # A step's sample closes at the next entry. The routes alternate in
-                # blocks of random length (8 to 24 entries, the first of each a
-                # warm-up) until each has 32 samples; the pool is built by its
-                # first use, which comes after the first serial block.
-                sol = (prob=(tspan=(0.0, 1.0e6),),)
-                for t in 0.0:600.0
-                    cb.affect!((p=p, u=u, t=t, sol=sol))
-                    t < 8.0 && @test isempty(p.shared_buffers.gram_isolated_pool_models)
-                    isempty(p.shared_buffers.gram_route_trials) ||
-                        first(values(p.shared_buffers.gram_route_trials)).decision === nothing || break
+            # Runs the density callback at t = 0, 1, ... until `until(p, steps)` (or 600 steps)
+            # and returns the run's parameters and every step's densities.
+            function run_callback(mode, until)
+                withenv_plan("SPACEAGORA_GRAM_ISOLATED_POOL" => mode, "SPACEAGORA_DENSITY_BATCH_PARALLEL" => "on", "SPACEAGORA_GRAM_WIND_MODE" => "nominal"; density=:on) do
+                    p = SM.ODEParams(n_sats=n, args=args)
+                    p.shared_buffers.et_start[] = SM.ephemerides_epoch_seconds(env.ephemerides_model, args.initial_time)
+                    p.shared_buffers.callback_env_config[] = CB._snapshot_callback_env_config()
+                    u = SpaceAGORA.SimulationEngine.build_initial_conditions(args)
+                    cb = CB.get_density_callback(n, args.dynamics_model.dynamic_effectors, args)
+                    # A step's sample closes at the next entry. The routes alternate in
+                    # blocks of random length (8 to 24 entries, the first of each a
+                    # warm-up); the pool is built by its first use, which comes after
+                    # the first serial block.
+                    sol = (prob=(tspan=(0.0, 1.0e6),),)
+                    densities = Vector{Float64}[]
+                    for t in 0.0:600.0
+                        cb.affect!((p=p, u=u, t=t, sol=sol))
+                        push!(densities, copy(p.shared_buffers.densities))
+                        t < 8.0 && mode == "auto" && @test isempty(p.shared_buffers.gram_isolated_pool_models)
+                        until(p, length(densities)) && break
+                    end
+                    return p, densities
                 end
-                @test !isempty(p.shared_buffers.gram_isolated_pool_models)
-                (trial,) = values(p.shared_buffers.gram_route_trials)
-                @test length.(trial.samples) == [32, 32]
-                @test p.shared_buffers.gram_pool_build_s[] > 0
-                @test trial.decision in (:serial, :pool)
             end
+            decided(p, _) = !isempty(p.shared_buffers.gram_route_trials) &&
+                first(values(p.shared_buffers.gram_route_trials)).decision !== nothing
+            p, auto_densities = run_callback("auto", decided)
+            @test !isempty(p.shared_buffers.gram_isolated_pool_models)
+            (trial,) = values(p.shared_buffers.gram_route_trials)
+            # Both routes were timed to the quota before the verdict.
+            @test length.(trial.samples) == [32, 32]
+            @test p.shared_buffers.gram_pool_build_s[] > 0
+            @test trial.decision in (:serial, :pool)
+            # The trial alternated routes mid-run; the densities are those of a run
+            # that never left the locked serial path, bit for bit.
+            _, serial_densities = run_callback("off", (_, k) -> k >= length(auto_densities))
+            @test auto_densities == serial_densities
         end
     end
 

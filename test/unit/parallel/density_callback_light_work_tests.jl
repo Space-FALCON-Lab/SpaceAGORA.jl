@@ -224,3 +224,29 @@ end
     @test staged_under(WIDE_ENV) == staged_under(OFF_ENV)
     @test all(isfinite, staged_under(WIDE_ENV)[1])
 end
+
+@testset "a density callback that has measured its work is sized by the width model" begin
+    if Threads.nthreads() < 2
+        @test_skip "needs julia --threads>=2"
+    else
+        PP = SpaceAGORA.SimulationModel.ParallelPolicy
+        PP._width_cost_cache[7] = PP.WidthCost([2, 4, 7], [10e3, 20e3, 30e3], [10e3, 20e3, 30e3], 200_000)
+        args = light_work_config(N_SATS)
+        p = light_work_params(args)
+        p.shared_buffers.policy_env_config[] = SpaceAGORA.SimulationModel.PolicyDecisionEnvConfig(7, false, 4, 16, 4, 16, true, true)
+        work = PP.ItemWork()
+        for _ in 1:(PP.ITEM_WORK_WARMUP + PP.ITEM_WORK_SAMPLES)
+            fill!(PP.item_ns_scratch!(work, 2), 1e6)
+            PP.record_item_work!(work, 2)
+        end
+        withenv_plan("SPACEAGORA_DENSITY_CALLBACK_PARALLEL" => "auto", "SPACEAGORA_DENSITY_CALLBACK_THREAD_THRESHOLD" => "64") do
+            before = CB._density_callback_thread_decision(p, args, N_SATS; heavy_work=true)
+            @test !before.use_threads && !before.modeled            # 8 satellites, threshold 64
+            p.shared_buffers.density_region_site[] = PP.RegionSite(work, Dict{Int, PP.TimedChoice{Int}}())
+            after = CB._density_callback_thread_decision(p, args, N_SATS; heavy_work=true)
+            @test after.modeled && after.use_threads && after.allotment > 1
+            # The isolated pool's own width (lock_free) is not this loop's to size.
+            @test !CB._density_callback_thread_decision(p, args, N_SATS; heavy_work=true, lock_free=true).modeled
+        end
+    end
+end

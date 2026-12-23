@@ -76,7 +76,7 @@ const _TELEMETRY_SNAPSHOT_FIELDS = (
     :threaded_elapsed_ns_total, :serial_elapsed_ns_total, :rhs_plan_source, :rhs_plan_mode,
     :rhs_plan_allotment, :rhs_plan_scheduler, :rhs_plan_sweep_ns, :rhs_plan_sweeps_total,
     :rhs_confirm_state, :rhs_confirm_pairs, :callback_width_density,
-    :callback_width_density_static
+    :callback_width_density_static, :width_cost_table
 )
 
 # Strings rather than Symbols, so the snapshot serializes to CSV and TOML as is.
@@ -160,6 +160,22 @@ function record_callback_width_selection!(source::Symbol, chosen::Integer, stati
             t.callback_width_density = Int64(max(0, chosen))
             t.callback_width_density_static = Int64(max(0, static))
         end
+    end
+    return nothing
+end
+
+"""
+    record_width_cost!()
+
+Measure (once per process) the start-and-join cost of a threaded region at each
+allowed width and record the table in this context's telemetry. Accounting
+only: no decision reads it yet.
+"""
+function record_width_cost!()
+    table = format_width_cost(width_costs())
+    ctx = _active_policy_context()
+    lock(ctx.lock) do
+        ctx.telemetry.width_cost_table = table
     end
     return nothing
 end

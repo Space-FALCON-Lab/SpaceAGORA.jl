@@ -163,17 +163,12 @@ function get_thermal_callback(num_sats::Int, args::SimulationConfiguration)
             p, num_sats;
             heavy_work=_thermal_callback_work_is_heavy(p, num_sats)
         )
-        use_threads = decision.use_threads
         started_ns = time_ns()
-        if use_threads
-            _callback_foreach(p, :thermal_callback, num_sats, decision.allotment) do i
-                @inbounds update_thermal_sat!(i, p, u, Float64(integrator.t))
-            end
-        else
-            @inbounds for i in 1:num_sats
-                update_thermal_sat!(i, p, u, Float64(integrator.t))
-            end
-        end
+        use_threads = _run_region!(
+            p, :thermal_callback, _region_site(p, :thermal_callback), decision, num_sats
+        ) do i
+            @inbounds update_thermal_sat!(i, p, u, Float64(integrator.t))
+        end > 1
         if decision.policy_applied
             ParallelPolicy.record_policy_observation!(
                 :thermal_callback;

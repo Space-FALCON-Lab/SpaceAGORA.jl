@@ -25,7 +25,7 @@ blocks. Every report after the first `warmup` of a block is then a sample.
 
 The decision compares medians, or, when `trim > 0`, means of the samples
 without the share `trim` of each tail (at least one sample off each end once
-there are 8): a median reports the light step when heavy steps are a minority,
+there are 3): a median reports the light step when heavy steps are a minority,
 while the trimmed mean still counts them and drops a lone stall. An alternative
 replaces the default only if its estimate is at least `TRIAL_MARGIN` faster, and only if the saving over
 `remaining` further uses repays its one-time cost, `hurdle[i]` seconds (zero by
@@ -100,7 +100,7 @@ _median(s) = sort(s)[cld(length(s), 2)]
 function _trimmed_mean(s, trim)
     v = sort(s)
     # At least one sample off each tail, so a single compile or stall cannot set the estimate.
-    k = length(v) >= 8 ? max(1, floor(Int, trim * length(v))) : 0
+    k = length(v) >= 3 ? max(1, floor(Int, trim * length(v))) : 0
     return sum(@view v[(k + 1):(length(v) - k)]) / (length(v) - 2k)
 end
 

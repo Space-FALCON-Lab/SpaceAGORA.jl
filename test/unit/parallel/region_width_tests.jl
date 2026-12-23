@@ -179,6 +179,30 @@ end
     @test used < 4 * 8 * 7                                  # four widths, eight samples, blocks of up to six
 end
 
+@testset "a re-check drops its highest and lowest sample, so one stall cannot switch the width" begin
+    seconds = Dict(1 => 1.0e-2, 2 => 3.0e-3, 4 => 5.0e-3, 7 => 6.0e-3)
+    trial = fresh_trial()
+    drive!(trial, w -> seconds[w])
+    @test trial.decision == 2
+    for _ in 1:200                                  # decided uses, up to the first re-check
+        trial.decision === nothing && break
+        PP.next_option(trial)
+    end
+    @test trial.decision === nothing
+    at_two, planted = findfirst(==(2), trial.options), false
+    for _ in 1:1000
+        width = PP.next_option(trial)
+        trial.decision === nothing || break
+        PP.record!(trial, width, seconds[width])
+        if !planted && length(trial.samples[at_two]) >= 2     # one stall among width 2's re-check samples
+            trial.samples[at_two][2] *= 50
+            planted = true
+        end
+    end
+    @test planted
+    @test trial.decision == 2
+end
+
 @testset "the trace line names the regions run and each item count's width" begin
     site = PP.RegionSite(measured_work(100e3), Dict{Int, PP.TimedChoice{Int}}())
     PP.decide!(PP.width_trial!(site, 32, BUDGET), 4)

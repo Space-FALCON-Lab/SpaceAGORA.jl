@@ -22,11 +22,13 @@ include(joinpath(@__DIR__, "types.jl"))
 include(joinpath(@__DIR__, "context.jl"))
 include(joinpath(@__DIR__, "env_config.jl"))
 include(joinpath(@__DIR__, "policy_telemetry.jl"))
+include(joinpath(@__DIR__, "item_work.jl"))
 include(joinpath(@__DIR__, "adaptive_decision.jl"))
 include(joinpath(@__DIR__, "thread_execution.jl"))
 include(joinpath(@__DIR__, "width_cost.jl"))
 include(joinpath(@__DIR__, "observation_tracking.jl"))
 include(joinpath(@__DIR__, "timed_choice.jl"))
+include(joinpath(@__DIR__, "region_site.jl"))
 
 include(joinpath(@__DIR__, "multibody_routing.jl"))
 

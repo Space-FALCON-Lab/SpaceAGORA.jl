@@ -127,6 +127,10 @@ end
     return parse_thread_threshold_env("SPACEAGORA_AUTO_THREAD_MIN_BUDGET", 4)
 end
 
+# The minimum budget for a source that has not yet measured its per-item work.
+# A site that has (`ItemWork`) is sized by the width model and does not read
+# this (`thread_policy_decision`), except native GRAM's density callback, whose
+# threads queue on a process-wide lock that the model does not see.
 @inline function auto_thread_min_budget(source::Symbol)::Int
     default_budget = auto_thread_min_budget()
     if source == :density_callback

@@ -129,6 +129,10 @@ end
 #   - no thread is spare (budget = nthreads, e.g. the Mars runs): pinned workers
 #     would share threads with the RHS spinners, whose periodic yield() held a
 #     thread ~13 ms; an unpinned worker can move away from them;
+#   - fewer spare threads than the budget: a dispatch up to the budget wide
+#     would put several workers on one sticky thread and run them one after
+#     another (at 12 threads and budget 8, a width-8 dispatch would share 4
+#     threads); the worker pool has no caller slot, so it needs `budget` of them;
 #   - another solve may run (several scopes in flight, or a campaign sample):
 #     the threads beyond this solve's budget belong to those solves.
 #
@@ -142,7 +146,7 @@ end
 # computing, which costs time, not progress.
 function _pool_pin_first_thread()::Int
     budget = effective_inner_thread_budget()
-    budget >= Threads.nthreads() && return 0
+    Threads.nthreads() - budget >= budget || return 0
     (_solves_in_flight[] > 1 || outer_parallel_active()) && return 0
     return budget + 1
 end

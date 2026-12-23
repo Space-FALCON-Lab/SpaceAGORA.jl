@@ -37,6 +37,14 @@ const _PT_PP = SpaceAGORA.SimulationModel.ParallelPolicy
             end
         end
 
+        @testset "fewer spare threads than the budget: not pinned" begin
+            _PT_PP.with_policy_context() do
+                with_budget(nthr ÷ 2 + 1) do
+                    @test _PT_PP._pool_pin_first_thread() == 0
+                end
+            end
+        end
+
         @testset "several solves: not pinned" begin
             _PT_PP.with_policy_context() do
                 _PT_PP.with_policy_context() do

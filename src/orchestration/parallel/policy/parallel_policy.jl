@@ -15,6 +15,7 @@ export threaded_foreach_worker_spin, harmonics_batch_spin_barrier_enabled, harmo
 export auto_thread_min_budget
 export snapshot_policy_decision_env
 export thread_worker_count
+export width_costs, record_width_cost!
 export reset_policy_telemetry!, policy_telemetry_snapshot, record_policy_observation!, record_route_discard!
 
 include(joinpath(@__DIR__, "types.jl"))
@@ -23,6 +24,7 @@ include(joinpath(@__DIR__, "env_config.jl"))
 include(joinpath(@__DIR__, "policy_telemetry.jl"))
 include(joinpath(@__DIR__, "adaptive_decision.jl"))
 include(joinpath(@__DIR__, "thread_execution.jl"))
+include(joinpath(@__DIR__, "width_cost.jl"))
 include(joinpath(@__DIR__, "observation_tracking.jl"))
 include(joinpath(@__DIR__, "timed_choice.jl"))
 

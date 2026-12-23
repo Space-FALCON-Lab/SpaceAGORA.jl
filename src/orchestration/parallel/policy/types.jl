@@ -65,6 +65,9 @@ Base.@kwdef mutable struct PolicyTelemetry
     # against. Accounting only.
     callback_width_density::Int64 = 0
     callback_width_density_static::Int64 = 0
+    # Measured start-and-join cost of a threaded region per width (width_cost.jl,
+    # format_width_cost). Accounting only: no decision reads it yet.
+    width_cost_table::String = ""
 end
 
 Base.@kwdef mutable struct PolicyContext <: AbstractPolicyContext

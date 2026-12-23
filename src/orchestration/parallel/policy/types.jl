@@ -103,8 +103,9 @@ Base.@kwdef mutable struct _PersistentForeachPool
     run_lock::ReentrantLock = ReentrantLock()
 end
 
-const _persistent_foreach_pools = Dict{Tuple{UInt, Symbol}, _PersistentForeachPool}()
-const _persistent_foreach_worker_pools = Dict{Tuple{UInt, Symbol}, _PersistentForeachPool}()
+# Keyed by (scope, source, first pinned thread): see _pool_pin_first_thread.
+const _persistent_foreach_pools = Dict{Tuple{UInt, Symbol, Int}, _PersistentForeachPool}()
+const _persistent_foreach_worker_pools = Dict{Tuple{UInt, Symbol, Int}, _PersistentForeachPool}()
 
 # Spin-barrier pool: workers poll an atomic generation counter instead of sleeping
 # on a Channel. Dispatch latency drops from ~1-5 µs (condvar wake) to ~10-50 ns

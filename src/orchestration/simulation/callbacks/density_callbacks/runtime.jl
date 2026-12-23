@@ -541,8 +541,7 @@ function get_density_callback(num_sats::Int, effectors::Tuple, args::SimulationC
                 wind_requested,
                 p;
                 allotment_hint=pool_allotment,
-                auto_pool=(route === :pool),
-                spin=true
+                auto_pool=(route === :pool)
             )
             served_by_process = !pooled && _gram_process_pool_batch_eval!(
                 p.shared_buffers.densities,

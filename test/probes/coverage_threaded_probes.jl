@@ -563,10 +563,10 @@ end
     scope_ctx = policy.PolicyContext()
     scope_id = policy._policy_scope_id(scope_ctx)
     lock(policy._persistent_foreach_lock) do
-        policy._persistent_foreach_pools[(scope_id, :probe_scope)] = policy._create_persistent_foreach_pool(2)
+        policy._persistent_foreach_pools[(scope_id, :probe_scope, 0)] = policy._create_persistent_foreach_pool(2)
     end
     policy._destroy_persistent_foreach_scope!(scope_id)
-    @test !haskey(policy._persistent_foreach_pools, (scope_id, :probe_scope))
+    @test !haskey(policy._persistent_foreach_pools, (scope_id, :probe_scope, 0))
 
     @test_throws ArgumentError SpaceAGORA.ParallelProfiles.ForcedPlan(scheduler=:guided)
 

@@ -626,7 +626,6 @@ function _rhs_density_service_fill!(
             allotment_hint=_density_callback_thread_decision(
                 p, p.args, n; heavy_work=true, lock_free=true).allotment,
             auto_pool=true,
-            spin=true,
         ) :
         _gram_process_pool_batch_eval!(
             rhos, Ts, winds, model, q_alt, q_lat, q_lon, t, wind, p;

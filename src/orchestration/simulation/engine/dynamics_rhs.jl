@@ -1382,7 +1382,7 @@ end
 # leaves the channel pool's per-region wake-ups on the critical path, which cost
 # a 4-wide region inside a 12-thread process 0.2-0.3 s over a 4-thread process.
 # No region body opens another region, so the pool's run lock is never taken
-# from inside a dispatch. The solve's callback regions follow the same arm
+# from inside a dispatch. The solve's callback regions stay on the channel pool
 # (SimulationCallbacks._callback_foreach).
 @inline function _rhs_foreach_worker(
     f::F, p, source::Symbol, num_items::Int, allotment::Int; scheduler::Symbol=:auto,

@@ -341,4 +341,49 @@ end
     @test tc.recheck_at < typemax(Int)   # re-checks on the doubling schedule
 end
 
+# The GRAM site's trial, driven through the callback's path each step: prepare,
+# then the route, then its whole-step sample (pool half the serial cost).
+function drive_gram_trial!(tc, p, steps)
+    for k in 1:steps
+        CB._gram_trial_prepare!(p, tc, 8, Float64(k), (0.0, 1.0e6))
+        route = PPol.next_option(tc)
+        PPol.record!(tc, route, route === :pool ? 0.5 : 1.0)
+    end
+    return tc
+end
+
+gram_trial() = PPol.TimedChoice([:serial, :pool]; samples=32, warmup=1, block_lengths=8:24,
+                                trim=0.03, seed=3)
+
+@testset "an unbuilt pool's verdict is never re-checked" begin
+    tc = gram_trial()
+    drive_gram_trial!(tc, stub_pending_p(0; build=NaN), 400)
+    @test tc.decision === :pool
+    @test tc.hurdle[2] > 0
+    @test tc.recheck_at == typemax(Int)
+end
+
+@testset "a built pool's trial reopens after recheck_at uses, with no hurdle" begin
+    tc = gram_trial()
+    p = stub_pending_p(0; build=2.0)
+    steps = 0
+    while tc.decision === nothing && steps < 400
+        drive_gram_trial!(tc, p, 1)
+        steps += 1
+    end
+    @test tc.decision === :pool
+    wait = tc.recheck_at
+    @test wait < typemax(Int)
+    for k in 1:(wait - 1)
+        CB._gram_trial_prepare!(p, tc, 8, Float64(steps + k), (0.0, 1.0e6))
+        route = PPol.next_option(tc)
+        PPol.record!(tc, route, route === :pool ? 0.5 : 1.0)
+    end
+    @test tc.decision === :pool
+    CB._gram_trial_prepare!(p, tc, 8, Float64(steps + wait), (0.0, 1.0e6))
+    PPol.next_option(tc)
+    @test tc.decision === nothing
+    @test tc.hurdle[2] == 0.0
+end
+
 end # module

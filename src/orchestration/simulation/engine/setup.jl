@@ -14,6 +14,9 @@ using DiffEqCallbacks
 using CSV
 using DataFrames
 using Polyester
+# Named only to require 0.5.8: Polyester's idle workers spin here for up to 2^20 pauses, and
+# before that release a garbage collection had to wait for them (2.7 s of a 43.7 s solve).
+import ThreadingUtilities
 using Arrow
 using Dates
 using Serialization

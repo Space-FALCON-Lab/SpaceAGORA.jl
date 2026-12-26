@@ -192,6 +192,34 @@ end
     end
 end
 
+@testset "ensemble members run on the inner budget the helper sets" begin
+    # Each member's solve records the budget it sees, so removing the helper from
+    # the member runner fails here even though the helper's own test passes.
+    function member_budgets(; sats)
+        seen = Int[]
+        guard = ReentrantLock()
+        factory = _ -> begin
+            done = Ref(false)
+            PF_DiscreteCallback((u, t, integrator) -> !done[],
+                integrator -> begin
+                    done[] = true
+                    lock(() -> push!(seen, PF_POL.effective_inner_thread_budget()), guard)
+                    nothing
+                end; save_positions = (false, false))
+        end
+        result = run_constellation_ensemble(pf_config(n_sats = sats, mission_s = 5.0);
+            extra_callback_factories = (factory,))
+        @test length(result.successful) == sats
+        return seen
+    end
+    if Threads.nthreads() >= 2
+        @test member_budgets(sats = 2) == [1, 1]
+        withenv("SPACEAGORA_INNER_THREAD_BUDGET" => "2") do
+            @test all(==(2), member_budgets(sats = 2))
+        end
+    end
+end
+
 @testset "the routing machinery is internal, not exported" begin
     exported = Set(names(SpaceAGORA))
     for sym in (:ParallelProfile, :profile_env_pairs, :with_parallel_profile, :ParallelConfig,

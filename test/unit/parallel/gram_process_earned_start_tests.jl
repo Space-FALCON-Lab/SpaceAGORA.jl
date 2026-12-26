@@ -35,7 +35,7 @@ function decided_trial(serial_s)
     return tc
 end
 
-stub_p(batches; serial_batch=Inf) = (shared_buffers=(gram_batches_seen=Ref(batches),
+stub_p(batches; serial_batch=Inf) = (shared_buffers=(gram_batches_seen=Ref(batches), gram_process_ask_at=Ref(0),
     gram_serial_batch_s=Ref(serial_batch)),)
 
 function clean!()
@@ -265,6 +265,18 @@ end
             CB._gram_process_consider!(stub_p(100; serial_batch=1.0), decided_trial(4.0), model(), false,
                                        100.0, (0.0, t_end); start)
             @test isempty(started)
+            empty!(started)
+            # After a refusal the question waits until the batches have doubled.
+            p = stub_p(100; serial_batch=1.0)
+            ask() = CB._gram_process_consider!(p, decided_trial(4.0), model(), false, 100.0, (0.0, t_end); start)
+            ask()
+            p.shared_buffers.gram_serial_batch_s[] = Inf    # from here on the run would earn it
+            p.shared_buffers.gram_batches_seen[] = 199
+            ask()
+            @test isempty(started)
+            p.shared_buffers.gram_batches_seen[] = 200
+            ask()
+            @test length(started) == 1
         finally
             clean!()
         end

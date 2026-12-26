@@ -266,6 +266,16 @@ function _gram_process_consider!(p, trial, density_model, wind::Bool, t, tspan; 
     density_model isa EnvironmentModels.GRAMAtmosphereModel || return nothing
     density_model.constructor_kwargs === nothing && return nothing
     _gram_process_pool_declines(:auto, wind, density_model) && return nothing
+    # The projection scales the batches so far by the time ratio, and the
+    # integrator's first steps are short, so early on it overstates the rest of
+    # the run many times over: Mars and Earth 1024 started 64 workers for a run
+    # of about 40 s (trx50 gate, 2026-12-12). Wait for a share of the span.
+    # Asking copies the model's recipe and reads the free memory, so a run that
+    # did not earn the service is asked again only when its batches have doubled.
+    batches = p.shared_buffers.gram_batches_seen[]
+    ask = batches >= p.shared_buffers.gram_process_ask_at[] &&
+        t - first(tspan) >= _GRAM_PROCESS_PROJECTION_SPAN * (last(tspan) - first(tspan))
+    ask || !isempty(_GRAM_PROCESS_STARTS) || return nothing
     recipe = _gram_process_recipe(density_model)
     ParallelProcess.density_service_failed(recipe) && return nothing
 
@@ -274,21 +284,19 @@ function _gram_process_consider!(p, trial, density_model, wind::Bool, t, tspan; 
         ParallelPolicy.restart!(trial, [trial.decision, :process])
         return nothing
     end
-    # The projection scales the batches so far by the time ratio, and the
-    # integrator's first steps are short, so early on it overstates the rest of
-    # the run many times over: Mars and Earth 1024 started 64 workers for a run
-    # of about 40 s (trx50 gate, 2026-12-12). Wait for a share of the span.
-    t - first(tspan) >= _GRAM_PROCESS_PROJECTION_SPAN * (last(tspan) - first(tspan)) || return nothing
+    ask || return nothing
     started_width = _gram_process_started_width(recipe)
     width = started_width > 0 ? started_width : _gram_process_width()
     # The service can save at most the GRAM batch, not the whole step (the step
     # holds the guidance tick and the RHS too), as in `_gram_trial_prepare!`.
     batch_s = min(ParallelPolicy.decided_median(trial), p.shared_buffers.gram_serial_batch_s[])
     remaining_s = batch_s *
-        _gram_remaining_batches(t, first(tspan), last(tspan), p.shared_buffers.gram_batches_seen[])
+        _gram_remaining_batches(t, first(tspan), last(tspan), batches)
     warm = ParallelProcess.density_workers_ready(width, recipe)
     if _gram_process_earns(remaining_s, _gram_process_startup_estimate(width, warm))
         start(recipe, width)
+    else
+        p.shared_buffers.gram_process_ask_at[] = 2 * batches
     end
     return nothing
 end

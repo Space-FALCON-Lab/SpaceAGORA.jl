@@ -519,6 +519,8 @@ export RhsEffectorDecision, RhsExecutionPlan
         # Batches the density callback has run, for projecting the run's remaining
         # GRAM time (see `_gram_process_consider!`).
         gram_batches_seen::Base.RefValue{Int} = Ref(0)
+        # Batch count at which to ask again whether the run earns the GRAM process service.
+        gram_process_ask_at::Base.RefValue{Int} = Ref(0)
         # Seconds the isolated pool's clones took to build (`NaN` before it exists).
         gram_pool_build_s::Base.RefValue{Float64} = Ref(NaN)
         # Fastest serial GRAM batch seen while the trial ran serial: the most the

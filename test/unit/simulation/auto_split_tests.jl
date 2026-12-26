@@ -317,6 +317,36 @@ end
         @test ref.value === nothing
     end
 
+    @testset "two campaigns at once do not deadlock, and the claim is released" begin
+        spacecraft = [high(k) for k in 1:nt]
+        reset()
+        reference = finals(run(spacecraft))
+        # While one campaign is parked, another runs unparked, with the same states.
+        SC._PARKED_CAMPAIGN[] = true
+        reset()
+        try
+            @test finals(run(spacecraft)) == reference
+            @test SC._LAST_PARK[].threads == -1
+        finally
+            SC._PARKED_CAMPAIGN[] = false
+        end
+        # Two campaigns started from two tasks at once.
+        jobs = [Threads.@spawn(quiet(() -> run_constellation_ensemble(configuration(spacecraft); merge_results=true))) for _ in 1:2]
+        @test timedwait(() -> all(istaskdone, jobs), 120.0) === :ok
+        @test all(istaskdone, jobs) && all(j -> !istaskfailed(j) && finals(fetch(j)) == reference, jobs)
+        @test !SC._PARKED_CAMPAIGN[]
+        @test released()
+        # An error leaves no claim behind: the next campaign parks.
+        broken = SM.SimConfig._with_fields(high(2);
+            initial_condition=SM.CartesianInitialCondition([NaN, 0.0, 0.0], [0.0, 7.5e3, 0.0]))
+        @test_throws Exception run([high(1), broken, high(3)]; fail_fast=true)
+        @test !SC._PARKED_CAMPAIGN[]
+        reset()
+        run(spacecraft)
+        @test SC._LAST_PARK[].threads >= 0
+        @test released()
+    end
+
     @testset "no parking in a nested campaign or with a budget set by hand" begin
         reset()
         SpaceAGORA.ParallelProfiles.with_outer_split(() -> run([high(k) for k in 1:3]), 1)

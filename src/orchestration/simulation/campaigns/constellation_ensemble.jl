@@ -518,8 +518,12 @@ function _run_constellation_members(args::SimulationConfiguration, member_config
     # campaign plan, an enclosing campaign or a single thread leave the router in charge.
     width = min(length(member_configs), Base.Threads.nthreads())
     park_width = _parked_campaign_width(length(member_configs), all_at_once)
-    if park_width > 0
-        return _run_parked_threads(run_member_isolated, length(member_configs), park_width, fail_fast)
+    if park_width > 0 && Base.Threads.atomic_cas!(_PARKED_CAMPAIGN, false, true) == false
+        try
+            return _run_parked_threads(run_member_isolated, length(member_configs), park_width, fail_fast)
+        finally
+            _PARKED_CAMPAIGN[] = false
+        end
     end
     if all_at_once && width > 1 && _forced_campaign_plan(length(member_configs)) === nothing &&
        !ParallelPolicy.outer_parallel_active()
@@ -553,6 +557,12 @@ end
 # default-pool thread for solves; one on a default-pool thread costs one.
 # Without three threads, with a budget set by hand, or inside another
 # campaign, it does not apply.
+
+# One parked campaign at a time. outer_parallel_active is task-scoped, so a second campaign
+# from another task would pin its workers onto the same threads and each could wait behind the
+# other's parked worker; it runs unparked instead.
+const _PARKED_CAMPAIGN = Base.Threads.Atomic{Bool}(false)
+
 # The last parked campaign, for tests. It keeps counts, never the tasks: a finished task still
 # references its closure, which would keep every sample of that campaign alive.
 const _LAST_PARK = Ref((threads=0, all_done=true))

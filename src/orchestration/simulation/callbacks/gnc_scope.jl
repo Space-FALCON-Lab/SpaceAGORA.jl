@@ -277,7 +277,9 @@ for the run's `n` spacecraft, where the model would never act. (SpaceAGORA 0.3
 warned about such a position instead.) A `SpacecraftSelection` is checked when
 the run resolves it, as the run starts.
 """
-function check_spacecraft_scopes(args)
+# Run-once, not specialized on the configuration type (see `_validate_run_models!` in setup.jl).
+Base.@nospecializeinfer function check_spacecraft_scopes(args)
+    @nospecialize
     n = length(args.dynamics_model.spacecraft)
     models = (args.guidance_model.guidance_effectors..., args.navigation_model.navigation_effectors...,
               args.control_model.control_effectors...)

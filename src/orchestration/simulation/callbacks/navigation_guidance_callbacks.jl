@@ -1,4 +1,6 @@
-function get_navigation_callbacks(num_sats::Int, args::SimulationConfiguration)::Vector{DiscreteCallback}
+# Run-once, not specialized on the configuration type (see `_validate_run_models!` in setup.jl).
+Base.@nospecializeinfer function get_navigation_callbacks(num_sats::Int, args::SimulationConfiguration)::Vector{DiscreteCallback}
+    @nospecialize
     navigation_models = args.navigation_model.navigation_effectors
     navigation_rates = args.navigation_model.navigation_rates
     callbacks = Vector{DiscreteCallback}(undef, length(navigation_models))
@@ -12,7 +14,8 @@ function get_navigation_callbacks(num_sats::Int, args::SimulationConfiguration):
     return callbacks
 end
 
-function get_guidance_callbacks(num_sats::Int, args::SimulationConfiguration)::Vector{DiscreteCallback}
+Base.@nospecializeinfer function get_guidance_callbacks(num_sats::Int, args::SimulationConfiguration)::Vector{DiscreteCallback}
+    @nospecialize
     guidance_models = args.guidance_model.guidance_effectors
     guidance_rates = args.guidance_model.guidance_rates
     callbacks = Vector{DiscreteCallback}(undef, length(guidance_models))

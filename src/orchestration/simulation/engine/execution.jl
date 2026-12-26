@@ -314,7 +314,9 @@ const _CROSS_SATELLITE_INDEX_FIELDS = (:chaser_index, :target_index)
 end
 
 """Return whether any configured effector couples one satellite's dynamics to another's."""
-function _config_has_cross_satellite_coupling(args)::Bool
+# Run-once, not specialized on the configuration type (see `_validate_run_models!` in setup.jl).
+Base.@nospecializeinfer function _config_has_cross_satellite_coupling(args)::Bool
+    @nospecialize
     hasproperty(args, :interlink_model) && args.interlink_model !== nothing && return true
     for (model_name, effectors_name) in (
         (:dynamics_model, :dynamic_effectors),
@@ -694,7 +696,8 @@ function _require_successful_solve(sol, results_inputs, what)
     throw(ErrorException("$what failed with retcode=$(sol.retcode)."))
 end
 
-function _with_density_model_epoch(args::SimulationConfiguration)
+Base.@nospecializeinfer function _with_density_model_epoch(args::SimulationConfiguration)
+    @nospecialize
     environment = args.environment_model
     density_model = SimulationModel.with_density_model_epoch(environment.density_model, args.initial_time)
     density_model === environment.density_model && return args
@@ -735,7 +738,8 @@ first, then each spacecraft's effectors bound to its position by `bind_spacecraf
 The returned configuration's spacecraft declare no GNC, so a second pass is a no-op, and the caller's
 spacecraft are not modified. Returns `args` itself when no spacecraft declares GNC.
 """
-function _flatten_spacecraft_gnc(args::SimulationConfiguration)
+Base.@nospecializeinfer function _flatten_spacecraft_gnc(args::SimulationConfiguration)
+    @nospecialize
     spacecraft = args.dynamics_model.spacecraft
     any(_declares_gnc, spacecraft) || return args
     g = Any[args.guidance_model.guidance_effectors...]; gr = copy(args.guidance_model.guidance_rates); gg = copy(args.guidance_model.guidance_gates); gc = copy(args.guidance_model.guidance_coast_periods)
@@ -778,7 +782,8 @@ end
 # Opt-in factories own fresh callback state and capture the configuration that
 # actually runs. The empty default is handled at the call site, preserving the
 # existing extra_callbacks path and construction order without additional work.
-function _callbacks_from_factories(extra_callbacks, factories, args::SimulationConfiguration)
+Base.@nospecializeinfer function _callbacks_from_factories(extra_callbacks, factories, args::SimulationConfiguration)
+    @nospecialize
     factories isa Union{Tuple, AbstractVector} || throw(ArgumentError(
         "extra_callback_factories must be a tuple or vector of callback factories."))
     for (i, factory) in enumerate(factories)
@@ -828,7 +833,8 @@ end
 # read. The models' own state (`model_snapshot`) and their spacecraft scopes
 # (`scope_entry`) are only checked here. Without a checkpoint to resume from, the
 # run starts at 0 from `initial_conditions`.
-function _resume_engine_state!(args, p, solver_mode, @nospecialize(initial_conditions))
+Base.@nospecializeinfer function _resume_engine_state!(args, p, solver_mode, @nospecialize(initial_conditions))
+    @nospecialize
     t_start = 0.0
     u_start = initial_conditions
     resumed, model_snapshot, scope_entry = false, nothing, nothing
@@ -905,8 +911,9 @@ end
 # attitudes from the checkpoint replace the initialization values. Returns the models' spacecraft scopes as the initializers
 # left them, which a checkpointed run writes with its checkpoints (`nothing` for a
 # run that neither writes nor resumes one).
-function _start_run_models!(args, p, @nospecialize(u_start), t_start, run_clock, resumed, model_snapshot, scope_entry,
+Base.@nospecializeinfer function _start_run_models!(args, p, @nospecialize(u_start), t_start, run_clock, resumed, model_snapshot, scope_entry,
                             checkpoint_active; link_attitudes=nothing, callback_checkpoint=nothing)
+    @nospecialize
     # The links first (each initialized once), then the control clocks, then
     # navigation, guidance and control: each stage may read what the previous one
     # set up.

@@ -82,7 +82,9 @@ becomes the start of later runs (`ActuatorMounting._start_run_state!`). A run
 resumed from a checkpoint is not a run start: its run state comes from the
 checkpoint, and is recorded as the latest write. Empty without such parts.
 """
-function get_run_state_callbacks(num_sats::Int, args::SimulationConfiguration)
+# Run-once, not specialized on the configuration type (see `_validate_run_models!` in setup.jl).
+Base.@nospecializeinfer function get_run_state_callbacks(num_sats::Int, args::SimulationConfiguration)
+    @nospecialize
     sats = [i for (i, sc) in enumerate(args.dynamics_model.spacecraft) if _has_run_state_parts(sc)]
     isempty(sats) && return ()
     # A fresh callback is built for every run. Its initialization also runs at
@@ -123,7 +125,8 @@ end
 # Planning is a separate late GNC phase: all guidance due at this time has
 # published its request. Both ideal and mounted schedulers use the run clock;
 # mounted outputs are applied after planning on that same tick.
-function get_maneuver_planning_callbacks(num_sats::Int, args::SimulationConfiguration)
+Base.@nospecializeinfer function get_maneuver_planning_callbacks(num_sats::Int, args::SimulationConfiguration)
+    @nospecialize
     callbacks = Any[]
     for (j, model) in pairs(args.control_model.control_effectors)
         model isa BaseThrusterModel || continue
@@ -263,7 +266,8 @@ declared period (`gnc_period_s`) differs from the rate of its callback, or when
 its controller was discretized with a different step. Equality is exact, since
 builders set both from one value. (SpaceAGORA 0.3 warned instead.)
 """
-function check_control_periods(args)
+Base.@nospecializeinfer function check_control_periods(args)
+    @nospecialize
     models, rates = args.control_model.control_effectors, args.control_model.control_rates
     for (i, control_model) in enumerate(models)
         tick_schedule(control_model) === :periodic || continue
@@ -319,7 +323,8 @@ end
 Before a run: refuse a link whose numbers of producers and consumers fall outside
 its `link_cardinality`, then run each link's `check_link`.
 """
-function check_gnc_links(args)
+Base.@nospecializeinfer function check_gnc_links(args)
+    @nospecialize
     for group in gnc_link_groups(args)
         limits = link_cardinality(group.link)
         T = nameof(typeof(group.link))
@@ -492,7 +497,8 @@ end
 # own callbacks (`gnc_callbacks`), added as they are, or a periodic model's tick at
 # its rate in `control_rates`. With event-driven models, one more callback, last,
 # checks their scopes once per accepted step (`_event_driven_scope_check`).
-function get_control_callbacks(num_sats::Int, args::SimulationConfiguration)
+Base.@nospecializeinfer function get_control_callbacks(num_sats::Int, args::SimulationConfiguration)
+    @nospecialize
     control_models = args.control_model.control_effectors
     control_rates = args.control_model.control_rates
     callbacks = Any[]

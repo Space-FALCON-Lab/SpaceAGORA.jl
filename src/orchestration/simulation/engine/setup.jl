@@ -43,7 +43,8 @@ const _NBODY_EPHEMERIS_PREWARMED_CACHE = Dict{NBodyEphemerisReuseKey, Simulation
 @inline _typed_save_bundle_enabled() = _engine_env_get("SPACEAGORA_SAVE_BUNDLE", "1") == "1"
 @inline _typed_checkpoint_enabled(args) = args.simulation_settings.checkpoint_enabled || args.simulation_settings.resume_from_checkpoint
 
-function _validate_orientation_inertia!(args)
+Base.@nospecializeinfer function _validate_orientation_inertia!(args)
+    @nospecialize
     if !args.mission_configuration.orientation_sim
         return nothing
     end
@@ -68,7 +69,8 @@ end
 # A spacecraft's id names it in the scene and viewer, seeds its sensors' noise
 # and names its ensemble folder, so spacecraft that share an id are confused
 # there. Repeated ids warn once per process; SpaceAGORA 1.0 will refuse them.
-function _warn_repeated_spacecraft_ids(args)
+Base.@nospecializeinfer function _warn_repeated_spacecraft_ids(args)
+    @nospecialize
     ids = [sc.id for sc in args.dynamics_model.spacecraft]
     allunique(ids) && return nothing
     repeated = sort!(unique(id for id in ids if count(==(id), ids) > 1))
@@ -84,7 +86,8 @@ function _warn_repeated_spacecraft_ids(args)
     return nothing
 end
 
-function _validate_thermal_model_support!(args)
+Base.@nospecializeinfer function _validate_thermal_model_support!(args)
+    @nospecialize
     thermal_model = args.environment_model.thermal_model
     if !hasmethod(SimulationModel.getHeatRate, Tuple{typeof(thermal_model), Float64, Float64, Float64, Float64, Float64})
         throw(ArgumentError(
@@ -138,7 +141,8 @@ _hook_call_types(u0, p) = (state=typeof(u0), params=typeof(p))
 # and one typed more broadly (`u`, `u::AbstractVector`, `u::ComponentVector`) is
 # accepted; on abstract argument types it would refuse the latter. The thermal
 # model is checked by `_validate_thermal_model_support!`.
-function _missing_model_hooks(args, call, solver_mode::Symbol=:tsit5)::Vector{String}
+Base.@nospecializeinfer function _missing_model_hooks(args, call, solver_mode::Symbol=:tsit5)::Vector{String}
+    @nospecialize
     U, P = call.state, call.params
     tick(T) = Tuple{T, U, P, Float64, Int}
     sampled(f, T) = hasmethod(f, Tuple{T, SimulationModel.StateSample, SimulationModel.EnvironmentSample, Float64})
@@ -215,7 +219,8 @@ function _missing_model_hooks(args, call, solver_mode::Symbol=:tsit5)::Vector{St
     return problems
 end
 
-function _validate_model_hooks!(args, u0, p, solver_mode::Symbol=:tsit5)
+Base.@nospecializeinfer function _validate_model_hooks!(args, u0, p, solver_mode::Symbol=:tsit5)
+    @nospecialize
     problems = _missing_model_hooks(args, _hook_call_types(u0, p), solver_mode)
     isempty(problems) && return nothing
     throw(ArgumentError(
@@ -249,7 +254,8 @@ end
 # density-without-drag is a legitimate heating/diagnostics configuration
 # (e.g. the GRAM quickstart example); those runs can silence the diagnostic
 # with SPACEAGORA_WARN_DENSITY_WITHOUT_AERO=0.
-function _warn_density_without_atmospheric_effector(args)
+Base.@nospecializeinfer function _warn_density_without_atmospheric_effector(args)
+    @nospecialize
     _density_without_aero_warning_enabled() || return nothing
     density_model = args.environment_model.density_model
     if density_model isa SimulationModel.EnvironmentModels.NoAtmosphereModel
@@ -270,7 +276,8 @@ function _warn_density_without_atmospheric_effector(args)
     return nothing
 end
 
-function _validate_ephemerides_support!(args)
+Base.@nospecializeinfer function _validate_ephemerides_support!(args)
+    @nospecialize
     ephemerides_model = args.environment_model.ephemerides_model
     if ephemerides_model isa SimulationModel.SimpleEphemeridesModel
         if _has_active_nbody_effector(args.dynamics_model.dynamic_effectors)
@@ -290,7 +297,8 @@ function _validate_ephemerides_support!(args)
     return nothing
 end
 
-function _initialize_heat_rate_buffers!(p)
+Base.@nospecializeinfer function _initialize_heat_rate_buffers!(p)
+    @nospecialize
     n_sats = length(p.args.dynamics_model.spacecraft)
     if length(p.shared_buffers.heat_rates) != n_sats
         resize!(p.shared_buffers.heat_rates, n_sats)
@@ -1278,7 +1286,8 @@ end
     return isconcretetype(eltype(effs))
 end
 
-function _initialize_runtime_env_config!(p)
+Base.@nospecializeinfer function _initialize_runtime_env_config!(p)
+    @nospecialize
     gated = _adaptation_gated(p.args)
     p.shared_buffers.adaptation_gated[] = gated
     p.shared_buffers.policy_env_config[] =
@@ -1818,7 +1827,8 @@ end
 # instead. Pre-sizing to num_sats here, before any threaded dispatch can begin,
 # means every per-satellite write lands on an already-appropriately-sized Vector at
 # a distinct index, so the racy resize path is never reached.
-function _initialize_save_cache_buffers!(p)::Nothing
+Base.@nospecializeinfer function _initialize_save_cache_buffers!(p)::Nothing
+    @nospecialize
     n_sats = length(p.args.dynamics_model.spacecraft)
     zero_vec = SVector{3, Float64}(0.0, 0.0, 0.0)
     for cache in (p.save_cache.drag_cache, p.save_cache.lift_cache, p.save_cache.cross_cache)
@@ -1830,7 +1840,8 @@ function _initialize_save_cache_buffers!(p)::Nothing
     return nothing
 end
 
-function _initialize_density_model_instances!(p)
+Base.@nospecializeinfer function _initialize_density_model_instances!(p)
+    @nospecialize
     instances = p.shared_buffers.density_models
     empty!(instances)
 
@@ -1962,7 +1973,8 @@ function _initialize_in_atmosphere_flags!(p, initial_conditions)::Nothing
     return nothing
 end
 
-function _initialize_density_cache_buffers!(p)
+Base.@nospecializeinfer function _initialize_density_cache_buffers!(p)
+    @nospecialize
     n_sats = length(p.args.dynamics_model.spacecraft)
     caches = p.shared_buffers.gram_density_cache
     if length(caches) != n_sats
@@ -1972,7 +1984,8 @@ function _initialize_density_cache_buffers!(p)
     return nothing
 end
 
-function _initialize_gram_isolated_pool_buffers!(p)
+Base.@nospecializeinfer function _initialize_gram_isolated_pool_buffers!(p)
+    @nospecialize
     empty!(p.shared_buffers.gram_isolated_pool_models)
     empty!(p.shared_buffers.gram_isolated_pool_locks)
     empty!(p.shared_buffers.gram_route_trials)
@@ -1984,7 +1997,8 @@ function _initialize_gram_isolated_pool_buffers!(p)
     return nothing
 end
 
-function _initialize_harmonics_workspace_buffers!(p)
+Base.@nospecializeinfer function _initialize_harmonics_workspace_buffers!(p)
+    @nospecialize
     n_sats = length(p.args.dynamics_model.spacecraft)
     workspaces = p.shared_buffers.harmonics_workspaces
     if length(workspaces) != n_sats
@@ -1997,7 +2011,8 @@ function _initialize_harmonics_workspace_buffers!(p)
     return nothing
 end
 
-function _initialize_nbody_workspace_buffers!(p)
+Base.@nospecializeinfer function _initialize_nbody_workspace_buffers!(p)
+    @nospecialize
     n_sats = length(p.args.dynamics_model.spacecraft)
     workspaces = p.shared_buffers.nbody_workspaces
     if length(workspaces) != n_sats
@@ -2007,7 +2022,8 @@ function _initialize_nbody_workspace_buffers!(p)
     return nothing
 end
 
-function _initialize_aero_workspace_buffers!(p)
+Base.@nospecializeinfer function _initialize_aero_workspace_buffers!(p)
+    @nospecialize
     n_sats = length(p.args.dynamics_model.spacecraft)
     workspaces = p.shared_buffers.aero_workspaces
     if length(workspaces) != n_sats
@@ -2017,22 +2033,26 @@ function _initialize_aero_workspace_buffers!(p)
     return nothing
 end
 
-function _initialize_srp_sun_cache_buffer!(p)
+Base.@nospecializeinfer function _initialize_srp_sun_cache_buffer!(p)
+    @nospecialize
     p.shared_buffers.srp_sun_ephemeris_cache[] = nothing
     return nothing
 end
 
-function _initialize_nbody_ephemeris_cache_buffer!(p)
+Base.@nospecializeinfer function _initialize_nbody_ephemeris_cache_buffer!(p)
+    @nospecialize
     p.shared_buffers.nbody_ephemeris_cache[] = nothing
     return nothing
 end
 
-function _initialize_planet_frame_cache_buffer!(p)
+Base.@nospecializeinfer function _initialize_planet_frame_cache_buffer!(p)
+    @nospecialize
     p.shared_buffers.planet_frame_ephemeris_cache[] = nothing
     return nothing
 end
 
-function _initialize_spice_rhs_memo_mode!(p)
+Base.@nospecializeinfer function _initialize_spice_rhs_memo_mode!(p)
+    @nospecialize
     p.shared_buffers.spice_rhs_memo_enabled[] = _spice_rhs_memo_enabled()
     return nothing
 end
@@ -2396,7 +2416,8 @@ function _prewarm_nbody_ephemeris_cache(
     return cache
 end
 
-function _initialize_srp_sun_ephemeris_cache!(p, et_start::Float64, mission_end_s::Float64)
+Base.@nospecializeinfer function _initialize_srp_sun_ephemeris_cache!(p, et_start::Float64, mission_end_s::Float64)
+    @nospecialize
     _srp_ephemeris_cache_enabled() || return nothing
     _has_active_srp_effector(p.args.dynamics_model.dynamic_effectors) || return nothing
     if !isfinite(mission_end_s) || mission_end_s <= 0.0
@@ -2446,7 +2467,8 @@ function _initialize_srp_sun_ephemeris_cache!(p, et_start::Float64, mission_end_
     return nothing
 end
 
-function _initialize_nbody_ephemeris_cache!(p, et_start::Float64, mission_end_s::Float64)
+Base.@nospecializeinfer function _initialize_nbody_ephemeris_cache!(p, et_start::Float64, mission_end_s::Float64)
+    @nospecialize
     _nbody_ephemeris_cache_enabled() || return nothing
     _has_active_nbody_effector(p.args.dynamics_model.dynamic_effectors) || return nothing
     if !isfinite(mission_end_s) || mission_end_s <= 0.0
@@ -2500,7 +2522,8 @@ function _initialize_nbody_ephemeris_cache!(p, et_start::Float64, mission_end_s:
     return nothing
 end
 
-function _initialize_planet_frame_ephemeris_cache!(p, et_start::Float64, mission_end_s::Float64)
+Base.@nospecializeinfer function _initialize_planet_frame_ephemeris_cache!(p, et_start::Float64, mission_end_s::Float64)
+    @nospecialize
     _planet_frame_cache_enabled() || return nothing
     if !isfinite(mission_end_s) || mission_end_s <= 0.0
         return nothing
@@ -2604,7 +2627,8 @@ function _all_gnc_effectors(args)
     ))
 end
 
-function _validate_interlinks!(args, solver_mode::Symbol)
+Base.@nospecializeinfer function _validate_interlinks!(args, solver_mode::Symbol)
+    @nospecialize
     model = args.interlink_model
     model === nothing && return nothing
     for link in model.graph.edge_properties
@@ -2656,7 +2680,8 @@ end
 
 # Onboard data parts: a spacecraft with a data source needs a data store to put
 # its data in, and each source kind needs a production rate.
-function _validate_data_parts!(args)
+Base.@nospecializeinfer function _validate_data_parts!(args)
+    @nospecialize
     for (i, sc) in enumerate(args.dynamics_model.spacecraft)
         sc isa SimulationModel.SpacecraftModel || continue
         for link in sc.links, source in link.data_sources
@@ -2676,7 +2701,8 @@ end
 # link-driven terminals a mounted-actuation controller also holds levels for is
 # told once that the link drives them (the controller's levels for them apply
 # nothing).
-function _prepare_interlink_terminals!(args)
+Base.@nospecializeinfer function _prepare_interlink_terminals!(args)
+    @nospecialize
     model = args.interlink_model
     spacecraft = args.dynamics_model.spacecraft
     SimulationModel.InterlinkTerminals.prepare_terminal_endpoints!(model, spacecraft) || return nothing
@@ -2695,7 +2721,8 @@ end
 Setup-time guards for articulated spacecraft (each throws an `ArgumentError`). A no-op when no spacecraft has a non-fixed
 joint. Builds each tree once so tree and attachment-point errors surface here.
 """
-function _validate_articulated_spacecraft!(args, solver_mode::Symbol)
+Base.@nospecializeinfer function _validate_articulated_spacecraft!(args, solver_mode::Symbol)
+    @nospecialize
     _any_articulated_spacecraft(args) || return nothing
     if !args.mission_configuration.orientation_sim
         throw(ArgumentError(
@@ -2784,7 +2811,8 @@ function _validate_articulated_spacecraft!(args, solver_mode::Symbol)
     return nothing
 end
 
-function _initialize_articulated_runtimes!(p)
+Base.@nospecializeinfer function _initialize_articulated_runtimes!(p)
+    @nospecialize
     args = p.args
     n_sats = length(args.dynamics_model.spacecraft)
     runtimes = p.shared_buffers.articulated_runtimes
@@ -2849,7 +2877,8 @@ in which every spacecraft has the same attachment body count (equal state blocks
 effector on the same spacecraft, an attachment whose link is not in the spacecraft, and a model without a
 joint to the mount (parent 0).
 """
-function _validate_attachments!(args, solver_mode::Symbol)
+Base.@nospecializeinfer function _validate_attachments!(args, solver_mode::Symbol)
+    @nospecialize
     _any_attachments(args) || return nothing
     if !args.mission_configuration.orientation_sim
         throw(ArgumentError(
@@ -2888,7 +2917,8 @@ function _validate_attachments!(args, solver_mode::Symbol)
     return nothing
 end
 
-function _initialize_attachment_runtimes!(p)
+Base.@nospecializeinfer function _initialize_attachment_runtimes!(p)
+    @nospecialize
     args = p.args
     n_sats = length(args.dynamics_model.spacecraft)
     runtimes = p.shared_buffers.attachment_runtimes
@@ -2911,8 +2941,12 @@ function _initialize_attachment_runtimes!(p)
 end
 
 # Ordered setup phases used by the execution coordinator.
+# Run-once setup is not specialized on the configuration type: @nospecialize gives one compiled copy for
+# every configuration and Base.@nospecializeinfer stops inference from rerunning per configuration. The
+# solve stays specialized behind the function barrier `_solve_run_interval!`.
 
-function _validate_run_models!(args, solver_mode)
+Base.@nospecializeinfer function _validate_run_models!(args, solver_mode)
+    @nospecialize
     # Typed pipeline is SI-native (meters, seconds, kilograms). The
     # `simulation_settings.normalize` field is legacy-only and rejected by default.
     _enforce_typed_normalize_policy!(args)
@@ -2937,7 +2971,8 @@ function _validate_run_models!(args, solver_mode)
     return nothing
 end
 
-function _prepare_run_runtime!(args, @nospecialize(initial_conditions), solver_mode)
+Base.@nospecializeinfer function _prepare_run_runtime!(args, @nospecialize(initial_conditions), solver_mode)
+    @nospecialize
     # The solver holds the plain state vector, read through this layout, so its
     # compiled code does not depend on the spacecraft count (StateViews). Runs
     # with callbacks of the user's hold it too: a solver holding the named state
@@ -2975,7 +3010,8 @@ function _prepare_run_runtime!(args, @nospecialize(initial_conditions), solver_m
     return p
 end
 
-function _prepare_run_ephemerides!(args, p)
+Base.@nospecializeinfer function _prepare_run_ephemerides!(args, p)
+    @nospecialize
     ephemerides_model = args.environment_model.ephemerides_model
     et_start = SimulationModel.EphemeridesModels.ephemerides_epoch_seconds(ephemerides_model, args.initial_time)
     p.shared_buffers.et_start[] = et_start

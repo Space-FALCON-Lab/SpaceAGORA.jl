@@ -499,7 +499,9 @@ and in (bits per second; with data stores, as the stores limit them), and
 run started. With ground stations, `gs{s}_received_bits` and `gs{s}_sent_bits`
 follow for each station `s`, its integrated counters. Empty otherwise.
 """
-function data_save_fields(args::SimulationConfiguration)
+# Run-once, not specialized on the configuration type (see `_validate_run_models!` in setup.jl).
+Base.@nospecializeinfer function data_save_fields(args::SimulationConfiguration)
+    @nospecialize
     has_data_links(args.interlink_model) || return SaveField[]
     fields = SaveField[
         SaveField(:data_rate_tx_bps, (u, t, integrator) -> _save_data_rates(u, t, integrator, :sent); per_satellite=true),
@@ -561,7 +563,8 @@ link sets. Empty when no control effector is in `:mounted` actuation and no
 interlink drives terminal hardware, or when no spacecraft carries mounted
 actuators.
 """
-function actuator_save_fields(args::SimulationConfiguration)
+Base.@nospecializeinfer function actuator_save_fields(args::SimulationConfiguration)
+    @nospecialize
     counts = actuator_level_counts(args)
     any(>(0), counts) || return SaveField[]
     num_sats = length(args.dynamics_model.spacecraft)
@@ -708,7 +711,8 @@ per attachment body in attachment order, the inertial position (3) and scalar-la
 system center of mass of spacecraft plus attachment bodies) is added here for rigid spacecraft; articulated
 spacecraft get it from `articulated_save_fields`, which includes the attachment bodies.
 """
-function attachment_save_fields(args::SimulationConfiguration)
+Base.@nospecializeinfer function attachment_save_fields(args::SimulationConfiguration)
+    @nospecialize
     any(sc -> !isempty(sc.attachments), args.dynamics_model.spacecraft) || return SaveField[]
     n = length(args.dynamics_model.spacecraft)
     fields = SaveField[
@@ -757,7 +761,8 @@ end
     return any(model -> !isempty(link_pose_link_indices(model)), args.dynamics_model.spacecraft)
 end
 
-function default_save_fields(args::SimulationConfiguration)
+Base.@nospecializeinfer function default_save_fields(args::SimulationConfiguration)
+    @nospecialize
     num_sats = length(args.dynamics_model.spacecraft)
     fields = SaveField[
         SaveField(:position, (u, t, integrator) -> _save_positions(num_sats, u, t, integrator); per_satellite=true, column_prefix="pos"),
@@ -826,7 +831,8 @@ carries a thruster gimbal, and `density` when the run has an atmosphere. Empty
 when the flag is off. The engine appends any of these that
 an explicit `save_fields` list lacks.
 """
-function visualization_save_fields(args::SimulationConfiguration)
+Base.@nospecializeinfer function visualization_save_fields(args::SimulationConfiguration)
+    @nospecialize
     fields = SaveField[]
     _thruster_level_field_enabled(args) && push!(fields, thruster_level_save_field(args))
     _sun_direction_field_enabled(args) && push!(fields, sun_direction_save_field(args))

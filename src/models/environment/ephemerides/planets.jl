@@ -213,7 +213,7 @@ module Planets
         mass::Float64  = 1.3452e23 # Mass in kg
         p::Float64 = 146.7 # Surface pressure in Pascals
         k::Float64 = 1.74e-4 # Chapman heating coefficient, kg^0.5/m
-        ω::SVector{3, Float64} = SVector{3, Float64}(0.0, 0.0, 7.37e-6) # Angular velocity vector in rad/s
+        ω::SVector{3, Float64} = SVector{3, Float64}(0.0, 0.0, 4.56068e-6) # Angular velocity vector in rad/s (IAU rate in SPICE pck00011, 22.5769768 deg/day)
         μ::Float64 = 8.981e12 # Standard gravitational parameter in m^3/s^2
         J2::Float64 = 3.15e-5 # J2 coefficient
         g_ref::Float64 = 1.352 # Standard gravity in m/s^2

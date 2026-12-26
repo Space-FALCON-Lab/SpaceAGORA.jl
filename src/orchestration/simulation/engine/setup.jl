@@ -14,6 +14,9 @@ using DiffEqCallbacks
 using CSV
 using DataFrames
 using Polyester
+# Named only to require 0.5.8: Polyester's idle workers spin here for up to 2^20 pauses, and
+# before that release a garbage collection had to wait for them (2.7 s of a 43.7 s solve).
+import ThreadingUtilities
 using Arrow
 using Dates
 using Serialization
@@ -1974,6 +1977,7 @@ function _initialize_gram_isolated_pool_buffers!(p)
     empty!(p.shared_buffers.gram_isolated_pool_locks)
     empty!(p.shared_buffers.gram_route_trials)
     p.shared_buffers.gram_batches_seen[] = 0
+    p.shared_buffers.gram_process_ask_at[] = 0
     p.shared_buffers.gram_pool_build_s[] = NaN
     p.shared_buffers.gram_serial_batch_s[] = Inf
     p.shared_buffers.gram_step_pending[] = nothing

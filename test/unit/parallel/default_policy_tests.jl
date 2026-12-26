@@ -176,6 +176,22 @@ end
     @test fixed.threads == 1
 end
 
+@testset "an ensemble solve of one spacecraft runs on one inner thread" begin
+    budget_in(config) = PF_SC._with_member_inner_budget(PF_POL.effective_inner_thread_budget, config)
+    share = min(2, Threads.nthreads())
+    PF_PR.with_outer_split(share) do
+        @test budget_in(pf_config(n_sats = 1)) == 1
+        @test budget_in(pf_config(n_sats = 2)) == share
+        # A budget set by hand wins: by a forced plan or by the variable.
+        PF_PR.with_forced_plan(rhs_width = share) do
+            @test budget_in(pf_config(n_sats = 1)) == share
+        end
+        withenv("SPACEAGORA_INNER_THREAD_BUDGET" => "2") do
+            @test budget_in(pf_config(n_sats = 1)) == share
+        end
+    end
+end
+
 @testset "the routing machinery is internal, not exported" begin
     exported = Set(names(SpaceAGORA))
     for sym in (:ParallelProfile, :profile_env_pairs, :with_parallel_profile, :ParallelConfig,

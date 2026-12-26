@@ -228,7 +228,10 @@ While the adaptive route runs threaded workers, the runner declares an outer
 split to its samples with an inner thread budget of `nthreads() ÷ workers`
 (or the budget you exported in `SPACEAGORA_INNER_THREAD_BUDGET`, if narrower), so
 per-sample inner threading and the outer campaign split the thread pool instead of
-oversubscribing it. The split is a scoped value, not an environment variable: only
+oversubscribing it. A `run_constellation_ensemble` solve of one spacecraft takes a budget
+of 1 instead of that share, unless the budget was set by hand (a forced plan with a
+width, or `SPACEAGORA_INNER_THREAD_BUDGET` above 0); a solve of several spacecraft keeps
+the share. The split is a scoped value, not an environment variable: only
 the samples of that campaign see it. The inner budget is also never wider than the
 machine's physical cores, whatever `-t` or the exported budget says: on an SMT
 machine a region wider than the cores runs sibling threads on one core, and its

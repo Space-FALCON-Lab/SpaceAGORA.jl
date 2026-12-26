@@ -588,6 +588,22 @@ function run_constellation_ensemble(
     return _constellation_groups_result(args, groups, member_configs, campaign, reason)
 end
 
+# Whether the caller set the inner thread budget by hand: a forced plan with a
+# width, or SPACEAGORA_INNER_THREAD_BUDGET above 0 (0 means automatic).
+_inner_budget_set_by_hand() =
+    ParallelProfiles.forced_plan().rhs_width !== nothing ||
+    something(tryparse(Int, strip(get(ENV, "SPACEAGORA_INNER_THREAD_BUDGET", "0"))), 1) > 0
+
+# A solve of one spacecraft runs on one inner thread. Measured on a 64-core
+# machine with heavy aerobraking singles only: one alone took 22.05 s on 1
+# thread, 22.30 on 8 and 22.46 on 21, and 64 at once in a 64-thread process took
+# 29.46 s (median of 3) on the router's 2-thread share against 28.92 s on 1.
+# The router's share still sizes group solves, and a budget set by hand wins.
+function _with_member_inner_budget(f, config::SimulationConfiguration)
+    (length(config.dynamics_model.spacecraft) == 1 && !_inner_budget_set_by_hand()) || return f()
+    return ParallelProfiles.with_outer_split(f, 1)
+end
+
 function _run_constellation_members(args::SimulationConfiguration, member_configs, fail_fast::Bool,
                                     route_tuning, run_kwargs, merge_results::Bool=false)
     # The planner may route this campaign to threaded execution, so members must
@@ -596,9 +612,9 @@ function _run_constellation_members(args::SimulationConfiguration, member_config
     # serial, required when it is threaded).
     adaptive_kwargs = Dict{Symbol, Any}(pairs(run_kwargs))
     adaptive_kwargs[:isolate_state] = false
-    run_member_isolated = idx -> _constellation_member_run(
-        deepcopy(member_configs[idx]), adaptive_kwargs, merge_results
-    )
+    run_member_isolated = idx -> _with_member_inner_budget(member_configs[idx]) do
+        _constellation_member_run(deepcopy(member_configs[idx]), adaptive_kwargs, merge_results)
+    end
     # A member propagates one satellite, or the group of satellites that share its solve.
     features = campaign_route_features(args; samples=length(member_configs),
         n_sats=maximum(length(c.dynamics_model.spacecraft) for c in member_configs))

@@ -73,52 +73,6 @@ function _ensemble_member_configuration(args::SimulationConfiguration, spacecraf
     return isfile(SimulationEngine._checkpoint_paths(earlier).data) ? earlier : config
 end
 
-# The folder of an ensemble member that runs several spacecraft: the run position
-# of its first spacecraft and its spacecraft count. A member of one spacecraft keeps
-# `_ensemble_member_tag`, so checkpoints written before groups existed still resume.
-_ensemble_group_tag(positions::AbstractVector{<:Integer}) = "group_$(first(positions))_n$(length(positions))"
-
-# The dynamic effectors of a member that runs the spacecraft at run `positions`
-# (more than one), from a configuration whose effector scopes are resolved: every
-# effector that acts on at least one of them. One that acts on only some of them is
-# scoped again to their positions within the member, so it never acts on a
-# spacecraft outside its own scope. An effector that declares its own scope is
-# refused, since that scope names positions of the whole run.
-function _ensemble_group_effectors(args::SimulationConfiguration, positions::AbstractVector{<:Integer})::Tuple
-    scopes = args.dynamics_model.effector_scopes
-    effectors = args.dynamics_model.dynamic_effectors
-    applies = SimulationModel.SpacecraftModels._effector_applies
-    GNC = SimulationEngine.GNCRuntime
-    members = Any[]
-    for (j, effector) in enumerate(effectors)
-        inside = [k for (k, position) in enumerate(positions) if applies(scopes, j, Int(position))]
-        isempty(inside) && continue
-        GNC.spacecraft_scope(effector) isa GNC.AllSpacecraft || throw(ArgumentError(
-            "run_constellation_ensemble cannot run spacecraft $(join(positions, ", ")) in one solve with " *
-            "dynamic_effectors[$(j)] ($(nameof(typeof(effector)))): it declares its own spacecraft_scope, which " *
-            "names positions of the whole constellation. Wrap the effector in scoped instead."))
-        push!(members, length(inside) == length(positions) ? effector :
-            SimulationModel.scoped(effector, GNC.BoundSpacecraft(Tuple(inside))))
-    end
-    return Tuple(members)
-end
-
-# The configuration of the ensemble member that runs the spacecraft at run
-# `positions` together, in one solve. Its spacecraft seed per-run-position streams
-# with their positions in `args`' run (`spacecraft_positions`), so each draws the
-# stream it would draw in a shared solve of the whole constellation.
-function _ensemble_group_configuration(args::SimulationConfiguration, positions::AbstractVector{<:Integer})::SimulationConfiguration
-    settings = args.simulation_settings
-    member_settings = _with_fields(_ensemble_member_settings(settings, _ensemble_group_tag(positions));
-        spacecraft_positions=Int[SimulationModel.SimConfig._run_position(settings, p) for p in positions])
-    config = _with_configuration(args;
-        simulation_settings=member_settings,
-        dynamics_model=DynamicsModel(args.dynamics_model.spacecraft[positions],
-                                     _ensemble_group_effectors(args, positions)))
-    # Refuses a scoped effector the member cannot run before any member starts.
-    return SimulationEngine._resolve_effector_scopes(config)
-end
-
 # The run positions a dynamic effector is bound to, by the fields the engine
 # reads as spacecraft indices: `spacecraft_index` (the robot-arm reaction and
 # reaction-wheel effectors) and `chaser_index`/`target_index`.
@@ -245,47 +199,8 @@ function _validate_ensemble_uncoupled(args::SimulationConfiguration, allow_gnc_e
     ))
 end
 
-# Whether a spacecraft with initial condition `ic` reaches the atmosphere:
-# its initial osculating periapsis radius is below `boundary`, the planet's radius
-# plus the entry interface altitude, in meters. It need not start inside the
-# atmosphere: an aerobraker near apoapsis counts. An orbit that decays into the
-# atmosphere, or maneuvers into it during the arc, is not seen and counts as
-# not reaching it. `mu` is the planet's gravitational
-# parameter (m^3/s^2). The periapsis is `h^2 / (mu (1 + e))`, valid for every
-# conic, so an orbit that is hyperbolic or parabolic is judged by the periapsis
-# it would pass. A condition that gives no periapsis (zero angular momentum, a
-# zero or non-finite state, an unknown initial-condition type) is not
-# atmospheric; this function never throws.
-function _starts_in_atmosphere(ic, mu::Real, boundary::Real)::Bool
-    periapsis = _initial_periapsis_radius(ic, mu)
-    return isfinite(periapsis) && 0 < periapsis < boundary
-end
-
-_initial_periapsis_radius(ic, mu) = NaN
-function _initial_periapsis_radius(ic::SimulationModel.InitialCondition, mu)
-    (ic.a > 0 && 0 <= ic.e < 1) || (ic.a < 0 && ic.e > 1) || return NaN
-    return ic.a * (1 - ic.e)
-end
-function _initial_periapsis_radius(ic::SimulationModel.CartesianInitialCondition, mu)
-    r, v = ic.pos, ic.vel
-    h2 = sum(abs2, LinearAlgebra.cross(r, v))
-    rnorm = sqrt(sum(abs2, r))
-    (isfinite(h2) && h2 > 0 && isfinite(rnorm) && rnorm > 0 && mu > 0) || return NaN
-    evec = ((sum(abs2, v) - mu / rnorm) .* r .- LinearAlgebra.dot(r, v) .* v) ./ mu
-    return h2 / (mu * (1 + sqrt(sum(abs2, evec))))
-end
-
-# Which spacecraft of `args` reach the atmosphere: those whose initial osculating
-# periapsis is below the entry interface (see `_starts_in_atmosphere`).
-function _reaching_atmosphere(args::SimulationConfiguration)::BitVector
-    environment = args.environment_model
-    boundary = environment.planet.Rp_e + 1e3 * environment.EI
-    return BitVector(_starts_in_atmosphere(sc.initial_condition, environment.planet.μ, boundary)
-                     for sc in args.dynamics_model.spacecraft)
-end
-
 # Why `args` must run as one shared solve under `split=:auto`, or `nothing` when
-# its spacecraft can be grouped. `args` has its effector scopes resolved.
+# its spacecraft can be split. `args` has its effector scopes resolved.
 function _auto_split_coupling(args::SimulationConfiguration)::Union{Nothing, String}
     args.interlink_model === nothing ||
         return "it has an interlink model, which couples the spacecraft"
@@ -309,33 +224,22 @@ function _auto_split_coupling(args::SimulationConfiguration)::Union{Nothing, Str
 end
 
 # The solves of `run_constellation_ensemble(args; split=:auto)`: `(groups, reason)`,
-# each group the run positions (increasing) of the spacecraft one solve runs. Each
-# spacecraft that reaches the atmosphere runs alone and the others run together in
-# one solve, the groups in the order of their first positions; a coupled
-# configuration, or a single spacecraft, is one group of every spacecraft. No group
-# is empty. `args` has its effector scopes resolved.
+# each group the run positions of the spacecraft one solve runs. Every spacecraft
+# runs alone, vacuum ones included, unless the configuration couples them, which
+# makes one group of every spacecraft. `args` has its effector scopes resolved.
+#
+# Measured on a 64-core machine in one 64-thread process (file order, medians of
+# 3): one solve per spacecraft on 1 thread each, all at once, took 3.45 s on 1
+# aerobraking + 63 vacuum spacecraft against 5.27 s for sharing one solve among
+# the vacuum ones (that shared solve was the longest); 6.64 against 6.32 s on 8+56
+# and 29.83 against 29.60 s on 32+32. All at once also beat 32 at a time on every
+# layout (3.45 vs 3.71, 6.64 vs 6.76, 29.83 vs 29.88 s). One machine, Mars
+# aerobraking constellations only.
 function _auto_split_groups(args::SimulationConfiguration)
     n = length(args.dynamics_model.spacecraft)
     coupling = _auto_split_coupling(args)
     coupling === nothing || return ([collect(1:n)], coupling)
-    heavy = _reaching_atmosphere(args)
-    groups = Vector{Int}[]
-    light = 0
-    for k in 1:n
-        if heavy[k]
-            push!(groups, [k])
-        elseif light == 0
-            push!(groups, [k])
-            light = length(groups)
-        else
-            push!(groups[light], k)
-        end
-    end
-    nheavy = count(heavy)
-    reason = nheavy == 0 ? "none of the $(n) spacecraft reaches the atmosphere" :
-        "$(nheavy) of $(n) spacecraft reach the atmosphere and each runs alone" *
-        (nheavy == n ? "" : ", the other $(n - nheavy) share one solve")
-    return (groups, reason)
+    return ([[k] for k in 1:n], "each of the $(n) spacecraft runs alone")
 end
 
 # The route tuning of an automatic split. The caller did not ask for a split, so it
@@ -346,13 +250,10 @@ end
 _auto_split_route_tuning(route_tuning) =
     route_tuning === nothing ? _monte_carlo_tuning(nothing, nothing) : route_tuning
 
-# The configuration of each solve of `groups` (lists of run positions): a single
-# spacecraft runs as an ensemble member, several as a group.
+# The configuration of each solve of `groups`, each one spacecraft.
 _ensemble_solve_configurations(args::SimulationConfiguration, groups) = [
-    length(group) == 1 ?
-        _ensemble_member_configuration(args, args.dynamics_model.spacecraft[group[1]], group[1],
-                                       length(args.dynamics_model.spacecraft)) :
-        _ensemble_group_configuration(args, group)
+    _ensemble_member_configuration(args, args.dynamics_model.spacecraft[group[1]], group[1],
+                                   length(args.dynamics_model.spacecraft))
     for group in groups]
 
 """
@@ -466,40 +367,28 @@ whatever it chooses. Only the merged result holds every outcome, so without
 `merge_results=true` the default is `split=:always`, and passing `split=:auto` is
 an `ArgumentError`.
 
-Each spacecraft that reaches the atmosphere runs in a solve of its own, and all
-the other spacecraft share one solve. A spacecraft reaches the atmosphere when
-its initial osculating periapsis radius is below the planet's equatorial radius
-plus the entry interface altitude; it need not start inside the atmosphere, so
-an aerobraker near apoapsis counts. The check does not see an orbit that decays
-into the atmosphere, or maneuvers into it, during the run: that spacecraft counts
-as not reaching it. The solves are one shared solve when no spacecraft reaches
-the atmosphere, one solve for each spacecraft that does plus one for the rest
-otherwise, and one solve per spacecraft when all reach it; no solve is empty.
-In a shared solve a spacecraft in the atmosphere sets the step for every
-spacecraft and its cost adds up there, while spacecraft in vacuum cost almost
-nothing together but each separate solve costs setup time.
+Each spacecraft runs in a solve of its own, on one inner thread, and the solves
+run at once, as many as there are members up to the thread count, unless a forced
+campaign plan or an enclosing campaign decides otherwise. A solve of its own costs
+a little setup but never waits on another spacecraft's step.
 
 Any coupling keeps the whole constellation in one shared solve, not only the
 spacecraft it links: an interlink, contact models, external propagators,
 configuration-level guidance, navigation or control effectors, a cross-satellite
 effector, any other configuration the split refuses, or a single spacecraft. A
-coupled configuration is never an error under `:auto`, and neither is a group the
-split cannot build (see below): `:auto` then keeps one shared solve too. Configuration-level
-guidance, navigation or control keeps one solve even with
-`allow_gnc_effectors=true`; pass `split=:always` to split it. A dynamic effector
-that acts on some but not all spacecraft of a shared group keeps acting only on
-those, but an effector that declares its own `spacecraft_scope` cannot be split
-into groups, so `:auto` keeps one shared solve; wrap it in `scoped` to let it
-split. Under `split=:always` the solve of the spacecraft it names fails with an
-`ArgumentError`, since that solve has one spacecraft at position 1.
+coupled configuration is never an error under `:auto`, and neither is a
+spacecraft whose solve the split cannot build: `:auto` then keeps one shared solve
+too. Configuration-level guidance, navigation or control keeps one solve even with
+`allow_gnc_effectors=true`; pass `split=:always` to split it. An effector that
+declares its own `spacecraft_scope` is not detected as coupling: the solve of the
+spacecraft it names fails with an `ArgumentError`, since that solve has one
+spacecraft at position 1; wrap it in `scoped`.
 
 The choice is logged with its reason and stored: the result's `split_reason` holds the reason, and the `constellation` table's `solve` column gives the index of
 the solve that ran each spacecraft. `campaign` has one sample per solve. A
-solve with several spacecraft writes its results and checkpoints in
-`group_<first position>_n<count>` under the results directory, and its rows are
-cut into one identity per spacecraft in `members` and `constellation`, as for a
-shared solve (a single-spacecraft solve keeps `sat_<index>_id_<id>`). A failed
-solve fails every spacecraft it ran (or throws with `fail_fast=true`).
+solve of one spacecraft writes its results and checkpoints in `sat_<index>_id_<id>`
+under the results directory. A failed solve fails the spacecraft it ran (or throws
+with `fail_fast=true`).
 `split=:never` (also with `merge_results=true`) always runs the one shared solve
 and returns it in the same form, as a baseline for `:auto`; `split=:always` runs
 one solve per spacecraft.
@@ -522,8 +411,8 @@ function run_constellation_ensemble(
 )
     # min_atmospheric (removed before 0.8.0 was tagged) would otherwise pass silently to run_simulation.
     haskey(run_kwargs, :min_atmospheric) && throw(ArgumentError(
-        "run_constellation_ensemble: min_atmospheric was removed; split=:auto now gives each spacecraft that " *
-        "reaches the atmosphere its own solve and runs the rest together."))
+        "run_constellation_ensemble: min_atmospheric was removed; split=:auto now gives each spacecraft " *
+        "its own solve."))
     split in (:always, :auto, :never) || throw(ArgumentError(
         "run_constellation_ensemble: split must be :always, :auto or :never; got :$(split)."))
     split !== :always && !merge_results && throw(ArgumentError(
@@ -564,10 +453,10 @@ function run_constellation_ensemble(
             try
                 member_configs = _ensemble_solve_configurations(args, groups)
             catch err
-                # A group the split cannot build is not an error under :auto, as a coupled
+                # A solve the split cannot build is not an error under :auto, as a coupled
                 # configuration is not: the run keeps one shared solve.
                 err isa ArgumentError || rethrow()
-                groups, reason = [collect(eachindex(spacecraft))], "its spacecraft cannot be grouped: $(err.msg)"
+                groups, reason = [collect(eachindex(spacecraft))], "its spacecraft cannot be split: $(err.msg)"
             end
         end
         @info "run_constellation_ensemble split=:auto: $(length(groups)) " *
@@ -581,11 +470,13 @@ function run_constellation_ensemble(
     warn_removed_campaign_keywords("run_constellation_ensemble", nothing, threads)
     SimulationEngine._note_single_thread_once()
     ParallelProfiles.warn_removed_env_once()
+    # A caller's own route_tuning keeps the router's choice of concurrency.
+    all_at_once = split === :auto && route_tuning === nothing
     split === :auto && (route_tuning = _auto_split_route_tuning(route_tuning))
     campaign = _run_constellation_members(args, member_configs, fail_fast,
-                                          route_tuning, run_kwargs, merge_results)
+                                          route_tuning, run_kwargs, merge_results; all_at_once)
     merge_results || return campaign
-    return _constellation_groups_result(args, groups, member_configs, campaign, reason)
+    return _constellation_ensemble_result(args, member_configs, campaign, reason)
 end
 
 # Whether the caller set the inner thread budget by hand: a forced plan with a
@@ -598,14 +489,15 @@ _inner_budget_set_by_hand() =
 # machine with heavy aerobraking singles only: one alone took 22.05 s on 1
 # thread, 22.30 on 8 and 22.46 on 21, and 64 at once in a 64-thread process took
 # 29.46 s (median of 3) on the router's 2-thread share against 28.92 s on 1.
-# The router's share still sizes group solves, and a budget set by hand wins.
+# A budget set by hand wins.
 function _with_member_inner_budget(f, config::SimulationConfiguration)
     (length(config.dynamics_model.spacecraft) == 1 && !_inner_budget_set_by_hand()) || return f()
     return ParallelProfiles.with_outer_split(f, 1)
 end
 
 function _run_constellation_members(args::SimulationConfiguration, member_configs, fail_fast::Bool,
-                                    route_tuning, run_kwargs, merge_results::Bool=false)
+                                    route_tuning, run_kwargs, merge_results::Bool=false;
+                                    all_at_once::Bool=false)
     # The planner may route this campaign to threaded execution, so members must
     # be isolated: a per-member deepcopy inside the worker replaces
     # run_simulation's own isolate_state copy (cost-equivalent when the route is
@@ -615,10 +507,18 @@ function _run_constellation_members(args::SimulationConfiguration, member_config
     run_member_isolated = idx -> _with_member_inner_budget(member_configs[idx]) do
         _constellation_member_run(deepcopy(member_configs[idx]), adaptive_kwargs, merge_results)
     end
-    # A member propagates one satellite, or the group of satellites that share its solve.
-    features = campaign_route_features(args; samples=length(member_configs),
-        n_sats=maximum(length(c.dynamics_model.spacecraft) for c in member_configs))
+    # A member propagates one satellite.
+    features = campaign_route_features(args; samples=length(member_configs), n_sats=1)
     tuning = route_tuning === nothing ? _campaign_route_tuning() : route_tuning
+    # Every member at once on threads, bounded by the thread count. A forced
+    # campaign plan, an enclosing campaign or a single thread leave the router in charge.
+    width = min(length(member_configs), Base.Threads.nthreads())
+    if all_at_once && width > 1 && _forced_campaign_plan(length(member_configs)) === nothing &&
+       !ParallelPolicy.outer_parallel_active()
+        plan = (route=:threads, threads=width, inner_thread_budget=1, local_slots=0, gc_first=false)
+        return _run_campaign_with_route_env(
+            run_member_isolated, MonteCarloSpec(seeds=collect(1:length(member_configs)), threads=width, fail_fast=fail_fast), plan)
+    end
     return _run_campaign_adaptive(
         run_member_isolated,
         1:length(member_configs);

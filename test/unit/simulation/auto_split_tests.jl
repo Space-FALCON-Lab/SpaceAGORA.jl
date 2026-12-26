@@ -195,4 +195,135 @@ end
     @test_throws Exception quiet(() -> run_constellation_ensemble(args; merge_results=true, fail_fast=true))
 end
 
+# Idle default-pool threads are parked while single-thread solves run. `_LAST_PARK`
+# records the parked-thread count of the latest parked campaign and whether all its tasks ended.
+@testset "parked campaigns" begin
+    nt = Threads.nthreads()
+    nt >= 3 || return
+    defaults = Threads.threadpooltids(:default)
+    reset() = (SC._LAST_PARK[] = (threads=-1, all_done=false))
+    # From the interactive thread when there is one, as a REPL would: the caller's own thread is then not lost to the solves.
+    oncaller(f) = Threads.threadpoolsize(:interactive) > 0 ? fetch(Threads.@spawn :interactive f()) : f()
+    run(spacecraft; kw...) = oncaller(() -> quiet(() -> run_constellation_ensemble(configuration(spacecraft); merge_results=true, kw...)))
+    free() = oncaller(() -> length(SC._park_worker_tids()))
+    function finals(result)
+        rows = result.members
+        return [(rows.pos_1[findlast(==(k), rows.spacecraft)], rows.pos_2[findlast(==(k), rows.spacecraft)]) for k in sort(unique(rows.spacecraft))]
+    end
+    # Every parked task has ended and every default thread runs work again.
+    function released()
+        SC._LAST_PARK[].all_done || return false
+        tasks = [begin t = Task(() -> Threads.threadid()); t.sticky = true
+                 ccall(:jl_set_task_tid, Cint, (Any, Cint), t, tid - 1); schedule(t); t end for tid in defaults]
+        return timedwait(() -> all(istaskdone, tasks), 20.0) === :ok
+    end
+
+    @testset "same states as the unparked path, and every default thread used" begin
+        spacecraft = [high(k) for k in 1:nt]
+        reset()
+        parked = run(spacecraft)
+        @test parked.campaign.threads == free()
+        Threads.threadpoolsize(:interactive) > 0 && @test free() == length(defaults)
+        @test SC._LAST_PARK[].threads == 0
+        @test released()
+        reset()
+        unparked = withenv(() -> run(spacecraft), "SPACEAGORA_INNER_THREAD_BUDGET" => "1")
+        @test SC._LAST_PARK[].threads == -1
+        @test finals(parked) == finals(unparked)
+    end
+
+    @testset "threads beyond the width park" begin
+        reset()
+        run([high(k) for k in 1:2])
+        @test SC._LAST_PARK[].threads == free() - 2
+        @test released()
+    end
+
+    @testset "a forced threads@w2+b1 plan parks the rest" begin
+        reset()
+        result = SpaceAGORA.ParallelProfiles.with_forced_plan(() -> run([high(k) for k in 1:4]); campaign="threads@w2+b1")
+        @test result.campaign.threads == 2
+        @test SC._LAST_PARK[].threads == free() - 2
+        @test released()
+        reset()
+        SpaceAGORA.ParallelProfiles.with_forced_plan(() -> run([high(k) for k in 1:4]); campaign="threads@w2+b2")
+        @test SC._LAST_PARK[].threads == -1
+    end
+
+    @testset "a collection inside a solve completes while others park" begin
+        reset()
+        res = SC._run_parked_threads(i -> (GC.gc(); i), 4, 2, false)
+        @test [s.value for s in res.samples] == 1:4
+        @test released()
+    end
+
+    @testset "an error releases every parked thread" begin
+        for fail_fast in (false, true)
+            reset()
+            f = i -> i == 2 ? error("member failed") : i
+            if fail_fast
+                @test_throws ErrorException SC._run_parked_threads(f, 4, 2, true)
+            else
+                res = SC._run_parked_threads(f, 4, 2, false)
+                @test [s.success for s in res.samples] == [true, false, true, true]
+            end
+            @test released()
+        end
+    end
+
+    @testset "tasks, timers and async work in a solve do not hang" begin
+        reset()
+        f = function (i)
+            a = fetch(Threads.@spawn i + 1)
+            b = fetch(@async i + 2)
+            t = Timer(0.05); wait(t)
+            return a + b
+        end
+        res = Ref{Any}()
+        job = Threads.@spawn (res[] = SC._run_parked_threads(f, 4, 2, false))
+        @test timedwait(() -> istaskdone(job), 60.0) === :ok
+        @test [s.value for s in res[].samples] == [2i + 3 for i in 1:4]
+        @test released()
+    end
+
+    @testset "a finished campaign keeps nothing of its solves alive" begin
+        reset()
+        function run_and_forget()
+            big = zeros(10^6)
+            job = Threads.@spawn SC._run_parked_threads(i -> length(big), 4, 2, false)
+            @test timedwait(() -> istaskdone(job), 60.0) === :ok
+            return WeakRef(big)
+        end
+        ref = run_and_forget()
+        # A thread holds the last task it ran until it runs another; released() runs one on each.
+        @test released()
+        GC.gc(); GC.gc()
+        @test ref.value === nothing
+    end
+
+    @testset "a finished constellation run keeps nothing of its campaign alive" begin
+        reset()
+        function run_and_forget()
+            spacecraft = [high(k) for k in 1:3]
+            config = configuration(spacecraft)
+            oncaller(() -> quiet(() -> run_constellation_ensemble(config; merge_results=true)))
+            return WeakRef(config.dynamics_model.spacecraft)
+        end
+        ref = run_and_forget()
+        @test released()
+        fetch(Threads.@spawn :interactive nothing)   # the interactive thread's last task, as above
+        GC.gc(); GC.gc()
+        @test ref.value === nothing
+    end
+
+    @testset "no parking in a nested campaign or with a budget set by hand" begin
+        reset()
+        SpaceAGORA.ParallelProfiles.with_outer_split(() -> run([high(k) for k in 1:3]), 1)
+        @test SC._LAST_PARK[].threads == -1
+        reset()
+        withenv(() -> run([high(k) for k in 1:3]), "SPACEAGORA_INNER_THREAD_BUDGET" => "2")
+        @test SC._LAST_PARK[].threads == -1
+    end
+end
+
 end # module AutoSplitTests

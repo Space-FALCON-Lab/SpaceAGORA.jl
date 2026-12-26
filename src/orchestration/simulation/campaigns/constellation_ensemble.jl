@@ -513,6 +513,10 @@ function _run_constellation_members(args::SimulationConfiguration, member_config
     # Every member at once on threads, bounded by the thread count. A forced
     # campaign plan, an enclosing campaign or a single thread leave the router in charge.
     width = min(length(member_configs), Base.Threads.nthreads())
+    park_width = _parked_campaign_width(length(member_configs), all_at_once)
+    if park_width > 0
+        return _run_parked_threads(run_member_isolated, length(member_configs), park_width, fail_fast)
+    end
     if all_at_once && width > 1 && _forced_campaign_plan(length(member_configs)) === nothing &&
        !ParallelPolicy.outer_parallel_active()
         plan = (route=:threads, threads=width, inner_thread_budget=1, local_slots=0, gc_first=false)
@@ -526,4 +530,112 @@ function _run_constellation_members(args::SimulationConfiguration, member_config
         features=features,
         tuning=tuning
     )
+end
+
+# Idle default-pool threads spin in the scheduler's queue scan and slow the busy
+# solves beside them. Measured on one 64-core machine with Mars constellations
+# (trx50, 3 rounds): parking the unused threads of a 64-thread process in a
+# GC-safe wait made 16 solves 8.39 s instead of 9.09 s, 64 solves 29.62 s
+# instead of 30.93 s, and 8 solves 6.22 s instead of 6.52 s, 1.3 to 3.7% faster
+# than a separate `-t W` process. Not measured on other machines or workloads.
+#
+# Parking applies to a campaign of single-thread solves on the threads route:
+# the all-at-once default, or a forced `threads@wN+b1` plan. It never parks the
+# interactive pool or the calling thread, and the calling thread never works:
+# once the workers drain the queue the caller needs a thread to resume on, and
+# a default-pool thread that stays free also serves tasks a solve spawns
+# (timers, I/O, the GRAM process service). A caller on the interactive thread
+# (a REPL, or the default Julia layout for interactive work) leaves every
+# default-pool thread for solves; one on a default-pool thread costs one.
+# Without three threads, with a budget set by hand, or inside another
+# campaign, it does not apply.
+# The last parked campaign, for tests. It keeps counts, never the tasks: a finished task still
+# references its closure, which would keep every sample of that campaign alive.
+const _LAST_PARK = Ref((threads=0, all_done=true))
+
+# The default-pool threads that may run solves: all but the caller's.
+_park_worker_tids() = filter(!=(Base.Threads.threadid()), Base.Threads.threadpooltids(:default))
+
+function _parked_campaign_width(n::Int, all_at_once::Bool)::Int
+    (Base.Threads.nthreads() >= 3 && !_inner_budget_set_by_hand() &&
+     !ParallelPolicy.outer_parallel_active()) || return 0
+    forced = _forced_campaign_plan(n)
+    want = if forced === nothing
+        all_at_once ? min(n, Base.Threads.nthreads()) : 0
+    else
+        forced.route === :threads && forced.inner_thread_budget == 1 ? forced.threads : 0
+    end
+    width = min(want, length(_park_worker_tids()))
+    return width > 1 ? width : 0
+end
+
+# A uv_sem_t is 32 bytes on Linux, but its size is platform-specific and Julia
+# does not expose it, so allocate generously.
+const _UV_SEM_BYTES = 128
+
+# Runs `n` members on `width` worker tasks, each pinned to its own default-pool
+# thread, and parks the remaining worker-eligible threads in a GC-safe
+# semaphore wait until the campaign ends, workers included once the queue is empty.
+function _run_parked_threads(run_member, n::Int, width::Int, fail_fast::Bool)::MonteCarloResult
+    order = _park_worker_tids()
+    parked_tids = order[(width + 1):end]
+    sem = Ptr{Cvoid}(Libc.malloc(_UV_SEM_BYTES))
+    ccall(:uv_sem_init, Cint, (Ptr{Cvoid}, Cuint), sem, 0) == 0 || (Libc.free(sem); error("uv_sem_init failed"))
+    tasks = Task[]
+    samples = Vector{Union{Nothing, MonteCarloSampleResult}}(nothing, n)
+    next = Base.Threads.Atomic{Int}(0)
+    stop = Base.Threads.Atomic{Bool}(false)
+    drained = Channel{Nothing}(width)
+    function start(tid, body)
+        t = Task(body)
+        t.sticky = true
+        ccall(:jl_set_task_tid, Cint, (Any, Cint), t, tid - 1)
+        push!(tasks, t)
+        schedule(t)
+    end
+    park() = @ccall gc_safe=true uv_sem_wait(sem::Ptr{Cvoid})::Cint
+    started = time_ns()
+    try
+        with_outer_split_share(1) do
+            for tid in parked_tids
+                start(tid, park)
+            end
+            for tid in order[1:width]
+                start(tid, () -> begin
+                    # A worker that throws still reports drained, or the caller would wait forever.
+                    try
+                        while !stop[]
+                            index = Base.Threads.atomic_add!(next, 1) + 1
+                            index > n && break
+                            sample = _stamp_finished(_run_monte_carlo_sample(run_member, index, index))
+                            samples[index] = sample
+                            if fail_fast && !sample.success
+                                stop[] = true
+                            end
+                        end
+                    finally
+                        put!(drained, nothing)
+                    end
+                    park()
+                end)
+            end
+            for _ in 1:width
+                take!(drained)
+            end
+        end
+    finally
+        stop[] = true
+        for _ in tasks
+            ccall(:uv_sem_post, Cvoid, (Ptr{Cvoid},), sem)
+        end
+        foreach(wait, tasks)
+        ccall(:uv_sem_destroy, Cvoid, (Ptr{Cvoid},), sem)
+        Libc.free(sem)
+        _LAST_PARK[] = (threads=length(parked_tids), all_done=all(istaskdone, tasks))
+    end
+    elapsed_s = (time_ns() - started) / 1.0e9
+    completed = MonteCarloSampleResult[s for s in samples if s !== nothing]
+    fail_fast && _throw_first_monte_carlo_failure(completed)
+    _GC_DEBT[] = true
+    return MonteCarloResult(completed, elapsed_s, width)
 end

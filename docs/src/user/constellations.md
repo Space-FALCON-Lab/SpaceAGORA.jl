@@ -243,7 +243,10 @@ run the constellation (its default `split=:auto`), and returns the same merged
 result however it chooses. Each spacecraft runs in a
 solve of its own, on one inner thread, and the solves run at once, as many as
 there are spacecraft up to the thread count (a forced campaign plan or an
-enclosing campaign decides otherwise). Measured on one 64-core machine on Mars
+enclosing campaign decides otherwise). The threads left without a solve, and each
+one whose solves are done, wait without scanning for work until the campaign
+ends; a forced `threads@wK+b1` plan, one inner thread per solve, waits the same
+way. Measured on one 64-core machine on Mars
 aerobraking constellations, this was as fast as or faster than sharing one solve
 among the spacecraft in vacuum, and 3.45 s against 5.27 s with one aerobraker
 among 63 vacuum spacecraft.

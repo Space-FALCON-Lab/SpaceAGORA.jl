@@ -84,16 +84,17 @@ end
     result = quiet(() -> run_constellation_ensemble(configuration(spacecraft; effectors); merge_results=true, return_solution=true))
     expected = run_simulation(configuration([high(4)]; effectors=(SM.InverseSquaredGravityModel(), j2)); return_solution=true)
     @test result.campaign.samples[4].value.u[end] == expected.u[end]
-    # An effector that declares its own scope names positions of the whole run: the solve of the
-    # spacecraft it names (position 3) fails under :auto and under :always alike.
-    mixed = [low(1), high(2), high(3), low(4)]
+    # An effector that declares its own scope names positions of the whole run, which a solve of
+    # one spacecraft lacks: :auto keeps one shared solve and succeeds, :always fails the member it names.
+    mixed = [high(1), high(2), high(3), high(4)]
     own = SM.SimConfig._with_configuration(configuration(mixed);
         dynamics_model=SM.DynamicsModel(mixed, (SM.InverseSquaredGravityModel(), OwnScoped())))
-    for split in (:auto, :always)
-        each = quiet(() -> run_constellation_ensemble(own; split, merge_results=true))
-        @test each.constellation.success == [true, true, false, true]
-        @test each.campaign.samples[3].error isa ArgumentError
-    end
+    auto = quiet(() -> run_constellation_ensemble(own; merge_results=true))
+    @test length(auto.campaign.samples) == 1 && auto.constellation.solve == [1, 1, 1, 1]
+    @test occursin("spacecraft_scope", auto.split_reason) && all(auto.constellation.success)
+    always = quiet(() -> run_constellation_ensemble(own; split=:always, merge_results=true))
+    @test always.constellation.success == [true, true, false, true]
+    @test always.campaign.samples[3].error isa ArgumentError
 end
 
 @testset "an automatic split stays in this process" begin

@@ -213,6 +213,10 @@ function _auto_split_coupling(args::SimulationConfiguration)::Union{Nothing, Str
         return "it has configuration-level guidance, navigation or control effectors, which may couple the spacecraft"
     SimulationEngine._config_has_cross_satellite_coupling(args) &&
         return "an effector couples the spacecraft"
+    # Its scope names positions of the whole run, which a solve of one spacecraft lacks.
+    any(e -> !(SimulationEngine.GNCRuntime.spacecraft_scope(e) isa SimulationEngine.GNCRuntime.AllSpacecraft),
+        args.dynamics_model.dynamic_effectors) &&
+        return "a dynamic effector declares its own spacecraft_scope, which names positions of the whole run"
     try
         _validate_ensemble_uncoupled(args, false)
     catch err
@@ -375,14 +379,14 @@ a little setup but never waits on another spacecraft's step.
 Any coupling keeps the whole constellation in one shared solve, not only the
 spacecraft it links: an interlink, contact models, external propagators,
 configuration-level guidance, navigation or control effectors, a cross-satellite
-effector, any other configuration the split refuses, or a single spacecraft. A
+effector, a dynamic effector that declares its own `spacecraft_scope`, any other
+configuration the split refuses, or a single spacecraft. A
 coupled configuration is never an error under `:auto`, and neither is a
 spacecraft whose solve the split cannot build: `:auto` then keeps one shared solve
 too. Configuration-level guidance, navigation or control keeps one solve even with
 `allow_gnc_effectors=true`; pass `split=:always` to split it. An effector that
-declares its own `spacecraft_scope` is not detected as coupling: the solve of the
-spacecraft it names fails with an `ArgumentError`, since that solve has one
-spacecraft at position 1; wrap it in `scoped`.
+declares its own `spacecraft_scope` names positions of the whole run, so it keeps
+one shared solve; wrap it in `scoped` to let the constellation split.
 
 The choice is logged with its reason and stored: the result's `split_reason` holds the reason, and the `constellation` table's `solve` column gives the index of
 the solve that ran each spacecraft. `campaign` has one sample per solve. A

@@ -254,7 +254,7 @@ among 63 vacuum spacecraft.
 Any coupling keeps the whole constellation in one shared solve, not only the
 spacecraft that are linked: an interlink, contact models, external propagators,
 guidance, navigation or control at configuration level, a cross-satellite
-effector, or any model the split refuses. A single spacecraft is one solve. Each
+effector, a dynamic effector that declares its own `spacecraft_scope`, or any model the split refuses. A single spacecraft is one solve. Each
 decision is logged with its reason, and the result records it: `split_reason`
 on the result and a `solve` column in `constellation`. The split pays only when
 its solves run in parallel. Configuration-level guidance, navigation or control
@@ -264,9 +264,9 @@ for one solve per spacecraft whatever the decision would be, or `split=:never`
 for the one shared solve, as a baseline. Without `merge_results=true` the
 ensemble always splits, since only the merged result holds every outcome. A
 shared solve writes the whole run's results in `results_directory`, with no
-member folders; a solve of one spacecraft writes `sat_<index>_id_<id>`. An
-effector that declares its own `spacecraft_scope` fails the solve of the
-spacecraft it names; wrap it in `scoped`.
+member folders; a solve of one spacecraft writes `sat_<index>_id_<id>`. Wrap an
+effector that declares its own `spacecraft_scope` in `scoped` to let the
+constellation split.
 
 To let an aerobraking constellation split, declare the energy-depletion
 guidance and control on each spacecraft rather than at configuration level:

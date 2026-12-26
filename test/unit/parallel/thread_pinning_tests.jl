@@ -105,7 +105,12 @@ end
                   ccall((:GetCurrentProcess, "kernel32"), stdcall, Ptr{Cvoid}, ()), proc_mask, sys_mask)
         end
         try
+            topology = PP.machine_topology()
+            PP._TOPOLOGY_CACHE[] = nothing
             @test PP._pin_threads!(want)
+            # Read before the pins, not by the first caller after them.
+            @test PP._TOPOLOGY_CACHE[] !== nothing
+            @test PP.machine_topology().physical_cores_per_socket == topology.physical_cores_per_socket
             seen = cpu_by_thread()
             @test [seen[t] for t in tids] == want
             if Sys.islinux()

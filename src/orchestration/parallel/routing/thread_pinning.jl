@@ -68,6 +68,10 @@ function _pin_threads!(cpus::Vector{Int})::Bool
         @warn "SPACEAGORA_PIN_THREADS: not pinning; got $(length(cpus)) CPUs for $(length(tids)) default threads on process $(Distributed.myid())." maxlog=1
         return false
     end
+    # Read the core count now, while every thread may still use the whole machine. It
+    # comes from the first thread's affinity, and with no interactive thread
+    # (`julia -t N,0`) that thread is pinned below: a later first read saw one core.
+    machine_topology()
     cpu_of = Dict(zip(tids, cpus))
     slot_of = Dict(tid => i for (i, tid) in enumerate(tids))
     codes = fill(-1, length(tids))

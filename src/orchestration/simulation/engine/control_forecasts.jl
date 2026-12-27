@@ -272,8 +272,10 @@ function with_control_forecast_worker(f,snapshot::ControlForecastSnapshot;packag
     pathsep=Sys.iswindows() ? ";" : ":"
     worker_env=collect(snapshot.environment)
     push!(worker_env,"JULIA_LOAD_PATH"=>join(["@";filter(!=("@"),LOAD_PATH)],pathsep))
-    workers=Distributed.addprocs(1;exeflags=`--startup-file=no --project=$(dirname(project)) --threads=1`,
-        env=worker_env)
+    workers=_parallel_profiles_module().with_unpinned_caller() do
+        Distributed.addprocs(1;exeflags=`--startup-file=no --project=$(dirname(project)) --threads=1`,
+            env=worker_env)
+    end
     worker=only(workers)
     try
         Distributed.remotecall_fetch(Base.require,worker,Base.PkgId(parentmodule(@__MODULE__)))

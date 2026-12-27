@@ -143,9 +143,11 @@ end
 
 @inline function _spawn_process_workers(n::Int, project_path::AbstractString, pool_size::Int=n,
                                         threads::Int=1)::Vector{Int}
-    return addprocs(n;
-        exeflags=_process_worker_exeflags(project_path, pool_size, threads),
-        env=["JULIA_LOAD_PATH" => _process_worker_load_path()])
+    return ParallelProfiles.with_unpinned_caller() do
+        addprocs(n;
+            exeflags=_process_worker_exeflags(project_path, pool_size, threads),
+            env=["JULIA_LOAD_PATH" => _process_worker_load_path()])
+    end
 end
 
 # `Distributed.remotecall_eval` (the plain function `@everywhere` itself

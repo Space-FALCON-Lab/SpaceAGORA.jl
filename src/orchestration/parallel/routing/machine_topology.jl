@@ -248,20 +248,21 @@ const _RELATION_PROCESSOR_CORE = Int32(0)
 # Int32 relationship, 4 bytes of padding, a 16-byte union.
 const _SLPI_BYTES = 32
 
-function _windows_core_cpus()::Vector{Int}
+# Core masks and the process mask, or nothing when they cannot be read.
+function _windows_core_masks()::Union{Nothing, Tuple{Vector{UInt64}, UInt64}}
     # One processor group holds at most 64 logical CPUs; beyond that the masks
     # below describe only group 0 and pinning by thread index would mislead.
-    (Sys.WORD_SIZE == 64 && Sys.CPU_THREADS <= 64) || return Int[]
+    (Sys.WORD_SIZE == 64 && Sys.CPU_THREADS <= 64) || return nothing
     try
         len = Ref{UInt32}(0)
         # The first call fails with ERROR_INSUFFICIENT_BUFFER and sets `len`.
         ccall((:GetLogicalProcessorInformation, "kernel32"), stdcall, Int32,
               (Ptr{Cvoid}, Ptr{UInt32}), C_NULL, len)
-        len[] >= _SLPI_BYTES || return Int[]
+        len[] >= _SLPI_BYTES || return nothing
         buf = zeros(UInt8, len[])
         ok = ccall((:GetLogicalProcessorInformation, "kernel32"), stdcall, Int32,
                    (Ptr{UInt8}, Ptr{UInt32}), buf, len)
-        ok != 0 || return Int[]
+        ok != 0 || return nothing
         core_masks = UInt64[]
         for off in 0:_SLPI_BYTES:(Int(len[]) - _SLPI_BYTES)
             rel = reinterpret(Int32, buf[off + 9:off + 12])[1]
@@ -273,11 +274,37 @@ function _windows_core_cpus()::Vector{Int}
         h = ccall((:GetCurrentProcess, "kernel32"), stdcall, Ptr{Cvoid}, ())
         ok = ccall((:GetProcessAffinityMask, "kernel32"), stdcall, Int32,
                    (Ptr{Cvoid}, Ptr{UInt64}, Ptr{UInt64}), h, proc, sys)
-        ok != 0 || return Int[]
-        return _cores_from_masks(core_masks, proc[])
+        ok != 0 || return nothing
+        return core_masks, proc[]
     catch
-        return Int[]
+        return nothing
     end
+end
+
+function _windows_core_cpus()::Vector{Int}
+    info = _windows_core_masks()
+    return info === nothing ? Int[] : _cores_from_masks(info...)
+end
+
+# The CPUs of `cpu`'s physical core that this process may use (SMT siblings,
+# `cpu` included), or just `cpu` when the siblings cannot be read.
+function core_cpus(cpu::Int)::Vector{Int}
+    try
+        if Sys.islinux()
+            path = "/sys/devices/system/cpu/cpu$cpu/topology/thread_siblings_list"
+            sibs = intersect(_parse_cpu_list(read(path, String)), allowed_cpus())
+            return cpu in sibs ? sort!(collect(sibs)) : [cpu]
+        elseif Sys.iswindows()
+            info = _windows_core_masks()
+            if info !== nothing
+                for m in info[1]
+                    (m >> cpu) & 1 == 1 && return [c for c in 0:63 if ((m & info[2]) >> c) & 1 == 1]
+                end
+            end
+        end
+    catch
+    end
+    return [cpu]
 end
 
 """

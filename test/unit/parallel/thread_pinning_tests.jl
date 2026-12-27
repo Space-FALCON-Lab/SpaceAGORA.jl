@@ -105,7 +105,12 @@ end
                   ccall((:GetCurrentProcess, "kernel32"), stdcall, Ptr{Cvoid}, ()), proc_mask, sys_mask)
         end
         try
+            topology = PP.machine_topology()
+            PP._TOPOLOGY_CACHE[] = nothing
             @test PP._pin_threads!(want)
+            # Read before the pins, not by the first caller after them.
+            @test PP._TOPOLOGY_CACHE[] !== nothing
+            @test PP.machine_topology().physical_cores_per_socket == topology.physical_cores_per_socket
             seen = cpu_by_thread()
             @test [seen[t] for t in tids] == want
             if Sys.islinux()
@@ -173,5 +178,156 @@ end
         end
     finally
         PP._PIN_THREADS[], PP._PINNABLE_CORES[] = saved_state
+    end
+end
+
+@testset "whole-core pinning mode" begin
+    @testset "mode parsing" begin
+        @test PP.pin_mode("") == :off
+        @test PP.pin_mode("0") == :off
+        @test PP.pin_mode(" Off ") == :off
+        @test PP.pin_mode("1") == :thread
+        @test PP.pin_mode("true") == :thread
+        @test PP.pin_mode("core") == :core
+        @test PP.pin_mode(" CORE ") == :core
+        @test_throws ArgumentError PP.pin_mode("cores")
+        @test_throws ArgumentError PP.pin_mode("2")
+    end
+
+    @testset "placement" begin
+        cores = collect(10:10:80)   # 8 cores
+        # Caller outside the pool: solver on the first core, threads after it.
+        plan = PP._whole_core_plan(cores, 3, false)
+        @test plan.caller == 10
+        @test plan.threads == [20, 30, 40]
+        # As many threads as cores: the last shares the solver's core.
+        plan = PP._whole_core_plan(cores, 8, false)
+        @test plan.threads == [20, 30, 40, 50, 60, 70, 80, 10]
+        @test plan.caller == plan.threads[end]
+        # Caller is default thread 1: it owns the first core, nothing wraps.
+        plan = PP._whole_core_plan(cores, 8, true)
+        @test plan.caller == 10
+        @test plan.threads == cores
+        # Each thread has its own core, apart from the wrap.
+        @test allunique(PP._whole_core_plan(cores, 7, false).threads)
+        # More threads than cores, or no cores: pin nothing.
+        @test isempty(PP._whole_core_plan(cores, 9, false).threads)
+        @test isempty(PP._whole_core_plan(Int[], 1, false).threads)
+        # The one-CPU mode is unchanged.
+        @test PP._pin_plan(cores, 3) == [10, 20, 30]
+    end
+
+    # Runs on any Linux machine, however few cores: the "planned" CPUs are the
+    # caller's current ones, so nothing is pinned for real.
+    @testset "with_unpinned_caller restores the planned mask" begin
+        if Sys.islinux()
+            tid = Threads.threadid()
+            n = Int(ccall(:uv_cpumask_size, Cint, ()))
+            here = PP._thread_mask(tid)
+            planned = findall(!iszero, here) .- 1
+            @test PP._cpus_mask(planned) == here
+            saved_state = (PP._PIN_THREADS[], PP._PIN_WHOLE_CORE[], PP._UNPINNED_MASK[])
+            saved_planned = copy(PP._PLANNED_CPUS)
+            try
+                PP._PIN_THREADS[] = true
+                PP._UNPINNED_MASK[] = here
+                PP._PLANNED_CPUS[tid] = planned
+                # Entered with a narrower mask: the planned CPUs come back, not that one.
+                if length(planned) > 1
+                    @test PP._set_thread_mask(tid, PP._cpus_mask(planned[1:1])) == 0
+                end
+                @test PP.with_unpinned_caller(() -> PP._thread_mask(tid)) == here
+                @test PP._thread_mask(tid) == here
+                @test_throws ErrorException PP.with_unpinned_caller(() -> error("worker start failed"))
+                @test PP._thread_mask(tid) == here
+                @test PP.with_unpinned_caller(() -> 42) == 42
+                PP._PIN_THREADS[] = false
+                @test PP.with_unpinned_caller(() -> 7) == 7
+            finally
+                PP._PIN_THREADS[], PP._PIN_WHOLE_CORE[], PP._UNPINNED_MASK[] = saved_state
+                empty!(PP._PLANNED_CPUS); merge!(PP._PLANNED_CPUS, saved_planned)
+                PP._set_thread_mask(tid, here)
+            end
+            cpu = first(PP.allowed_cpus())
+            @test cpu in PP.core_cpus(cpu)
+            @test all(in(PP.allowed_cpus()), PP.core_cpus(cpu))
+        end
+        # A CPU list that does not match the default pool pins nothing.
+        @test !PP._pin_threads!(Int[]; whole_core=true)
+        @test PP.with_unpinned_caller(() -> :ran) == :ran
+    end
+
+    @testset "live: threads and caller get whole cores, workers the original mask" begin
+        cores = PP.pinnable_cores()
+        tids = Threads.threadpooltids(:default)
+        if Sys.islinux() && length(cores) >= length(tids)
+            n = Int(ccall(:uv_cpumask_size, Cint, ()))
+            getmask(tid) = (m = zeros(UInt8, n);
+                            @assert ccall(:jl_getaffinity, Cint, (Int16, Ptr{UInt8}, Cint), tid - 1, m, n) == 0; m)
+            caller = Threads.threadid()
+            touched = unique([tids; caller])
+            saved = Dict(t => getmask(t) for t in touched)
+            saved_state = (PP._PIN_THREADS[], PP._PIN_WHOLE_CORE[], PP._UNPINNED_MASK[])
+            saved_planned = copy(PP._PLANNED_CPUS)
+            try
+                plan = PP._whole_core_plan(cores, length(tids), Threads.threadpool() == :default)
+                # Read before pinning: allowed CPUs shrink once thread 1 is pinned.
+                want = [PP.core_cpus(c) for c in plan.threads]
+                want_caller = PP.core_cpus(plan.caller)
+                @test PP._pin_threads!(plan.threads; whole_core=true, caller_cpu=plan.caller)
+                for (t, w) in zip(tids, want)
+                    @test findall(!iszero, getmask(t)) .- 1 == w
+                end
+                Threads.threadpool() == :default ||
+                    @test findall(!iszero, getmask(caller)) .- 1 == want_caller
+                # A child started from a pinned thread sees the original mask.
+                PP._PIN_THREADS[] = true
+                PP._PIN_WHOLE_CORE[] = true
+                PP._UNPINNED_MASK[] = saved[tids[1]]
+                inner = nothing
+                pinned_tid = Threads.threadid()
+                pinned = getmask(pinned_tid)
+                PP.with_unpinned_caller() do
+                    inner = getmask(pinned_tid)
+                end
+                @test inner == saved[tids[1]]
+                @test getmask(pinned_tid) == pinned     # pinned again afterwards
+                # Two tasks on this thread: the second enters while the first has the
+                # thread unpinned, and leaves last. The planned mask still comes back.
+                a_go, b_go = Channel{Nothing}(1), Channel{Nothing}(1)
+                a = @async PP.with_unpinned_caller(() -> take!(a_go))
+                b = @async PP.with_unpinned_caller(() -> take!(b_go))
+                yield()
+                put!(a_go, nothing); wait(a)
+                put!(b_go, nothing); wait(b)
+                @test getmask(pinned_tid) == pinned
+                # The planned mask comes back when the wrapped call throws.
+                @test_throws ErrorException PP.with_unpinned_caller(() -> error("worker start failed"))
+                @test getmask(pinned_tid) == pinned
+                # One-CPU mode (=1) unpins the caller too: a worker's collector
+                # threads would otherwise share the caller's single CPU.
+                PP._PIN_WHOLE_CORE[] = false
+                PP.with_unpinned_caller() do
+                    inner = getmask(pinned_tid)
+                end
+                @test inner == saved[tids[1]]
+                @test getmask(pinned_tid) == pinned
+                # Pinning off: the caller's mask is left alone.
+                PP._PIN_THREADS[] = false
+                PP.with_unpinned_caller() do
+                    inner = getmask(pinned_tid)
+                end
+                @test inner == pinned
+            finally
+                PP._PIN_THREADS[], PP._PIN_WHOLE_CORE[], PP._UNPINNED_MASK[] = saved_state
+                empty!(PP._PLANNED_CPUS); merge!(PP._PLANNED_CPUS, saved_planned)
+                for (t, m) in saved
+                    ccall(:jl_setaffinity, Cint, (Int16, Ptr{UInt8}, Cint), t - 1, m, n)
+                end
+            end
+            @test all(t -> getmask(t) == saved[t], touched)
+        else
+            @info "Skipping live whole-core test (needs Linux and a core per default thread)"
+        end
     end
 end

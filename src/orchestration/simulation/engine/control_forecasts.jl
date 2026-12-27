@@ -274,8 +274,10 @@ function with_control_forecast_worker(f,snapshot::ControlForecastSnapshot;packag
     push!(worker_env,"JULIA_LOAD_PATH"=>join(["@";filter(!=("@"),LOAD_PATH)],pathsep))
     gc_flag=parentmodule(@__MODULE__).ParallelProcess._worker_gc_threads_flag(1)
     gc_flags=gc_flag===nothing ? String[] : [gc_flag]
-    workers=Distributed.addprocs(1;exeflags=`--startup-file=no --project=$(dirname(project)) --threads=1 $gc_flags`,
-        env=worker_env)
+    workers=_parallel_profiles_module().with_unpinned_caller() do
+        Distributed.addprocs(1;exeflags=`--startup-file=no --project=$(dirname(project)) --threads=1 $gc_flags`,
+            env=worker_env)
+    end
     worker=only(workers)
     try
         Distributed.remotecall_fetch(Base.require,worker,Base.PkgId(parentmodule(@__MODULE__)))

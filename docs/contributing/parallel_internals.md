@@ -292,6 +292,24 @@ cannot see another's pins. Turn it on only for a job that owns the machine.
   they stay unpinned.
 - Interactive and GC threads are never pinned.
 
+`SPACEAGORA_PIN_THREADS=core` is a whole-core variant of the same switch. Each
+default thread may run on every hardware thread (SMT sibling) of its own core
+that the process is allowed to use, and the solver's calling thread is pinned to
+the first core, with the default threads on the cores after it. When there are
+as many default threads as cores, the last one shares the solver's core; a
+caller that is itself default thread 1 (`julia -t N,0`) takes the first core and
+nothing wraps. Julia 1.12 runs a script on an extra interactive thread, so
+`-t 64` is 65 threads on 64 cores, and left unpinned that thread lands on a core
+another thread uses. Process workers get the same whole-core treatment on their
+own blocks of cores and are started with the process's original CPU affinity
+(a child inherits the mask of the thread that forks it, so a pinned caller would
+confine every worker to its core). On a 64-core machine this placement took a
+laser-linked case from 34.67 to 31.71 s and a 4096-spacecraft vacuum solve from
+0.624 to 0.590 s. With `1` too, workers start with the original affinity on
+Linux, since their collector threads would otherwise share the caller's single
+CPU; otherwise `1` behaves as described above. The limits listed above
+(platforms, more threads than cores) apply to `core` too. Windows is untested.
+
 ## Auditing active controls
 
 For reproducible studies, record the `SPACEAGORA_*` controls that define the

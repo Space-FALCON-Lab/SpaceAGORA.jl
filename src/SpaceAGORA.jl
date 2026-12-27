@@ -1041,8 +1041,8 @@ function __init__()
 	# value or a failed pin only warns.
 	if ccall(:jl_generating_output, Cint, ()) != 1 && ParallelProfiles.Distributed.myid() == 1
 		try
-			SimulationModel.ParallelPolicy.parse_bool_env("SPACEAGORA_PIN_THREADS", false) &&
-				ParallelProfiles.enable_thread_pinning!()
+			mode = ParallelProfiles.pin_mode(get(ENV, "SPACEAGORA_PIN_THREADS", ""))
+			mode == :off || ParallelProfiles.enable_thread_pinning!(whole_core = mode == :core)
 		catch err
 			@warn "SPACEAGORA_PIN_THREADS: pinning failed; threads run unpinned." exception=(err, catch_backtrace())
 		end

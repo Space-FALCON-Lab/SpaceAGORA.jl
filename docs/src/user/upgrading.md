@@ -16,12 +16,10 @@ pinned to `SpaceAGORA = "0.7"` does not pick it up until you raise the bound.
 ### Merged constellation runs choose their own split
 
 `run_constellation_ensemble(args; merge_results=true)` now defaults to
-`split=:auto`. Each spacecraft whose initial periapsis is below the entry
-interface gets a solve of its own and the other spacecraft share one solve; the
-whole constellation stays one shared solve when something couples the spacecraft
+`split=:auto`. Each spacecraft gets a solve of its own and the solves run at
+once; the whole constellation stays one shared solve when something couples the spacecraft
 or only one spacecraft is present. A shared solve writes the whole run's results
-in `results_directory`, with no member folders (a shared group of several
-spacecraft writes `group_<first position>_n<count>`), and when it fails every
+in `results_directory`, with no member folders, and when it fails every
 spacecraft in it is recorded as failed (with `fail_fast=true` the error is
 rethrown). The result gains `split_reason`, and its `constellation` table a
 `solve` column. Pass `split=:always` to keep the 0.7 behavior. Calls without

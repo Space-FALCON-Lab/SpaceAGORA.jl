@@ -240,21 +240,22 @@ and is not detected; declare its scope.
 
 `run_constellation_ensemble(args; merge_results=true)` chooses how many solves
 run the constellation (its default `split=:auto`), and returns the same merged
-result however it chooses. Each spacecraft that reaches the atmosphere runs in a
-solve of its own, and all the other spacecraft share one solve. A spacecraft
-reaches the atmosphere when its initial osculating periapsis is below the entry
-interface, even if it starts near apoapsis far above it. The check does not see
-an orbit that decays into the atmosphere, or maneuvers into it, during the run;
-that spacecraft counts as not reaching it. A spacecraft in the atmosphere sets
-the step for every spacecraft in its solve and its cost adds up there, while
-spacecraft in vacuum cost almost nothing together but each separate solve costs
-setup time. With no spacecraft in the atmosphere the whole constellation is one
-solve; with all of them in it, one solve per spacecraft.
+result however it chooses. Each spacecraft runs in a
+solve of its own, on one inner thread, and the solves run at once, as many as
+there are spacecraft up to the thread count (a forced campaign plan or an
+enclosing campaign decides otherwise). The threads left without a solve, and each
+one whose solves are done, wait without scanning for work until the campaign
+ends; a forced `threads@wK+b1` plan, one inner thread per solve, waits the same
+way. Measured on one 64-core machine on Mars
+aerobraking constellations, this was as fast as or faster than sharing one solve
+among the spacecraft in vacuum. With one aerobraker among 63 vacuum spacecraft
+on 64 threads, the run took 3.483 s, against 6.931 s for one shared solve
+(`split=:never`), median of 3 rounds in one session.
 
 Any coupling keeps the whole constellation in one shared solve, not only the
 spacecraft that are linked: an interlink, contact models, external propagators,
 guidance, navigation or control at configuration level, a cross-satellite
-effector, or any model the split refuses. A single spacecraft is one solve. Each
+effector, a dynamic effector that declares its own `spacecraft_scope`, or any model the split refuses. A single spacecraft is one solve. Each
 decision is logged with its reason, and the result records it: `split_reason`
 on the result and a `solve` column in `constellation`. The split pays only when
 its solves run in parallel. Configuration-level guidance, navigation or control
@@ -264,11 +265,9 @@ for one solve per spacecraft whatever the decision would be, or `split=:never`
 for the one shared solve, as a baseline. Without `merge_results=true` the
 ensemble always splits, since only the merged result holds every outcome. A
 shared solve writes the whole run's results in `results_directory`, with no
-member folders; a solve of one spacecraft writes `sat_<index>_id_<id>`, and a
-solve of several writes `group_<first position>_n<count>`. A dynamic effector
-scoped to some spacecraft of a group keeps acting on those only; one that
-declares its own `spacecraft_scope` cannot be split into groups, so `:auto`
-keeps one shared solve; wrap it in `scoped` to let it split.
+member folders; a solve of one spacecraft writes `sat_<index>_id_<id>`. Wrap an
+effector that declares its own `spacecraft_scope` in `scoped` to let the
+constellation split.
 
 To let an aerobraking constellation split, declare the energy-depletion
 guidance and control on each spacecraft rather than at configuration level:

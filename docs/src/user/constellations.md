@@ -248,8 +248,9 @@ one whose solves are done, wait without scanning for work until the campaign
 ends; a forced `threads@wK+b1` plan, one inner thread per solve, waits the same
 way. Measured on one 64-core machine on Mars
 aerobraking constellations, this was as fast as or faster than sharing one solve
-among the spacecraft in vacuum, and 3.45 s against 5.27 s with one aerobraker
-among 63 vacuum spacecraft.
+among the spacecraft in vacuum. With one aerobraker among 63 vacuum spacecraft
+on 64 threads, the run took 3.483 s, against 6.931 s for one shared solve
+(`split=:never`), median of 3 rounds in one session.
 
 Any coupling keeps the whole constellation in one shared solve, not only the
 spacecraft that are linked: an interlink, contact models, external propagators,

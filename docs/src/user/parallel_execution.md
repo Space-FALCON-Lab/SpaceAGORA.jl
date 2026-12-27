@@ -178,6 +178,10 @@ Each process worker is started with `--threads=1` unless the pool was grown
 with `threads_per_worker=T`, so it does not share the coordinator's Julia
 thread pool, and thread-based parallelism inside a worker's own
 `run_simulation` call does not depend on how many process workers are active.
+Each worker also gets `--gcthreads=max(2, T ÷ 8)`, so its collector threads are
+one eighth of its compute threads and never fewer than two. If you set
+`JULIA_NUM_GC_THREADS` in the environment, SpaceAGORA passes no `--gcthreads`
+flag and your value applies to every worker.
 With `T > 1` (a processes-by-threads hybrid) every worker runs up to `T`
 samples of a campaign at once, one per thread. The router never sets `T`: a
 caller pre-starts the pool, for example

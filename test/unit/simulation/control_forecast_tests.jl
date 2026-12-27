@@ -44,6 +44,9 @@ Base.getindex(::RemoteBackedArray, ::Int) = 1.0
                 @test seen.first==seen.project
                 @test seen.static_arrays_env==seen.project
                 @test seen.fallback_kept
+                # Collector threads: two for a one-thread worker, or the user's JULIA_NUM_GC_THREADS.
+                user_gc = strip(get(ENV, "JULIA_NUM_GC_THREADS", ""))
+                @test remotecall_fetch(Threads.ngcthreads, worker) == (isempty(user_gc) ? 2 : parse(Int, user_gc))
                 # The fixture is test code, loaded explicitly into the disposable
                 # worker. Production companion types use the `packages` argument.
                 remotecall_fetch(Base.include,worker,Main,fixture)

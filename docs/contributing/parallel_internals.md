@@ -305,9 +305,10 @@ own blocks of cores and are started with the process's original CPU affinity
 (a child inherits the mask of the thread that forks it, so a pinned caller would
 confine every worker to its core). On a 64-core machine this placement took a
 laser-linked case from 34.67 to 31.71 s and a 4096-spacecraft vacuum solve from
-0.624 to 0.590 s. `1` behaves as described above and is unchanged; the limits
-listed above (platforms, more threads than cores) apply to `core` too. Windows
-is untested.
+0.624 to 0.590 s. With `1` too, workers start with the original affinity on
+Linux, since their collector threads would otherwise share the caller's single
+CPU; otherwise `1` behaves as described above. The limits listed above
+(platforms, more threads than cores) apply to `core` too. Windows is untested.
 
 ## Auditing active controls
 

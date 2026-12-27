@@ -27,8 +27,12 @@ const _PIN_THREADS = Ref(false)
 const _PINNABLE_CORES = Ref(Int[])
 # Whether the whole-core variant is on (SPACEAGORA_PIN_THREADS=core).
 const _PIN_WHOLE_CORE = Ref(false)
-# The affinity mask the process had before the first whole-core pin.
+# The affinity mask the process had before the first pin (Linux only).
 const _UNPINNED_MASK = Ref{Union{Nothing, Vector{UInt8}}}(nothing)
+# The CPUs each pinned thread was given, by thread id. `with_unpinned_caller`
+# restores these rather than the mask it finds on entry: two tasks on one thread
+# can both be inside it, and the second would read the first's unpinned mask.
+const _PLANNED_CPUS = Dict{Int, Vector{Int}}()
 
 pin_threads_enabled()::Bool = _PIN_THREADS[]
 
@@ -58,6 +62,12 @@ end
 _set_thread_mask(tid::Int, mask::Vector{UInt8}) =
     ccall(:jl_setaffinity, Cint, (Int16, Ptr{UInt8}, Cint), tid - 1, mask, length(mask))
 
+function _cpus_mask(cpus::Vector{Int})::Vector{UInt8}
+    mask = zeros(UInt8, Int(ccall(:uv_cpumask_size, Cint, ())))
+    foreach(c -> mask[c + 1] = 1, cpus)
+    return mask
+end
+
 """
     with_unpinned_caller(f)
 
@@ -65,15 +75,17 @@ Run `f()` with the calling thread allowed every CPU the process had before
 pinning, then pin it again. Any thread may call it: a campaign's solves run on
 the default threads, and each can start worker processes. On Linux a child
 process inherits the mask of the thread that forks it, so a worker started from
-a pinned thread would be confined to that thread's core. A no-op unless
-whole-core pinning is on, and on every non-Linux system, where children do not
-inherit.
+a pinned thread would be confined to that thread's core, its collector threads
+included. Afterward the thread gets the CPUs it was pinned to, or the mask it
+had on entry if it was never pinned. A no-op unless pinning is on, and on every
+non-Linux system, where children do not inherit.
 """
 function with_unpinned_caller(f)
     original = _UNPINNED_MASK[]
-    (_PIN_WHOLE_CORE[] && original !== nothing) || return f()
+    (_PIN_THREADS[] && original !== nothing) || return f()
     tid = Threads.threadid()
-    pinned = _thread_mask(tid)
+    planned = get(_PLANNED_CPUS, tid, nothing)
+    pinned = planned === nothing ? _thread_mask(tid) : _cpus_mask(planned)
     _set_thread_mask(tid, original)
     try
         return f()
@@ -165,8 +177,12 @@ function _pin_threads!(cpus::Vector{Int}; whole_core::Bool=false,
         tid = Threads.threadid()
         haskey(cpu_of, tid) && (codes[slot_of[tid]] = _pin_self(cpu_of[tid]))
     end
+    for (tid, code, cpus) in zip(tids, codes, masks)
+        code == 0 && (_PLANNED_CPUS[tid] = cpus)
+    end
     if caller_mask !== nothing && Threads.threadpool() != :default
         code = _pin_self(caller_mask)
+        code == 0 && (_PLANNED_CPUS[Threads.threadid()] = caller_mask)
         code != 0 && @warn "SPACEAGORA_PIN_THREADS: could not pin the calling thread to CPUs $caller_mask (code $code; $_PIN_FAILURE_HINT); it runs unpinned." maxlog=1
     end
     bad = findfirst(!=(0), codes)
@@ -195,7 +211,7 @@ function enable_thread_pinning!(; whole_core::Bool=false)::Bool
     n = Threads.nthreads(:default)
     plan = _whole_core_plan(cores, n, Threads.threadpool() == :default)
     cpus = whole_core ? plan.threads : _pin_plan(cores, n)
-    whole_core && Sys.islinux() && (_UNPINNED_MASK[] = _thread_mask(Threads.threadid()))
+    Sys.islinux() && (_UNPINNED_MASK[] = _thread_mask(Threads.threadid()))
     if isempty(cpus)
         reason = isempty(cores) ? "no pinnable cores known on this system" :
                  "$n default threads exceed the $(length(cores)) physical cores"

@@ -228,6 +228,7 @@ end
             touched = unique([tids; caller])
             saved = Dict(t => getmask(t) for t in touched)
             saved_state = (PP._PIN_THREADS[], PP._PIN_WHOLE_CORE[], PP._UNPINNED_MASK[])
+            saved_planned = copy(PP._PLANNED_CPUS)
             try
                 plan = PP._whole_core_plan(cores, length(tids), Threads.threadpool() == :default)
                 # Read before pinning: allowed CPUs shrink once thread 1 is pinned.
@@ -251,14 +252,35 @@ end
                 end
                 @test inner == saved[tids[1]]
                 @test getmask(pinned_tid) == pinned     # pinned again afterwards
-                # Whole-core pinning off: the caller's mask is left alone.
+                # Two tasks on this thread: the second enters while the first has the
+                # thread unpinned, and leaves last. The planned mask still comes back.
+                a_go, b_go = Channel{Nothing}(1), Channel{Nothing}(1)
+                a = @async PP.with_unpinned_caller(() -> take!(a_go))
+                b = @async PP.with_unpinned_caller(() -> take!(b_go))
+                yield()
+                put!(a_go, nothing); wait(a)
+                put!(b_go, nothing); wait(b)
+                @test getmask(pinned_tid) == pinned
+                # The planned mask comes back when the wrapped call throws.
+                @test_throws ErrorException PP.with_unpinned_caller(() -> error("worker start failed"))
+                @test getmask(pinned_tid) == pinned
+                # One-CPU mode (=1) unpins the caller too: a worker's collector
+                # threads would otherwise share the caller's single CPU.
                 PP._PIN_WHOLE_CORE[] = false
+                PP.with_unpinned_caller() do
+                    inner = getmask(pinned_tid)
+                end
+                @test inner == saved[tids[1]]
+                @test getmask(pinned_tid) == pinned
+                # Pinning off: the caller's mask is left alone.
+                PP._PIN_THREADS[] = false
                 PP.with_unpinned_caller() do
                     inner = getmask(pinned_tid)
                 end
                 @test inner == pinned
             finally
                 PP._PIN_THREADS[], PP._PIN_WHOLE_CORE[], PP._UNPINNED_MASK[] = saved_state
+                empty!(PP._PLANNED_CPUS); merge!(PP._PLANNED_CPUS, saved_planned)
                 for (t, m) in saved
                     ccall(:jl_setaffinity, Cint, (Int16, Ptr{UInt8}, Cint), t - 1, m, n)
                 end

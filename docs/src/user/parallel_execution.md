@@ -64,6 +64,11 @@ Requirements and behavior:
 - A single run may use fewer threads than you gave Julia: a solve that takes more
   than a few seconds tries thread counts while it runs and keeps the fastest.
   The search costs up to a few percent of the solve and does not change results.
+- Give Julia one collector thread for every eight threads, and never fewer than
+  two: `julia --threads=64 --gcthreads=8`, or `julia --threads=8 --gcthreads=2`.
+  Julia's own default is one collector thread per compute thread, which slows
+  runs that allocate a lot on many threads. SpaceAGORA cannot change this once
+  Julia is running.
 - The policy's decisions apply only for the duration of the call. Nothing is
   left in the process environment afterwards, also when the run throws or when
   several runs overlap on different tasks.

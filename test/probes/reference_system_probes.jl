@@ -495,6 +495,7 @@ end
                     @test made[:titan].Rp_e == titan_radii[1]
                     @test made[:titan].Rp_p == titan_radii[3]
                     @test made[:titan].Rp_m == sum(titan_radii) / 3.0
+                    @test made[:titan].ω[3] ≈ deg2rad(bodvrd("TITAN", "PM")[2]) / 86400 rtol = 1e-6
                     @test made[:moon].Rp_e == moon_radii[1]
                     @test made[:moon].Rp_p == moon_radii[3]
                     @test abspath(pck11) in planets_owner._FURNISHED_KERNELS

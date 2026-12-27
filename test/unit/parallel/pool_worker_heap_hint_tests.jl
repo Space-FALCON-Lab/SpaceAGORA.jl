@@ -1,4 +1,5 @@
 using Test
+using Distributed
 using SpaceAGORA
 
 # Default GC heap-size-hint for process-pool workers and the
@@ -211,5 +212,35 @@ end
     withenv("SPACEAGORA_POOL_WORKER_HEAP_SIZE_HINT" => "9G") do
         cmd = _ppc_pool_worker_exeflags(4)
         @test "--heap-size-hint=9G" in cmd.exec
+    end
+end
+
+@testset "_worker_gc_threads_flag: max(2, threads / 8), user JULIA_NUM_GC_THREADS wins" begin
+    withenv("JULIA_NUM_GC_THREADS" => nothing) do
+        for (threads, gc) in ((1, 2), (8, 2), (16, 2), (24, 3), (64, 8))
+            @test PWH._worker_gc_threads_flag(threads) == "--gcthreads=$(gc)"
+        end
+        @test "--gcthreads=3" in PWH._process_worker_exeflags(Base.active_project(), 4, 24).exec
+    end
+    withenv("JULIA_NUM_GC_THREADS" => "3") do
+        @test PWH._worker_gc_threads_flag(24) === nothing
+        cmd = PWH._process_worker_exeflags(Base.active_project(), 4, 24)
+        @test !any(a -> startswith(a, "--gcthreads"), cmd.exec)
+    end
+end
+
+# A real worker: the flag takes effect, and the user's variable survives
+# addprocs' env= keyword (which adds to, not replaces, the inherited environment).
+@testset "pool worker collector threads (real worker)" begin
+    project = Base.active_project()
+    for (envval, expected) in ((nothing, 2), ("3", 3))
+        withenv("JULIA_NUM_GC_THREADS" => envval) do
+            ids = PWH._spawn_process_workers(1, project, 1, 1)
+            try
+                @test Distributed.remotecall_fetch(Threads.ngcthreads, only(ids)) == expected
+            finally
+                Distributed.rmprocs(ids)
+            end
+        end
     end
 end

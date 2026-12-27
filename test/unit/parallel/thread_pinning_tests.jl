@@ -217,6 +217,46 @@ end
         @test PP._pin_plan(cores, 3) == [10, 20, 30]
     end
 
+    # Runs on any Linux machine, however few cores: the "planned" CPUs are the
+    # caller's current ones, so nothing is pinned for real.
+    @testset "with_unpinned_caller restores the planned mask" begin
+        if Sys.islinux()
+            tid = Threads.threadid()
+            n = Int(ccall(:uv_cpumask_size, Cint, ()))
+            here = PP._thread_mask(tid)
+            planned = findall(!iszero, here) .- 1
+            @test PP._cpus_mask(planned) == here
+            saved_state = (PP._PIN_THREADS[], PP._PIN_WHOLE_CORE[], PP._UNPINNED_MASK[])
+            saved_planned = copy(PP._PLANNED_CPUS)
+            try
+                PP._PIN_THREADS[] = true
+                PP._UNPINNED_MASK[] = here
+                PP._PLANNED_CPUS[tid] = planned
+                # Entered with a narrower mask: the planned CPUs come back, not that one.
+                if length(planned) > 1
+                    @test PP._set_thread_mask(tid, PP._cpus_mask(planned[1:1])) == 0
+                end
+                @test PP.with_unpinned_caller(() -> PP._thread_mask(tid)) == here
+                @test PP._thread_mask(tid) == here
+                @test_throws ErrorException PP.with_unpinned_caller(() -> error("worker start failed"))
+                @test PP._thread_mask(tid) == here
+                @test PP.with_unpinned_caller(() -> 42) == 42
+                PP._PIN_THREADS[] = false
+                @test PP.with_unpinned_caller(() -> 7) == 7
+            finally
+                PP._PIN_THREADS[], PP._PIN_WHOLE_CORE[], PP._UNPINNED_MASK[] = saved_state
+                empty!(PP._PLANNED_CPUS); merge!(PP._PLANNED_CPUS, saved_planned)
+                PP._set_thread_mask(tid, here)
+            end
+            cpu = first(PP.allowed_cpus())
+            @test cpu in PP.core_cpus(cpu)
+            @test all(in(PP.allowed_cpus()), PP.core_cpus(cpu))
+        end
+        # A CPU list that does not match the default pool pins nothing.
+        @test !PP._pin_threads!(Int[]; whole_core=true)
+        @test PP.with_unpinned_caller(() -> :ran) == :ran
+    end
+
     @testset "live: threads and caller get whole cores, workers the original mask" begin
         cores = PP.pinnable_cores()
         tids = Threads.threadpooltids(:default)

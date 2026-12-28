@@ -200,17 +200,8 @@ function _reset_process_local_state!()::Nothing
     end
 
     SE = SimulationEngine
-    lock(SE._rhs_calib_lock) do
-        SE._CALIB_MACHINE_LABEL[] = ""
-        empty!(SE._rhs_calib_cache)
-        SE._rhs_calib_loaded[] = false
-        SE._rhs_calib_loaded_path[] = ""
-        empty!(SE._rhs_calib_solve_start)
-        empty!(SE._rhs_calib_solve_honoured)
-    end
+    @lock SE._rhs_calib_lock (SE._CALIB_MACHINE_LABEL[] = "")
     SE._SINGLE_THREAD_NOTED[] = false
-    # The spin-barrier arm and reprobe schedule the workload's solve settled on.
-    @lock SE._SPIN_BARRIER_CARRY_LOCK (SE._SPIN_BARRIER_CARRY[] = nothing)
     SE._clear_ephemeris_reuse_cache!()
     # Keyed by the planet's `objectid`, which means nothing in another process.
     PE = SimulationModel.DynamicEffectors.PerturbationEffectors
@@ -220,16 +211,68 @@ function _reset_process_local_state!()::Nothing
     # Records whether SPACEAGORA_PASS_DENSITY_LOG was set when first checked.
     SimulationModel.SimulationCallbacks._PASS_LOG_STATE[] = 0
 
-    PPol = SimulationModel.ParallelPolicy
-    PPol._MULTIBODY_MODE_CACHE[] = nothing
-    PPol._global_policy_context[] = PPol.PolicyContext()
-    # Start-and-join costs of the build host's threads.
-    @lock PPol._width_cost_lock empty!(PPol._width_cost_cache)
-
-    SC = SimulationCampaigns
-    SC._GC_DEBT[] = false
+    SimulationModel.ParallelPolicy._MULTIBODY_MODE_CACHE[] = nothing
+    _forget_learned_policy_state!()
 
     RuntimeServices.reset_native_lock_stats!()
+    return nothing
+end
+
+# The learned in-memory values `_reset_process_local_state!` and
+# `reset_policy_memory!` both drop; neither touches a store on disk here.
+function _forget_learned_policy_state!()::Nothing
+    SE = SimulationEngine
+    lock(SE._rhs_calib_lock) do
+        empty!(SE._rhs_calib_cache)
+        SE._rhs_calib_loaded[] = false
+        SE._rhs_calib_loaded_path[] = ""
+        empty!(SE._rhs_calib_solve_start)
+        empty!(SE._rhs_calib_solve_honoured)
+    end
+    # The spin-barrier arm and reprobe schedule the last solve settled on.
+    @lock SE._SPIN_BARRIER_CARRY_LOCK (SE._SPIN_BARRIER_CARRY[] = nothing)
+    PPol = SimulationModel.ParallelPolicy
+    PPol._global_policy_context[] = PPol.PolicyContext()
+    # Start-and-join costs of this process's threads.
+    @lock PPol._width_cost_lock empty!(PPol._width_cost_cache)
+    SimulationCampaigns._GC_DEBT[] = false
+    return nothing
+end
+
+"""
+    reset_policy_memory!()
+
+Make the next solve in this process behave as the first one ever: forget every
+value the parallel policy learned, in memory and in its on-disk store, so a
+benchmark can compile each route in a warm-up solve and then time a first solve
+with nothing stored.
+
+Forgotten: the RHS calibration and identification verdicts (cache, confirmation
+and honoured-time bookkeeping, and the store file at the path the current
+settings name, deleted so a later load or save cannot bring them back), the
+spin-barrier carry, the width-cost table, the global policy context, the GC
+debt, the measured campaign pool start-up and rent, and the measured GRAM
+service start-up times.
+
+Kept: compiled code, thread pools, worker processes (including which GRAM
+services are started), the machine topology and its label, and the ephemeris
+and physics caches.
+
+Not safe while a solve is running.
+"""
+function reset_policy_memory!()::Nothing
+    SE = SimulationEngine
+    lock(SE._rhs_calib_lock) do
+        # Before the cache is cleared: the path is read from the same settings
+        # that the store was loaded from.
+        rm(SE._rhs_calib_path(); force=true)
+        empty!(SE._rhs_confirm_state)
+    end
+    SimulationCampaigns._POOL_STARTUP_S[] = NaN
+    SimulationCampaigns._POOL_RENT_S[] = 0.0
+    SC = SimulationModel.SimulationCallbacks
+    @lock SC._GRAM_PROCESS_LOCK empty!(SC._GRAM_PROCESS_MEASURED_S)
+    _forget_learned_policy_state!()
     return nothing
 end
 

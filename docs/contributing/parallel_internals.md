@@ -118,7 +118,10 @@ Three settings exist for benchmarks. `SPACEAGORA_SOLVE_WIDTH_FORCE=8` holds 8
 threads for the whole solve, and a list such as `16,2/8` cycles through arms
 (`route/count`). `SPACEAGORA_SOLVE_WIDTH_LOG=path` writes one line per accepted
 step. `SPACEAGORA_REGION_WIDTH_TRACE=1` prints the arms a solve tried and the
-one it ended on.
+one it ended on. `SpaceAGORA.reset_policy_memory!()` makes the next solve in a
+process start with nothing learned, so that a benchmark can compile in one
+solve and time a first solve in the next. It also deletes the stored
+calibration file that the settings name.
 
 First solves against the best thread count held fixed, on one 64-core machine
 with 64 threads, December 2026:

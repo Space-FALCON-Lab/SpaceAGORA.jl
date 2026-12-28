@@ -243,14 +243,17 @@ end
     reset_policy_memory!()
 
 Make the next solve in this process behave as the first one ever: forget every
-value the parallel policy learned, in memory and in its on-disk store, so a
-benchmark can compile each route in a warm-up solve and then time a first solve
-with nothing stored.
+value the parallel policy learned in memory, so a benchmark can compile each
+route in a warm-up solve and then time a first solve with nothing stored.
+
+The RHS calibration store on disk is deleted only when
+`SPACEAGORA_RHS_CALIBRATION_PATH` names it. Without that setting the store is the
+default one, which holds the verdicts of your earlier runs: it stays, the next
+solve that calibrates loads it again, and a warning says so if the file exists.
+Give a benchmark its own path.
 
 Forgotten: the RHS calibration and identification verdicts (cache, confirmation
-and honoured-time bookkeeping, and the store file at the path the current
-settings name, deleted so a later load or save cannot bring them back), the
-spin-barrier carry, the width-cost table, the global policy context, the GC
+and honoured-time bookkeeping), the spin-barrier carry, the width-cost table, the global policy context, the GC
 debt, the measured campaign pool start-up and rent, and the measured GRAM
 service start-up times.
 
@@ -265,7 +268,13 @@ function reset_policy_memory!()::Nothing
     lock(SE._rhs_calib_lock) do
         # Before the cache is cleared: the path is read from the same settings
         # that the store was loaded from.
-        rm(SE._rhs_calib_path(); force=true)
+        path = SE._rhs_calib_path()
+        if !isempty(strip(SE._engine_env_get("SPACEAGORA_RHS_CALIBRATION_PATH", "")))
+            rm(path; force=true)
+        elseif isfile(path)
+            @warn "reset_policy_memory! left the default calibration store in place, so its verdicts remain; " *
+                  "set SPACEAGORA_RHS_CALIBRATION_PATH to a file of the benchmark's own to start without any." path
+        end
         empty!(SE._rhs_confirm_state)
     end
     SimulationCampaigns._POOL_STARTUP_S[] = NaN

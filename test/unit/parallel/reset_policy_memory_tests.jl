@@ -58,4 +58,18 @@ const SCamp = SpaceAGORA.SimulationCampaigns
     end
 end
 
+@testset "reset_policy_memory! leaves the default store alone and says so" begin
+    # The default store lies under the working directory.
+    cd(mktempdir()) do
+        withenv("SPACEAGORA_RHS_CALIBRATION_PATH" => nothing) do
+            store = SE._rhs_calib_path()
+            @test_logs SpaceAGORA.reset_policy_memory!()
+            mkpath(dirname(store))
+            write(store, "a user's verdicts")
+            @test_logs (:warn, r"left the default calibration store in place") SpaceAGORA.reset_policy_memory!()
+            @test read(store, String) == "a user's verdicts"
+        end
+    end
+end
+
 end

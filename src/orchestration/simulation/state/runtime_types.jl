@@ -421,7 +421,7 @@ export RhsEffectorDecision, RhsExecutionPlan
         on::Bool             # arm of the current call
         incumbent::Bool      # settled choice
         probing::Bool
-        phase::Int           # 1: timing the incumbent, 2: timing the challenger
+        phase::Int           # 1: timing the incumbent, 2: timing the challenger; 3 to 5: the quick look of a first solve
         skip::Int            # calls to discard after an arm switch
         samples::Vector{Int64}
         incumbent_ns::Float64
@@ -643,6 +643,11 @@ export RhsEffectorDecision, RhsExecutionPlan
         # steady state after identification is exactly the state a pre-solve
         # sweep would have produced.
         rhs_width_trial::Base.RefValue{Any} = Ref{Any}(nothing)
+        # The run's whole-solve thread-budget trial (`ParallelPolicy.SolveWidthTrial`),
+        # or `nothing` when the run does not search a budget. Typed `Any` for the
+        # same reason as rhs_width_trial. Callback regions note what they ran into
+        # it, and plan lookup caps allotments at its current budget.
+        solve_width::Base.RefValue{Any} = Ref{Any}(nothing)
         # Widest inner split the native lock admits for this solve, or
         # `typemax(Int)` for "no constraint observed".
         #

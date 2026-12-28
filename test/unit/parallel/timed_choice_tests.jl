@@ -250,4 +250,55 @@ end
     @test POL.median_of(tc, :serial) == 2.0
 end
 
+@testset "a trial continued from another goes on where that one is" begin
+    use!(tc, seconds) = (o = POL.next_option(tc); POL.record!(tc, o, seconds[o]); o)
+    faster, slower = (serial=1.0, pool=0.1), (serial=1.0, pool=5.0)
+    donor = POL.TimedChoice([:serial, :pool]; samples=2)
+    while donor.decision === nothing
+        use!(donor, faster)
+    end
+    @test donor.decision === :pool
+
+    # The pool now loses. The verdict holds until the re-check, which finds that.
+    tc = POL.continued(donor)
+    @test all(use!(tc, slower) === :pool for _ in 1:(POL.RECHECK_FIRST_USES - 1))
+    for _ in 1:8
+        use!(tc, slower)
+    end
+    @test tc.decision === :serial
+    @test donor.decision === :pool                  # the donor is untouched
+
+    # The wait for the re-check carries over instead of starting again.
+    for _ in 1:(POL.RECHECK_FIRST_USES - 3)
+        use!(donor, faster)
+    end
+    late = POL.continued(donor)
+    @test [use!(late, slower) for _ in 1:3][1:2] == [:pool, :pool]
+    @test late.decision === nothing                 # the third use began the re-check
+
+    # A re-check ends although the trial is continued on every use.
+    uses = 0
+    while late.decision === nothing && uses < 20
+        late = POL.continued(late)
+        use!(late, slower)
+        uses += 1
+    end
+    @test late.decision === :serial
+
+    # A verdict that is never re-checked stays so.
+    fixed = POL.decide!(POL.TimedChoice([:serial, :pool]), :serial)
+    @test POL.continued(fixed).recheck_at == typemax(Int)
+end
+
+@testset "a new thread budget goes on from the route trial of the nearest one" begin
+    nearest = SpaceAGORA.SimulationModel.SimulationCallbacks._nearest_route_trial
+    verdict(o) = POL.decide!(POL.TimedChoice([:serial, :pool]), o)
+    bucket = 4
+    trials = Dict{Int, Any}(bucket + 64 * 64 => verdict(:pool), bucket + 64 * 12 => verdict(:serial),
+                            bucket + 1 + 64 * 6 => verdict(:pool))                  # another batch size
+    @test nearest(trials, bucket, 6).decision === :serial
+    @test nearest(trials, bucket, 48).decision === :pool
+    @test nearest(Dict{Int, Any}(), bucket, 8) === nothing
+end
+
 end

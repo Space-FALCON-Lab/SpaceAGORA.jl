@@ -1366,7 +1366,9 @@ end
 # starts on the barrier off. A probe times RHS call intervals (start to next
 # start, so work between calls counts) on the incumbent arm, then on the other,
 # after discarding the first SETTLE calls past a switch (pool start-up, route
-# change); see _spin_barrier_observe! for the windows. The challenger takes
+# change); see _spin_barrier_observe! for the windows. A solve that starts with
+# nothing carried over first takes a quick look, which settles it when the arms
+# are far apart: a few calls off, then the barrier on. The challenger takes
 # over only if faster by MARGIN. The next probe comes REPROBE calls later,
 # doubling up to REPROBE_MAX while the choice holds, so a settled solve spends
 # almost nothing on the losing arm. Turning the barrier off releases the pool,
@@ -1401,12 +1403,24 @@ const _SPIN_SETTLE = 8
 const _SPIN_WINDOWS = 8
 const _SPIN_MARGIN = 0.05
 const _SPIN_REPROBE = 1024
+# The quick look at the start of a first solve: calls discarded and then timed on
+# the barrier off, and how much slower the barrier's fastest call must be to lose
+# without the full comparison. The barrier off costs 4096 spacecraft over a third
+# of a solve, so every call spent on it counts.
+const _SPIN_QUICK_SETTLE = 3
+const _SPIN_QUICK_SAMPLES = 4
+const _SPIN_QUICK_LOSS = 1.5
+# Windows after which a barrier that has not once been faster loses. Without pinning a
+# new pool may start slow, its spinners sharing cores: in one of about 100 first solves of
+# 4096 spacecraft on 12 threads for 6 windows, so it gets the full span.
+const _SPIN_QUICK_WINDOWS = 8
+const _SPIN_QUICK_WINDOWS_PINNED = 2
 const _SPIN_REPROBE_MAX = 65536
 
 function _spin_barrier_tuner_reset!(t::SimulationModel.SpinBarrierTuner, enabled::Bool)::Nothing
     t.enabled = enabled
     t.on = false; t.incumbent = false
-    t.probing = true; t.phase = 1; t.skip = _SPIN_SETTLE
+    t.probing = true; t.phase = 3; t.skip = _SPIN_QUICK_SETTLE
     empty!(t.samples); t.incumbent_ns = Inf
     t.calls = 0; t.period = _SPIN_REPROBE
     t.probes = 0; t.switches = 0; t.last_start = 0
@@ -1439,6 +1453,7 @@ function _spin_barrier_start_solve!(p, t::SimulationModel.SpinBarrierTuner, enab
     _spin_barrier_tuner_reset!(t, enabled)
     carry = @lock _SPIN_BARRIER_CARRY_LOCK _SPIN_BARRIER_CARRY[]
     if enabled && carry !== nothing && carry.key == key
+        t.phase = 1; t.skip = _SPIN_SETTLE
         if carry.arm
             t.incumbent = true
             _spin_barrier_set_arm!(p, t, true)
@@ -1464,12 +1479,21 @@ function _spin_barrier_set_arm!(p, t::SimulationModel.SpinBarrierTuner, on::Bool
     t.skip = _SPIN_SETTLE
     # The default plan reads the arm, so a per-step cached plan is stale.
     p.shared_buffers.rhs_plan_step_cache[] = nothing
-    on || SimulationModel.ParallelPolicy.release_spin_barrier_pool!(:rhs_harmonics_batch)
+    if on
+        # Polyester's workers poll for about 14 ms after their last batch, and the new
+        # spinners cannot start on those threads until they stop.
+        Polyester.ThreadingUtilities.sleep_all_tasks()
+    else
+        SimulationModel.ParallelPolicy.release_spin_barrier_pool!(:rhs_harmonics_batch)
+    end
     return nothing
 end
 
 # Advance the tuner by one timed RHS call.
 function _spin_barrier_observe!(p, t::SimulationModel.SpinBarrierTuner, elapsed_ns::Int64)::Nothing
+    # A budget comparison is running: this tuner settled before it began, and
+    # a probe's switch would be read as an effect of the budget.
+    _solve_width_comparing(p) && return nothing
     # Solves overlap in this process: the barrier cannot run (see
     # spin_barrier_allowed), so never probe or keep that arm. Channel pool instead.
     if !SimulationModel.ParallelPolicy.spin_barrier_allowed()
@@ -1496,6 +1520,7 @@ function _spin_barrier_observe!(p, t::SimulationModel.SpinBarrierTuner, elapsed_
     end
     push!(t.samples, elapsed_ns)
     n = length(t.samples)
+    t.phase >= 3 && return _spin_barrier_quick!(p, t, n)
     n % _SPIN_SAMPLES == 0 || return nothing
     # Means, not medians: what the barrier costs at small constellations
     # arrives partly as rare long stalls (at 64 spacecraft on 12 threads it won
@@ -1514,8 +1539,42 @@ function _spin_barrier_observe!(p, t::SimulationModel.SpinBarrierTuner, elapsed_
     end
     behind = mean_ns > (1.0 + _SPIN_MARGIN) * t.incumbent_ns
     !behind && n < _SPIN_WINDOWS * _SPIN_SAMPLES && return nothing
+    return _spin_barrier_settle!(p, t, !behind && mean_ns < (1.0 - _SPIN_MARGIN) * t.incumbent_ns)
+end
+
+# The quick look: phase 3 times a few calls with the barrier off, phase 4 the
+# barrier on. The fastest call off is the reference, as calls spanning a callback
+# are longer. The barrier loses at once when even its fastest call is far slower,
+# or some windows later when it is slower at all. It wins only after a full span whose
+# mean, rare stalls and callbacks included, beats that reference by MARGIN. It gets a
+# second span (phase 5), as a new pool can start slow (4096 spacecraft on 12 unpinned
+# threads: 820 us a call at first, 470 us later; probably spinners sharing cores). Then
+# the full comparison decides.
+function _spin_barrier_quick!(p, t::SimulationModel.SpinBarrierTuner, n::Int)::Nothing
+    if t.phase == 3
+        n < _SPIN_QUICK_SAMPLES && return nothing
+        t.incumbent_ns = minimum(t.samples)
+        empty!(t.samples)
+        t.phase = 4
+        return _spin_barrier_set_arm!(p, t, true)
+    end
+    t.phase == 4 && n == _SPIN_SAMPLES && minimum(t.samples) > _SPIN_QUICK_LOSS * t.incumbent_ns &&
+        return _spin_barrier_settle!(p, t, false)
+    windows = SimulationModel.ParallelPolicy.ParallelProfiles.threads_pinned() ?
+        _SPIN_QUICK_WINDOWS_PINNED : _SPIN_QUICK_WINDOWS
+    t.phase == 4 && n == windows * _SPIN_SAMPLES && minimum(t.samples) > t.incumbent_ns &&
+        return _spin_barrier_settle!(p, t, false)
+    n < _SPIN_WINDOWS * _SPIN_SAMPLES && return nothing
+    sum(t.samples) / n < (1.0 - _SPIN_MARGIN) * t.incumbent_ns && return _spin_barrier_settle!(p, t, true)
     empty!(t.samples)
-    wins = !behind && mean_ns < (1.0 - _SPIN_MARGIN) * t.incumbent_ns
+    t.phase == 4 && (t.phase = 5; return nothing)
+    t.phase = 1
+    return _spin_barrier_set_arm!(p, t, false)
+end
+
+# Ends a probe: the challenger takes over if it `wins`.
+function _spin_barrier_settle!(p, t::SimulationModel.SpinBarrierTuner, wins::Bool)::Nothing
+    empty!(t.samples)
     t.probes += 1
     keep = wins ? !t.incumbent : t.incumbent
     if keep == t.incumbent

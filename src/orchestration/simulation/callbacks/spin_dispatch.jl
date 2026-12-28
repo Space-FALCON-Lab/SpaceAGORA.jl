@@ -52,6 +52,7 @@ end
     if decision.modeled
         trial = ParallelPolicy.width_trial!(site, num_items, decision.budget)
         width = ParallelPolicy.next_option(trial)::Int
+        _solve_width_note_region!(p, source, num_items, trial.decision === nothing)
         started_ns = time_ns()
         _foreach_at_width(f, p, source, num_items, width)
         ParallelPolicy.record!(trial, width, (time_ns() - started_ns) * 1e-9)
@@ -59,7 +60,9 @@ end
         return width
     end
     width = decision.use_threads ? decision.allotment : 1
-    if work === ParallelPolicy.NO_ITEM_WORK || ParallelPolicy.item_work_ready(work)
+    measured = work === ParallelPolicy.NO_ITEM_WORK || ParallelPolicy.item_work_ready(work)
+    _solve_width_note_region!(p, source, num_items, !measured)
+    if measured
         _foreach_at_width(f, p, source, num_items, width)
     else
         item_ns = ParallelPolicy.item_ns_scratch!(work, num_items)
@@ -72,6 +75,16 @@ end
     end
     work === ParallelPolicy.NO_ITEM_WORK || (site.regions[width > 1 ? 2 : 1] += 1)
     return width
+end
+
+# The run's whole-solve search, or `nothing`: a callback region tells it what the
+# step ran, so that only steps of the same kind are compared. `p` is `nothing`
+# outside a run.
+@inline function _solve_width_note_region!(p, source::Symbol, items::Int, trying::Bool=false)::Nothing
+    (p !== nothing && hasproperty(p, :shared_buffers) && hasproperty(p.shared_buffers, :solve_width)) || return nothing
+    t = p.shared_buffers.solve_width[]
+    t === nothing || ParallelPolicy.note_region!(t::ParallelPolicy.SolveWidthTrial, source, items, trying)
+    return nothing
 end
 
 # The site of callback `name` (`:thermal_callback` or `:density_callback`) for

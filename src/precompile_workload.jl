@@ -200,17 +200,8 @@ function _reset_process_local_state!()::Nothing
     end
 
     SE = SimulationEngine
-    lock(SE._rhs_calib_lock) do
-        SE._CALIB_MACHINE_LABEL[] = ""
-        empty!(SE._rhs_calib_cache)
-        SE._rhs_calib_loaded[] = false
-        SE._rhs_calib_loaded_path[] = ""
-        empty!(SE._rhs_calib_solve_start)
-        empty!(SE._rhs_calib_solve_honoured)
-    end
+    @lock SE._rhs_calib_lock (SE._CALIB_MACHINE_LABEL[] = "")
     SE._SINGLE_THREAD_NOTED[] = false
-    # The spin-barrier arm and reprobe schedule the workload's solve settled on.
-    @lock SE._SPIN_BARRIER_CARRY_LOCK (SE._SPIN_BARRIER_CARRY[] = nothing)
     SE._clear_ephemeris_reuse_cache!()
     # Keyed by the planet's `objectid`, which means nothing in another process.
     PE = SimulationModel.DynamicEffectors.PerturbationEffectors
@@ -220,16 +211,77 @@ function _reset_process_local_state!()::Nothing
     # Records whether SPACEAGORA_PASS_DENSITY_LOG was set when first checked.
     SimulationModel.SimulationCallbacks._PASS_LOG_STATE[] = 0
 
-    PPol = SimulationModel.ParallelPolicy
-    PPol._MULTIBODY_MODE_CACHE[] = nothing
-    PPol._global_policy_context[] = PPol.PolicyContext()
-    # Start-and-join costs of the build host's threads.
-    @lock PPol._width_cost_lock empty!(PPol._width_cost_cache)
-
-    SC = SimulationCampaigns
-    SC._GC_DEBT[] = false
+    SimulationModel.ParallelPolicy._MULTIBODY_MODE_CACHE[] = nothing
+    _forget_learned_policy_state!()
 
     RuntimeServices.reset_native_lock_stats!()
+    return nothing
+end
+
+# The learned in-memory values `_reset_process_local_state!` and
+# `reset_policy_memory!` both drop; neither touches a store on disk here.
+function _forget_learned_policy_state!()::Nothing
+    SE = SimulationEngine
+    lock(SE._rhs_calib_lock) do
+        empty!(SE._rhs_calib_cache)
+        SE._rhs_calib_loaded[] = false
+        SE._rhs_calib_loaded_path[] = ""
+        empty!(SE._rhs_calib_solve_start)
+        empty!(SE._rhs_calib_solve_honoured)
+    end
+    # The spin-barrier arm and reprobe schedule the last solve settled on.
+    @lock SE._SPIN_BARRIER_CARRY_LOCK (SE._SPIN_BARRIER_CARRY[] = nothing)
+    PPol = SimulationModel.ParallelPolicy
+    PPol._global_policy_context[] = PPol.PolicyContext()
+    # Start-and-join costs of this process's threads.
+    @lock PPol._width_cost_lock empty!(PPol._width_cost_cache)
+    SimulationCampaigns._GC_DEBT[] = false
+    return nothing
+end
+
+"""
+    reset_policy_memory!()
+
+Make the next solve in this process behave as the first one ever: forget every
+value the parallel policy learned in memory, so a benchmark can compile each
+route in a warm-up solve and then time a first solve with nothing stored.
+
+The RHS calibration store on disk is deleted only when
+`SPACEAGORA_RHS_CALIBRATION_PATH` names it. Without that setting the store is the
+default one, which holds the verdicts of your earlier runs: it stays, the next
+solve that calibrates loads it again, and a warning says so if the file exists.
+Give a benchmark its own path.
+
+Forgotten: the RHS calibration and identification verdicts (cache, confirmation
+and honoured-time bookkeeping), the spin-barrier carry, the width-cost table, the global policy context, the GC
+debt, the measured campaign pool start-up and rent, and the measured GRAM
+service start-up times.
+
+Kept: compiled code, thread pools, worker processes (including which GRAM
+services are started), the machine topology and its label, and the ephemeris
+and physics caches.
+
+Not safe while a solve is running.
+"""
+function reset_policy_memory!()::Nothing
+    SE = SimulationEngine
+    lock(SE._rhs_calib_lock) do
+        # Before the cache is cleared: the path is read from the same settings
+        # that the store was loaded from.
+        path = SE._rhs_calib_path()
+        if !isempty(strip(SE._engine_env_get("SPACEAGORA_RHS_CALIBRATION_PATH", "")))
+            rm(path; force=true)
+        elseif isfile(path)
+            @warn "reset_policy_memory! left the default calibration store in place, so its verdicts remain; " *
+                  "set SPACEAGORA_RHS_CALIBRATION_PATH to a file of the benchmark's own to start without any." path
+        end
+        empty!(SE._rhs_confirm_state)
+    end
+    SimulationCampaigns._POOL_STARTUP_S[] = NaN
+    SimulationCampaigns._POOL_RENT_S[] = 0.0
+    SC = SimulationModel.SimulationCallbacks
+    @lock SC._GRAM_PROCESS_LOCK empty!(SC._GRAM_PROCESS_MEASURED_S)
+    _forget_learned_policy_state!()
     return nothing
 end
 

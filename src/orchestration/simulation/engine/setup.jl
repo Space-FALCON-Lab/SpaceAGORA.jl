@@ -1419,6 +1419,11 @@ end
 @inline function _clamp_plan_to_lock_ceiling(plan, p)::SimulationModel.RhsExecutionPlan
     (p !== nothing && hasproperty(p, :shared_buffers)) || return plan
     ceiling = p.shared_buffers.rhs_width_ceiling[]
+    # A pinned allotment stays what calibration measured, but never runs wider
+    # than the solve's budget while a trial has narrowed it; it comes back when
+    # the budget does.
+    p.shared_buffers.solve_width[] === nothing ||
+        (ceiling = min(ceiling, _policy_env_config(p).inner_thread_budget))
     ceiling >= plan.allotment && return plan
     plan.mode === :satellite_batch && return plan
     return merge(plan, (allotment = max(1, ceiling),))
@@ -3004,9 +3009,9 @@ function _prepare_run_execution_policy!(p, u_start, args)
     SimulationModel.ParallelPolicy.refresh_multibody_parallel_mode!()
     # The sweep times whole plans with the barrier off; no probe may switch it.
     _spin_barrier_tuner_reset!(p.shared_buffers.spin_barrier_tuner, false)
-    _calibrate_rhs_plan_if_needed!(p, u_start, args)
+    # The whole-solve search tries the routes on real steps instead, and stores no verdict.
+    (_solve_width_eligible(p) && !_rhs_precompile_plans_requested()) || _calibrate_rhs_plan_if_needed!(p, u_start, args)
     _calibrate_density_callback_width!(p, u_start, args)
-    SimulationModel.ParallelPolicy.record_width_cost!()
     # Per-region widths are searched during the solve, never during the sweep
     # above, which times whole plans and would read a search in progress.
     empty!(p.shared_buffers.rhs_region_tuners)

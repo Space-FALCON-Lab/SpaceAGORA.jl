@@ -369,8 +369,12 @@ end
         models_again, _ = CB._ensure_gram_isolated_pool!(p, template, 2)
         @test models_again[1] === first_model  # no rebuild when sizes match
 
+        # A narrower call keeps the pool: the thread budget may change during a solve.
         models_small, locks_small = CB._ensure_gram_isolated_pool!(p, template, 1)
-        @test length(models_small) == 1 && length(locks_small) == 1
+        @test models_small[1] === first_model
+        @test length(models_small) == 2 && length(locks_small) == 2
+        models_wide, locks_wide = CB._ensure_gram_isolated_pool!(p, template, 3)
+        @test length(models_wide) == 3 && length(locks_wide) == 3
     end
 
     @testset "model_selection: isolated pool density state" begin

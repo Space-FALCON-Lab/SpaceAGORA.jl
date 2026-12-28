@@ -164,7 +164,9 @@ function _ensure_gram_isolated_pool!(
     if workers <= 0
         return models, locks
     end
-    rebuild = length(models) != workers || length(locks) != workers
+    # A pool wider than this call needs is kept: the budget may change during a solve, and
+    # nominal clones return the same values whichever worker runs an item.
+    rebuild = length(models) < workers || length(locks) < workers
     if rebuild
         empty!(models)
         empty!(locks)
@@ -393,6 +395,13 @@ function _gram_isolated_pool_native_items(
     return _gram_isolated_pool_enabled(env, native) ? native : 0
 end
 
+# The trial of the budget closest to `budget`, to go on from, or `nothing`. The
+# closest, because the best route changes with the count. Keys are bucket + 64 * budget.
+function _nearest_route_trial(trials::Dict{Int, Any}, bucket::Int, budget::Int)
+    known = [k for k in keys(trials) if k % 64 == bucket]
+    return isempty(known) ? nothing : ParallelPolicy.continued(trials[argmin(k -> abs(log2((k ÷ 64) / budget)), known)])
+end
+
 """
     _gram_auto_route_trial(rhos, Ts, winds, density_model, hs, lats, lons, el_time, wind, p)
 
@@ -415,7 +424,16 @@ function _gram_auto_route_trial(rhos, Ts, winds, density_model, hs, lats, lons, 
     native = _gram_isolated_pool_native_items(rhos, Ts, winds, density_model, hs, lats, lons, el_time, wind, p)
     native > 0 || return nothing
     bucket = 8 * sizeof(Int) - leading_zeros(native)
-    return get!(p.shared_buffers.gram_route_trials, bucket) do
+    # One trial per budget as well: a route's cost depends on how many threads
+    # the solve runs. A budget new to the solve goes on from the trial
+    # of the nearest one. With a trial of its own, about 35 of its first 64 batches ran
+    # on the losing route, which made every thread count that the whole-solve
+    # search tried look slower than it is (solve_width.jl).
+    trials = p.shared_buffers.gram_route_trials
+    budget = ParallelPolicy.effective_inner_thread_budget()
+    return get!(trials, bucket + 64 * budget) do
+        trial = _nearest_route_trial(trials, bucket, budget)
+        trial === nothing || return trial
         # Step costs can cycle (the Mars runs' 3 Hz guidance tick lands on every
         # second step), so the routes alternate in blocks of random length and
         # every step after the first of a block is a sample; a fixed block

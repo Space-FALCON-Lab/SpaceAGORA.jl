@@ -165,14 +165,13 @@ function record_callback_width_selection!(source::Symbol, chosen::Integer, stati
 end
 
 """
-    record_width_cost!()
+    record_width_cost!(costs)
 
-Measure (once per process) the start-and-join cost of a threaded region at each
-allowed width and record the table in this context's telemetry. Accounting
-only: no decision reads it yet.
+Record in this context's telemetry the start-and-join costs that ordered a
+region's widths. Empty for a solve that never needed them.
 """
-function record_width_cost!()
-    table = format_width_cost(width_costs())
+function record_width_cost!(costs)
+    table = format_width_cost(costs)
     ctx = _active_policy_context()
     lock(ctx.lock) do
         ctx.telemetry.width_cost_table = table

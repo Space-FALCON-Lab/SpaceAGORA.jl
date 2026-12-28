@@ -224,6 +224,26 @@ function decide!(tc::TimedChoice, option)
 end
 
 """
+    continued(donor) -> TimedChoice
+
+A trial of the same options that goes on from where `donor` is, for a choice
+whose conditions changed so little that what `donor` measured probably still
+holds. A trial or re-check in progress keeps its samples and goes on: started
+again at every change, it would never end when the changes come faster than it.
+A verdict holds until `donor` would have re-checked it, at most
+`RECHECK_FIRST_USES` uses from now.
+"""
+function continued(donor::TimedChoice)
+    tc = deepcopy(donor)
+    if tc.decision !== nothing && tc.recheck_at != typemax(Int)
+        tc.recheck_at = clamp(donor.recheck_at - donor.uses, 1, RECHECK_FIRST_USES)
+        tc.uses = 0
+        tc.interval = 2 * RECHECK_FIRST_USES
+    end
+    return tc
+end
+
+"""
     restart!(tc, options)
 
 Discard the samples, decision and re-check schedule and time `options` afresh. Lets a route that

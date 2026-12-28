@@ -511,6 +511,7 @@ function with_policy_context(f::Function)
         try
             return f()
         finally
+            ctx.solve_width_budget = 0
             Threads.atomic_sub!(_solves_in_flight, 1)
             _destroy_persistent_foreach_scope!(scope_id)
         end

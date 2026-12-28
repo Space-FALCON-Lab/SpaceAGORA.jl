@@ -50,10 +50,13 @@ end
     end
 end
 
-@testset "telemetry carries the measured table" begin
+@testset "telemetry carries the table once a region needed it" begin
     PP.with_policy_context() do
         @test PP.policy_telemetry_snapshot().width_cost_table == ""
-        PP.record_width_cost!()
+        work = PP.ItemWork()
+        push!(work.mean_ns, 1e4)
+        push!(work.max_ns, 1e4)
+        PP.predicted_widths(work, 64, PP.effective_inner_thread_budget())
         table = PP.policy_telemetry_snapshot().width_cost_table
         @test table == PP.format_width_cost(PP.width_costs())
         if Threads.nthreads() >= 2

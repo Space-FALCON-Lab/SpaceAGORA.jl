@@ -79,6 +79,7 @@ function predicted_widths(w::ItemWork, items::Int, budget::Int)::Vector{Int}
     mean_ns = median(w.mean_ns)
     heaviest_ns = max(median(w.max_ns), mean_ns)
     costs = width_costs(budget)
+    record_width_cost!(costs)
     time_at(width) = region_time_ns(mean_ns * items, heaviest_ns, width, start_join_cost_ns(costs, width; idle=true))
     w.widths = sort!(candidate_widths(min(budget, items)); by=width -> (time_at(width), width))
     w.widths_items, w.widths_budget = items, budget

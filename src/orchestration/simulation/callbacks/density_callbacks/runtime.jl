@@ -529,6 +529,8 @@ function get_density_callback(num_sats::Int, effectors::Tuple, args::SimulationC
             route = _gram_batch_route(
                 p, trial, ParallelPolicy.thread_worker_count(num_sats, max(1, pool_allotment)), t_now, tspan
             )
+            # Counted by spacecraft, which neither the budget nor the route changes.
+            _solve_width_note_region!(p, :gram_batch, num_sats, trial !== nothing && trial.decision === nothing)
             pooled = use_gram_isolated_pool && _gram_isolated_pool_batch_eval!(
                 p.shared_buffers.densities,
                 p.shared_buffers.temperatures,

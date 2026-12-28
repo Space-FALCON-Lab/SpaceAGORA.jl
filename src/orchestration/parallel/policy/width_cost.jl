@@ -135,11 +135,18 @@ const _width_cost_lock = ReentrantLock()
 """
     width_costs(budget::Integer=effective_inner_thread_budget()) -> WidthCost
 
-[`measure_width_costs`](@ref), measured once per process and budget.
+[`measure_width_costs`](@ref), measured once per process, when a region first
+needs it: it takes 45 ms at 12 threads, which a short solve without callback
+regions should not pay. A budget narrower than
+one already measured takes the wider one's table, since a width costs the same
+under either: measuring again takes tens of milliseconds, which a solve that
+tries narrower budgets would pay at each.
 """
 function width_costs(budget::Integer = effective_inner_thread_budget())::WidthCost
     lock(_width_cost_lock) do
-        return get!(() -> measure_width_costs(budget), _width_cost_cache, Int(budget))
+        measured = minimum((b for b in keys(_width_cost_cache) if b >= budget); init=typemax(Int))
+        measured == typemax(Int) || return _width_cost_cache[measured]
+        return _width_cost_cache[Int(budget)] = measure_width_costs(budget)
     end
 end
 

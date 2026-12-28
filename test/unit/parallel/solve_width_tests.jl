@@ -336,7 +336,11 @@ end
     @test forced.t == plain.t
     @test forced.u[end] == plain.u[end]
     rows = split.(readlines(log)[2:end], ",")
-    @test Set(r[end] for r in rows) == Set(["start", "flat_constellation_effector_queue", "satellite_batch"])
+    # The rules start on one of the two threaded routes at some thread counts, which
+    # leaves two routes to cycle through instead of three.
+    routes = forced.prob.p.shared_buffers.solve_width[].routes
+    @test length(routes) >= 2
+    @test Set(r[end] for r in rows) == Set(string.(routes))
     @test PP.effective_inner_thread_budget() == full
 end
 
@@ -385,9 +389,13 @@ end
     # A forced cycle through the other routes and counts.
     _, seen = drive("$full,2/2,3/3")
     plans = unique(first.(seen))
-    @test any(q -> q.mode === :flat_constellation_effector_queue && q.scheduler === :static && q.allotment == 2, plans)
-    @test any(q -> q.mode === :satellite_batch && q.allotment == 3, plans)
-    @test Set(last.(seen)) == Set([full, 2, 3])
+    # Which of the two the rules start on depends on the thread count; the search adds the other(s).
+    others = filter(!=(start.mode), [:flat_constellation_effector_queue, :satellite_batch])
+    for (i, mode) in enumerate(others)
+        @test any(q -> q.mode === mode && q.allotment == i + 1, plans)
+    end
+    @test all(q -> q.scheduler === :static, filter(q -> q.mode === :flat_constellation_effector_queue, plans))
+    @test Set(last.(seen)) == Set([full; 2:length(others) + 1])
     @test sb.rhs_plan_override[] === nothing
     @test PP.effective_inner_thread_budget() == full
 end

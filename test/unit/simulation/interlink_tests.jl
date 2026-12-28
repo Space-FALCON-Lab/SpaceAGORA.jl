@@ -521,6 +521,51 @@ withenv_plan("SPACEAGORA_RHS_CALIBRATE" => "off", "SPACEAGORA_RHS_IDENTIFY" => "
         end
     end
 
+    @testset "Changing the route and thread count during a solve leaves the state bit for bit" begin
+        gravity_file = joinpath(pkgdir(SpaceAGORA), "data", "planets", "gravity", "EarthGGM05C.csv")
+        harmonics(planet) = GravitationalHarmonicsModel(20, 20, gravity_file, planet)
+        nbody(planet) = SM.NBodyGravityModel(body_names=("Sun", "Moon"), primary_body_name="Earth", planet=planet)
+        srp = SM.SolarRadiationPressureModel(1.2, 12.0)
+        # Orders in which a sum that regrouped the terms by kernel would round differently.
+        # Third bodies and solar pressure need the SPICE kernels, which a checkout without the GRAM data lacks.
+        stacks = Any[(planet -> (harmonics(planet), InverseSquaredGravityModel(gravity_gradient=true)), nothing)]
+        spice = normpath(joinpath(pkgdir(SpaceAGORA), "data", "GRAMSuite.jl", "GRAM Suite 2.0", "SPICE"))
+        if isdir(spice)
+            push!(stacks, (planet -> (srp, harmonics(planet), nbody(planet)), spice),
+                (planet -> (nbody(planet), InverseSquaredGravityModel(gravity_gradient=true), srp, harmonics(planet)), spice))
+        else
+            @test_skip "third bodies and solar pressure need the SPICE kernels"
+        end
+        no_probe = "SPACEAGORA_HARMONICS_BATCH_SPIN_BARRIER" => "off" # so that the cycle starts at once
+        for (effectors, kernels) in stacks
+            Threads.nthreads() >= 4 || (@test_skip "needs julia --threads>=4"; continue)
+            args = hub_configuration(17; duration=3000.0, effectors)
+            if kernels !== nothing
+                planet = SM.Earth("", kernels)
+                args = SM.SimConfig._with_configuration(args; environment_model=SM.EnvironmentModel(; planet, EI=120.0,
+                    density_model=SM.NoAtmosphereModel(), ephemerides_model=SM.SpiceEphemeridesModel(),
+                    thermal_model=SM.MaxwellianHeat(; thermal_accomodation_factor=1.0, planet), topography=false, wind=false))
+            end
+            # The file's forced serial route would leave the search nothing to switch.
+            run(settings...) = SpaceAGORA.ParallelProfiles.with_forced_plan() do
+                withenv(() -> run_simulation(args; return_solution=true), no_probe, settings...)
+            end
+            plain = run("SPACEAGORA_SOLVE_WIDTH_TRIAL" => "0")
+            @test any(!iszero(sc.interlink_delta_sma) for sc in plain.u[end].sc)
+            @test state_bits(run_on_route(args, :serial).u[end]) == state_bits(plain.u[end])
+            for arms in ("4,2/2,3/3,1/1", "2/4", "3/4", "1/1")
+                log = tempname()
+                switched = run("SPACEAGORA_SOLVE_WIDTH_FORCE" => arms, "SPACEAGORA_SOLVE_WIDTH_LOG" => log)
+                @test switched.t == plain.t
+                @test state_bits(switched.u[end]) == state_bits(plain.u[end])
+                # The cycle ran on every route the search has here, "start" and one or two more.
+                routes = switched.prob.p.shared_buffers.solve_width[].routes
+                @test length(routes) >= 2
+                occursin(",", arms) && @test Set(last(split(row, ",")) for row in readlines(log)[2:end]) == Set(string.(routes))
+            end
+        end
+    end
+
     @testset "Only declared link kinds run the interlink pass on workers" begin
         withenv("SPACEAGORA_HARMONICS_FLAT_MIN_SATS_PER_WORKER" => "1") do
             function pass_on_route(declared, rhs_mode)

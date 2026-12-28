@@ -100,7 +100,10 @@ stays only on an arm in at least four comparisons. A solve shorter than about
 next solve.
 
 The choice moves work between threads and leaves the arithmetic alone, so the
-final state is the same whatever the search picks. Everything that reads
+final state is bit for bit the same whatever the search picks.
+`solve_width_tests.jl` (gravity and drag) and `interlink_tests.jl` (harmonics,
+third bodies, solar radiation pressure and laser links) check this on solves that
+change route and thread count on the way. Everything that reads
 `effective_inner_thread_budget` follows the chosen count. A callback region's
 width trial and the GRAM route trial carry on from the trial of another count
 instead of starting again.
@@ -120,8 +123,15 @@ threads for the whole solve, and a list such as `16,2/8` cycles through arms
 step. `SPACEAGORA_REGION_WIDTH_TRACE=1` prints the arms a solve tried and the
 one it ended on. `SpaceAGORA.reset_policy_memory!()` makes the next solve in a
 process start with nothing learned, so that a benchmark can compile in one
-solve and time a first solve in the next. It also deletes the stored
-calibration file that the settings name.
+solve and time a first solve in the next. It deletes the calibration store only
+when `SPACEAGORA_RHS_CALIBRATION_PATH` names one; the default store stays, with a
+warning.
+
+The search's constants were chosen by replaying logged step times
+(`SPACEAGORA_SOLVE_WIDTH_LOG`) of laser-linked, Mars and 4096-spacecraft solves
+through `SolveWidthTrial`. That replay harness (`bench.jl`) and its logs are not in
+this repository. `solve_width_tests.jl` drives the search the same way, with
+made-up step times.
 
 First solves against the best thread count held fixed, on one 64-core machine
 with 64 threads, December 2026:
@@ -227,16 +237,10 @@ end
 
 In automatic mode the effector loop runs serially while at most one satellite
 is active, which avoids per-step task overhead. Threaded and serial evaluation
-give bit-identical results within one RHS execution route.
-
-That guarantee holds within one route. The flat constellation route (also one
-of the candidates the start-up calibration sweep may pick for two or more
-satellites) evaluates the batched gravity terms through SIMD kernels and sums
-the contributions in a different order, so its trajectories agree with the
-serial and per-satellite routes to rounding, not bit for bit. For runs that
-must be reproducible across machines and thread counts, force the route
-(`rhs_mode=:per_satellite_effector_reduce` or `:serial`) and skip the sweep
-(`trial=false`, or `SPACEAGORA_RHS_CALIBRATE=off`).
+give bit-identical results, also between RHS execution routes: the flat
+constellation route evaluates its batched terms with the arithmetic of the
+per-satellite kernels, keeps each effector's contribution apart and sums them in
+effector order, as the serial loop does.
 
 To run several scenarios with different settings in one process, scope the
 variables that remain with `withenv`. The parallelism and cache settings are

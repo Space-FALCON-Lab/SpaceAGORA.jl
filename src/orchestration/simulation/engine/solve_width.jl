@@ -90,6 +90,8 @@ function _solve_width_plan(h::SolveWidthHook, arm)
     route === :flat_constellation_effector_queue && return _make_calib_flat_plan(arm.count, :static)
     route === :satellite_batch && return _make_calib_satellite_batch_plan(arm.count)
     p = h.p
+    # No RHS call may happen between this line and the caller's setting of the
+    # override: it would run on the rules' plan instead of an arm's.
     p.shared_buffers.rhs_plan_override[] = nothing
     dm = p.args.dynamics_model
     plan = _rhs_execution_plan_uncached(p.args, p, dm.dynamic_effectors, length(dm.spacecraft))

@@ -682,7 +682,49 @@ end
     # Run calls costing cost(t) until the current probe decides; returns the call count.
     probe!(p, t, cost) = (n = 0; while t.probing; observe!(p, t, cost(t)); n += 1; end; n)
     arm(on_ns, off_ns) = t -> t.on ? on_ns : off_ns
-    fresh() = (t = T(); SE._spin_barrier_tuner_reset!(t, true); t)
+    first_solve() = (t = T(); SE._spin_barrier_tuner_reset!(t, true); t)
+    # Past the quick look, whose arms were too close to settle on.
+    fresh() = (t = first_solve(); t.phase = 1; t.skip = SE._SPIN_SETTLE; t)
+
+    # The pinning tests leave the flag set when they run first in this process.
+    pinned = SpaceAGORA.ParallelProfiles._THREADS_PINNED
+    pinned[] = false
+    # The quick look leaves a far slower arm after a few calls.
+    quick = SE._SPIN_QUICK_SETTLE + SE._SPIN_QUICK_SAMPLES
+    p = fake(); t = first_solve()
+    n_off = 0
+    probe!(p, t, t -> (n_off += !t.on; t.on ? 500 : 1000))
+    @test n_off == quick && t.incumbent && t.on && t.period == SE._SPIN_REPROBE
+    p = fake(); t = first_solve()
+    @test probe!(p, t, arm(9000, 1000)) == quick + SE._SPIN_SETTLE + SE._SPIN_SAMPLES
+    @test !t.incumbent && !t.on
+    # One that is a little slower on every call is left early: sooner on pinned threads,
+    # whose spinners cannot share a core at first.
+    for (pin, windows) in ((false, SE._SPIN_QUICK_WINDOWS), (true, SE._SPIN_QUICK_WINDOWS_PINNED))
+        pinned[] = pin
+        p = fake(); t = first_solve()
+        @test probe!(p, t, arm(1250, 1000)) == quick + SE._SPIN_SETTLE + windows * SE._SPIN_SAMPLES
+        @test !t.incumbent && !t.on
+    end
+    pinned[] = false
+    # A pool that starts slow, too slow for its first span to win, still wins on the second.
+    p = fake(); t = first_solve()
+    n_off = 0; k = Ref(0)
+    n = probe!(p, t, t -> (n_off += !t.on; t.on ? (k[] += 1; k[] < 140 ? 1400 : 500) : 1000))
+    @test n_off == quick && t.incumbent && n == quick + SE._SPIN_SETTLE + 2 * span
+    # Long calls that span a callback do not make the barrier lose, nor win.
+    for (on_ns, wins) in ((900, true), (980, false))
+        p = fake(); t = first_solve()
+        k = Ref(0)
+        n = probe!(p, t, t -> (k[] += 1; (t.on ? on_ns : 1000) + (k[] % 16 == 0 ? 3000 : 0)))
+        @test n > 2 * span          # the full comparison decided
+        @test t.incumbent == wins
+    end
+    # Rare long stalls that make a mostly fast barrier slower overall.
+    p = fake(); t = first_solve()
+    k = Ref(0)
+    probe!(p, t, t -> t.on ? (k[] += 1; k[] % 64 == 0 ? 60_000 : 500) : 1000)
+    @test !t.incumbent
 
     # Starts off and times the incumbent over the full span before switching.
     p = fake(); t = fresh()
@@ -887,10 +929,10 @@ end
     end
     try
         SE._SPIN_BARRIER_CARRY[] = nothing
-        off_calls = [solve!((4096, 64)) for _ in 1:4]
+        off_calls = [solve!((4096, 64)) for _ in 1:3]
         @test t.incumbent
         @test off_calls[1] > 0           # the first solve starts off and probes
-        # Three more solves span ~3000 calls: at most the one reprobe the
+        # Two more solves span ~2000 calls: at most the one reprobe the
         # schedule owes (a cut challenger), not one probe per solve.
         @test sum(off_calls[2:end]) <= SE._SPIN_SETTLE + SE._SPIN_SAMPLES
 

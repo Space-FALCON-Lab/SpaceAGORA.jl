@@ -36,6 +36,10 @@ const _PLANNED_CPUS = Dict{Int, Vector{Int}}()
 
 pin_threads_enabled()::Bool = _PIN_THREADS[]
 
+# Whether this process's default threads were all pinned, in either mode.
+const _THREADS_PINNED = Ref(false)
+threads_pinned()::Bool = _THREADS_PINNED[]
+
 """
     pin_mode(raw) -> Symbol
 
@@ -191,7 +195,7 @@ function _pin_threads!(cpus::Vector{Int}; whole_core::Bool=false,
         return false
     end
     @info "SPACEAGORA_PIN_THREADS: pinned $(length(tids)) threads on process $(Distributed.myid()), tid=>cpus $(join(string.(tids, "=>", join.(masks, "/")), ", "))$(caller_mask === nothing ? "" : "; caller=>" * join(caller_mask, "/"))" maxlog=1
-    return true
+    return _THREADS_PINNED[] = true
 end
 
 """

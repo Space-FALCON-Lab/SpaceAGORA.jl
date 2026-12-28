@@ -274,7 +274,9 @@ end
                 # Read before pinning: allowed CPUs shrink once thread 1 is pinned.
                 want = [PP.core_cpus(c) for c in plan.threads]
                 want_caller = PP.core_cpus(plan.caller)
+                PP._THREADS_PINNED[] = false
                 @test PP._pin_threads!(plan.threads; whole_core=true, caller_cpu=plan.caller)
+                @test PP.threads_pinned()
                 for (t, w) in zip(tids, want)
                     @test findall(!iszero, getmask(t)) .- 1 == w
                 end

@@ -421,7 +421,7 @@ export RhsEffectorDecision, RhsExecutionPlan
         on::Bool             # arm of the current call
         incumbent::Bool      # settled choice
         probing::Bool
-        phase::Int           # 1: timing the incumbent, 2: timing the challenger
+        phase::Int           # 1: timing the incumbent, 2: timing the challenger; 3 to 5: the quick look of a first solve
         skip::Int            # calls to discard after an arm switch
         samples::Vector{Int64}
         incumbent_ns::Float64

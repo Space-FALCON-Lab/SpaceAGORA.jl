@@ -79,6 +79,11 @@ stays on the channel pool.
 Under `auto` a solve starts on the arm the previous auto solve in the process
 ended on (the first starts off), and the probe still corrects a wrong start.
 
+An auto solve with nothing carried over takes a quick look before the full probe: a
+few calls with the barrier off, then the barrier on. The barrier loses early
+when even its fastest call is slower, and wins once a full span of calls beats
+the barrier-off reference by 5%. If neither happens, the full probe decides.
+
 Pre-solve RHS plan calibration runs, unless
 `SPACEAGORA_RHS_CALIBRATE=off`, on every run with more than one inner thread,
 some dynamic effectors and at least two active spacecraft

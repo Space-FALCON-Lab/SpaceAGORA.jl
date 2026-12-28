@@ -137,6 +137,12 @@ function turning_pair(link; ang_vel=ZERO3)
     return spacecraft, model
 end
 
+# The fewest bytes allocated by one call of `f` once it is compiled.
+function min_allocated(f)
+    f()
+    return minimum(@allocated(f()) for _ in 1:20)
+end
+
 @testset "Interlink laser physics" begin
     @testset "the terminal-aware forms call the four-argument hooks" begin
         a, b = sample([RADIUS, 0.0, 0.0]), sample([RADIUS, -1500.0, 0.0]; index=2)
@@ -201,6 +207,27 @@ end
             solution.u[end]
         end
         @test bits(finals[1]) == bits(finals[2])
+    end
+
+    @testset "the wrench of a built-in kind is not dispatched dynamically" begin
+        kinds = (LaserMomentumLink(power_w=40.0, magnification=100.0, range_m=200e3),
+                 PowerBeamLink(power_w=40.0, range_m=200e3),
+                 DataLink(transmit_power_w=1.0, budget=FixedRateBudget(rate_bps=1e6), range_m=200e3))
+        spacecraft = [bus_sat(1), bus_sat(2; y=-1000.0)]
+        ctx = LinkContext(time_s=0.0, planet=PLANET)
+        for link in kinds
+            model = InterlinkModel()
+            register_link!(model, spacecraft, (1, 1), (2, 1), link)
+            state = SE.build_initial_conditions(run_args(spacecraft, model))
+            # Dispatching on the link at run time cost 850 to 960 bytes; what is left is the boxed result.
+            @test min_allocated(() -> IM._edge_wrench(model, 1, state; spacecraft, context=ctx)[1]) <= 512
+        end
+        # A kind of the user's own takes the plain dynamic call and gives the same result.
+        model = InterlinkModel()
+        register_link!(model, spacecraft, (1, 1), (2, 1), FourArgumentLink(10_000.0))
+        state = SE.build_initial_conditions(run_args(spacecraft, model))
+        wrench = IM._edge_wrench(model, 1, state; spacecraft, context=ctx)
+        @test bits(wrench[1]) == bits(0.3 * (state.sc[1].pos - state.sc[2].pos) / 7.0)
     end
 
     @testset "the hooks receive the terminal hardware" begin

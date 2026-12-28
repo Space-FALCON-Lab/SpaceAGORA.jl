@@ -328,7 +328,7 @@ module InterLinkModels
 	# planet-fixed rotation `planet_frame` at the state's time (`nothing` for the
 	# planet's current `L_PI`).
 	@inline function _endpoint_sample(model, node::Int, state, spacecraft, context, planet_frame=nothing)
-		node > 0 && return link_endpoint(state.sc[node], _spacecraft_at(spacecraft, node), node)
+		node > 0 && return _spacecraft_sample(state, spacecraft, node)
 		return _station_sample(model.ground_stations[-node], -node, context.planet, planet_frame)
 	end
 
@@ -500,6 +500,9 @@ module InterLinkModels
 	# The model of spacecraft `index`, when the run's models are known.
 	_spacecraft_at(spacecraft, index::Int) = spacecraft === nothing ? nothing : spacecraft[index]
 
+	_spacecraft_sample(state, spacecraft, node::Int) =
+		link_endpoint(state.sc[node], _spacecraft_at(spacecraft, node), node)
+
 	# The terminal hardware at the two ends of `edge` (`nothing` for a virtual
 	# terminal): the run's, once its setup has recorded them, or else looked up on
 	# the spacecraft models when they are known.
@@ -511,15 +514,43 @@ module InterLinkModels
 		return (terminal(first), terminal(second))
 	end
 
+	# `interlink_wrench(link, ...)` with `link` matched against the built-in kinds,
+	# so the call on one of them is static. `edge_properties` holds
+	# `AbstractInterlink`s, and a dynamic call boxes its arguments and result. A
+	# user-defined kind, and `LaserBeamLink`, take the last line, the plain call
+	# that extensions of `AbstractInterlink` rely on; the beam link allocates in its
+	# own method whichever way it is called, so it is not matched.
+	#
+	# The shape is deliberate: each of these made the call dynamic again in
+	# `@allocated` measurements (interlink_laser_physics_tests.jl): splatting the
+	# arguments, naming more than one `LaserBeamLink` instantiation in a chain, and
+	# asserting the type of the last line's result. The two samples must also be
+	# concretely typed, which is why the caller splits spacecraft ends from
+	# station ends first.
+	@inline function _wrench_by_kind(link::AbstractInterlink, terminal_a, terminal_b, a, b, context)
+		link isa LaserMomentumLink && return interlink_wrench(link, terminal_a, terminal_b, a, b, context)
+		link isa PowerBeamLink && return interlink_wrench(link, terminal_a, terminal_b, a, b, context)
+		link isa DataLink && return interlink_wrench(link, terminal_a, terminal_b, a, b, context)
+		return interlink_wrench(link, terminal_a, terminal_b, a, b, context)
+	end
+
 	# What the link of `edge` does to its two endpoints, in key order (`interlink_wrench`).
 	function _edge_wrench(model::InterlinkModel, edge::Int, state; spacecraft=nothing, context=LinkContext(),
 		planet_frame=nothing)
 		graph = model.graph
 		first, second = map(v -> graph.vertices[v], graph.edges[edge])
+		terminal_a, terminal_b = _edge_terminals(model, edge, spacecraft)
+		link = graph.edge_properties[edge]
+		if first[1] > 0 && second[1] > 0
+			# Both ends are spacecraft, whose samples have one type; a station end's has another,
+			# and the union of the two is boxed.
+			a = _spacecraft_sample(state, spacecraft, first[1])
+			b = _spacecraft_sample(state, spacecraft, second[1])
+			return _wrench_by_kind(link, terminal_a, terminal_b, a, b, context)
+		end
 		a = _endpoint_sample(model, first[1], state, spacecraft, context, planet_frame)
 		b = _endpoint_sample(model, second[1], state, spacecraft, context, planet_frame)
-		terminal_a, terminal_b = _edge_terminals(model, edge, spacecraft)
-		return interlink_wrench(graph.edge_properties[edge], terminal_a, terminal_b, a, b, context)
+		return interlink_wrench(link, terminal_a, terminal_b, a, b, context)
 	end
 
 	# 3. Update link availability

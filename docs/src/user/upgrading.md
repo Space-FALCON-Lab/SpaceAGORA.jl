@@ -110,6 +110,14 @@ and `SPACEAGORA_RHS_LOCK_CAP_FLOOR_RHO`. The sweep is unchanged at defaults.
 Setting one warns once per process and is ignored. Calibration stores that
 carry the `sweep_seeded` field still load; the field is not written again.
 
+### A solve finds its own thread count
+
+A solve that has the process to itself now tries thread counts and right-hand
+side routes while it runs, and keeps the fastest. Before, it always used every
+thread you gave Julia. It replaces the pre-solve calibration sweep for these
+solves. Results do not change. Setting `SPACEAGORA_INNER_THREAD_BUDGET` still
+fixes the count.
+
 ### RHS calibration decides with a confidence interval
 
 The sweep no longer pins a plan that beats the heuristic by a fixed 10%.

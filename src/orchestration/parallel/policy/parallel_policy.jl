@@ -3,6 +3,9 @@ module ParallelPolicy
 using Base.Threads
 using TOML
 import Random
+using SpecialFunctions: erf
+using LinearAlgebra: Symmetric
+using Statistics: median
 import ...RuntimeServices
 import ...ParallelProfiles
 using ..ConfigTypes: PolicyDecisionEnvConfig, AbstractPolicyContext
@@ -29,6 +32,7 @@ include(joinpath(@__DIR__, "width_cost.jl"))
 include(joinpath(@__DIR__, "observation_tracking.jl"))
 include(joinpath(@__DIR__, "timed_choice.jl"))
 include(joinpath(@__DIR__, "region_site.jl"))
+include(joinpath(@__DIR__, "solve_width.jl"))
 
 include(joinpath(@__DIR__, "multibody_routing.jl"))
 

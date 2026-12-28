@@ -48,7 +48,7 @@ const SE_SPO = SpaceAGORA.SimulationEngine
                 t = SpaceAGORA.SimulationModel.SpinBarrierTuner()
                 SE_SPO._spin_barrier_tuner_reset!(t, true)
                 t.on = true; t.incumbent = true; t.probing = false
-                fake = (; shared_buffers=(; rhs_plan_step_cache=Ref{Any}(nothing)))
+                fake = (; shared_buffers=(; rhs_plan_step_cache=Ref{Any}(nothing), solve_width=Ref{Any}(nothing)))
                 SE_SPO._spin_barrier_observe!(fake, t, Int64(1000))
                 @test !t.on && !t.incumbent && !t.probing
             end

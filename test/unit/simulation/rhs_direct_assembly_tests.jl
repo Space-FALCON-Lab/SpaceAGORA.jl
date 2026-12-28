@@ -677,7 +677,7 @@ end
     T = SpaceAGORA.SimulationModel.SpinBarrierTuner
     SE = RHSDA_SE
     span = SE._SPIN_WINDOWS * SE._SPIN_SAMPLES
-    fake() = (; shared_buffers=(; rhs_plan_step_cache=Ref{Any}(:cached)))
+    fake() = (; shared_buffers=(; rhs_plan_step_cache=Ref{Any}(:cached), solve_width=Ref{Any}(nothing)))
     observe!(p, t, ns) = SE._spin_barrier_observe!(p, t, Int64(ns))
     # Run calls costing cost(t) until the current probe decides; returns the call count.
     probe!(p, t, cost) = (n = 0; while t.probing; observe!(p, t, cost(t)); n += 1; end; n)
@@ -914,7 +914,7 @@ end
     SE = RHSDA_SE
     T = SpaceAGORA.SimulationModel.SpinBarrierTuner
     saved = SE._SPIN_BARRIER_CARRY[]
-    p = (; shared_buffers=(; rhs_plan_step_cache=Ref{Any}(nothing)))
+    p = (; shared_buffers=(; rhs_plan_step_cache=Ref{Any}(nothing), solve_width=Ref{Any}(nothing)))
     t = T()
     # One solve of 1000 calls, the off arm 10x slower; returns the off-arm calls.
     function solve!(key)

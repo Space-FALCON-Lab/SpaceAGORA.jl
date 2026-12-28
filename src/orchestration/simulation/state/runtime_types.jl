@@ -643,6 +643,11 @@ export RhsEffectorDecision, RhsExecutionPlan
         # steady state after identification is exactly the state a pre-solve
         # sweep would have produced.
         rhs_width_trial::Base.RefValue{Any} = Ref{Any}(nothing)
+        # The run's whole-solve thread-budget trial (`ParallelPolicy.SolveWidthTrial`),
+        # or `nothing` when the run does not search a budget. Typed `Any` for the
+        # same reason as rhs_width_trial. Callback regions note what they ran into
+        # it, and plan lookup caps allotments at its current budget.
+        solve_width::Base.RefValue{Any} = Ref{Any}(nothing)
         # Widest inner split the native lock admits for this solve, or
         # `typemax(Int)` for "no constraint observed".
         #

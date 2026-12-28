@@ -82,7 +82,16 @@ end
     return forced === nothing ? :auto : forced
 end
 
+# The budget the solve is running at: what the rules give, or the narrower
+# budget the run's solve-width trial has set (`solve_width_budget`, 0 = unset).
+# Only the solver's own task sees the run's context; other tasks read the rules.
 @inline function effective_inner_thread_budget()::Int
+    budget = _rules_inner_thread_budget()
+    knob = _active_policy_context().solve_width_budget
+    return knob > 0 ? min(budget, knob) : budget
+end
+
+@inline function _rules_inner_thread_budget()::Int
     forced = forced_plan().rhs_width
     split = ParallelProfiles.outer_split()
     raw = if forced !== nothing

@@ -127,7 +127,51 @@ end
     # One item has one width: decided without a trial.
     one = PP.RegionSite(measured_work(1.0), Dict{Int, PP.TimedChoice{Int}}())
     @test PP.width_trial!(one, 1, BUDGET).decision == 1
+end
 
+@testset "a site keeps its trials apart for each budget and takes them up again" begin
+    PP._width_cost_cache[4] = PP.WidthCost([2, 4], [10e3, 20e3], [10e3, 20e3], 200_000)
+    site = PP.RegionSite(measured_work(100e3), Dict{Int, PP.TimedChoice{Int}}())
+    wide = PP.width_trial!(site, 32, BUDGET)
+    narrow = PP.width_trial!(site, 32, 4)
+    @test narrow !== wide
+    @test maximum(narrow.options) <= 4
+    @test PP.width_trial!(site, 32, 4) === narrow
+    @test PP.width_trial!(site, 32, BUDGET) === wide
+
+end
+
+@testset "a new budget starts from what a wider one has timed" begin
+    site = PP.RegionSite(measured_work(100e3), Dict{Int, PP.TimedChoice{Int}}())
+    wide = PP.width_trial!(site, 32, BUDGET)
+    while wide.decision === nothing
+        width = PP.next_option(wide)
+        PP.record!(wide, width, 1e-3 / width)
+    end
+    narrow = PP.width_trial!(site, 32, 3)
+    # Widths 1 and 2 are known, 3 is not.
+    @test sort(narrow.options) == [1, 2, 3]
+    tried = Set{Int}()
+    while narrow.decision === nothing
+        width = PP.next_option(narrow)
+        narrow.decision === nothing && push!(tried, width)
+        PP.record!(narrow, width, 1e-3 / width)
+    end
+    @test tried == Set(3)
+    @test narrow.decision == 3
+    # Two items run at 1 or 2 threads whichever budget: one trial serves both.
+    @test PP.width_trial!(site, 2, BUDGET) === PP.width_trial!(site, 2, 3)
+end
+
+@testset "a narrower budget takes the wider one's start-up costs" begin
+    lock(PP._width_cost_lock) do
+        saved = copy(PP._width_cost_cache)
+        empty!(PP._width_cost_cache)
+        table = PP._width_cost_cache[8] = PP.WidthCost([2, 4, 8], [1e3, 2e3, 3e3], [1e3, 2e3, 3e3], 200_000)
+        @test PP.width_costs(6) === table
+        @test PP.start_join_cost_ns(PP.width_costs(6), 6) == 3e3
+        empty!(PP._width_cost_cache); merge!(PP._width_cost_cache, saved)
+    end
 end
 
 # Runs a site's trial on injected region times, as `_run_region!` does: takes

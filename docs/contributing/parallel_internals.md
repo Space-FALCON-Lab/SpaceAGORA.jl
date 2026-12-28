@@ -84,7 +84,60 @@ few calls with the barrier off, then the barrier on. The barrier loses early
 when even its fastest call is slower, and wins once a full span of calls beats
 the barrier-off reference by 5%. If neither happens, the full probe decides.
 
-Pre-solve RHS plan calibration runs, unless
+#### The route and thread count of a solve
+
+A solve that has the process to itself searches its RHS route and its thread
+count while it runs (`policy/solve_width.jl` decides, `engine/solve_width.jl`
+times the accepted steps and applies the choice). It starts on the rules' plan
+at the full budget. Each block of about 40 ms runs one arm, a route with a
+thread count, and blocks alternate between the best arm so far and a
+challenger. Step times are compared only between steps of the same kind (the
+same callback regions and number of force evaluations). The counts are the
+budget, its halvings down to 1 and their midpoints. The search tries no new
+arm once its estimated loss reaches 1% of the projected solve, and then it
+stays only on an arm in at least four comparisons. A solve shorter than about
+5 s cannot afford a try and keeps the starting plan. Nothing is stored for the
+next solve.
+
+The choice moves work between threads and leaves the arithmetic alone, so the
+final state is the same whatever the search picks. Everything that reads
+`effective_inner_thread_budget` follows the chosen count. A callback region's
+width trial and the GRAM route trial carry on from the trial of another count
+instead of starting again.
+
+The search is off, and the pre-solve calibration below runs instead, when:
+
+- the budget is fixed: a forced plan with a width, or
+  `SPACEAGORA_INNER_THREAD_BUDGET` above 0;
+- the solve is a sample of a threaded campaign, or another solve is running in
+  the process;
+- the run has a contact runtime;
+- `SPACEAGORA_SOLVE_WIDTH_TRIAL=0`.
+
+Three settings exist for benchmarks. `SPACEAGORA_SOLVE_WIDTH_FORCE=8` holds 8
+threads for the whole solve, and a list such as `16,2/8` cycles through arms
+(`route/count`). `SPACEAGORA_SOLVE_WIDTH_LOG=path` writes one line per accepted
+step. `SPACEAGORA_REGION_WIDTH_TRACE=1` prints the arms a solve tried and the
+one it ended on.
+
+First solves against the best thread count held fixed, on one 64-core machine
+with 64 threads, December 2026:
+
+| Workload | Solves per arm | Search, mean | Best fixed count, mean | Behind |
+| --- | --- | --- | --- | --- |
+| Mars mixed-regime constellation | 8 | 86.14 s | 85.90 s (48 threads) | 0.28% |
+| The same with a faster guidance package | 9 and 12 | 75.60 s | 75.14 s (56 threads) | 0.61% |
+| Laser-linked constellation | 12 | 31.78 s | 31.06 s (8 threads) | 2.3% |
+| Laser-linked, flight four times longer | 6 | 122.08 s | 121.10 s (8 threads) | 0.8% |
+
+The laser-linked searches cost 0.73 s on the short flight and 0.98 s on the
+long one, so most of the cost is paid once per solve. One of the eight
+searches in the first row ended on 32 threads and took 87.64 s. The nine in the
+second row all ended on 48.
+
+#### Pre-solve calibration
+
+Where the search is off, pre-solve RHS plan calibration runs, unless
 `SPACEAGORA_RHS_CALIBRATE=off`, on every run with more than one inner thread,
 some dynamic effectors and at least two active spacecraft
 (`_calibrate_rhs_plan_if_needed!` in `engine/rhs_calibration.jl`), and reuses

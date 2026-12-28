@@ -66,7 +66,7 @@ Base.@kwdef mutable struct PolicyTelemetry
     callback_width_density::Int64 = 0
     callback_width_density_static::Int64 = 0
     # Measured start-and-join cost of a threaded region per width (width_cost.jl,
-    # format_width_cost). Accounting only: no decision reads it yet.
+    # format_width_cost). Empty when no region of the solve needed them.
     width_cost_table::String = ""
 end
 
@@ -93,6 +93,10 @@ Base.@kwdef mutable struct PolicyContext <: AbstractPolicyContext
     # two samples can only contend if they genuinely share a context, which is
     # exactly when they share the state it guards.
     lock::ReentrantLock = ReentrantLock()
+    # The thread budget the run's solve-width trial has set while it runs, 0 when
+    # unset (see `effective_inner_thread_budget`). In the context, not a global,
+    # so concurrent solves do not move each other's budget.
+    solve_width_budget::Int = 0
 end
 
 const _policy_context_tls_key = :spaceagora_parallel_policy_context

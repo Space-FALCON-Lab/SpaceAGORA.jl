@@ -1137,6 +1137,9 @@ function run_simulation(
     if contact_run!==nothing && contact_run.runtime isa CLS.AbstractHybridContactRuntime
         callbacks=CallbackSet(_contact_callbacks(p),callbacks)
     end
+    # Last among the per-step callbacks, so that its timing spans their work.
+    solve_width = _solve_width_callback(p)
+    solve_width === nothing || (callbacks = CallbackSet(callbacks, solve_width))
     # Last, after every wrapper: building a CallbackSet from another flattens it
     # back into tuples.
     callbacks = _solver_callback_set(callbacks)
@@ -1420,6 +1423,7 @@ function run_simulation(
     end
     if lowercase(strip(_engine_env_get("SPACEAGORA_REGION_WIDTH_TRACE", "0"))) in ("1", "true", "yes", "on")
         _print_region_width_trace(p)
+        _print_solve_width_trace(p)
     end
     sbt = p.shared_buffers.spin_barrier_tuner
     _spin_barrier_finish_solve!(sbt, _spin_barrier_workload_key(p))

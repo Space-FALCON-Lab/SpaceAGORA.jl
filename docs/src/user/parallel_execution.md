@@ -61,6 +61,9 @@ Requirements and behavior:
 
 - Start Julia with threads, for example `julia --threads=auto`. With a single
   thread a campaign can only use process workers, and says so once.
+- A single run may use fewer threads than you gave Julia: a solve that takes more
+  than a few seconds tries thread counts while it runs and keeps the fastest.
+  The search costs up to a few percent of the solve and does not change results.
 - The policy's decisions apply only for the duration of the call. Nothing is
   left in the process environment afterwards, also when the run throws or when
   several runs overlap on different tasks.

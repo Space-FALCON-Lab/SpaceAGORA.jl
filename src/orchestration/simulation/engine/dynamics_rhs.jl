@@ -1491,6 +1491,9 @@ end
 
 # Advance the tuner by one timed RHS call.
 function _spin_barrier_observe!(p, t::SimulationModel.SpinBarrierTuner, elapsed_ns::Int64)::Nothing
+    # A budget comparison is running: this tuner settled before it began, and
+    # a probe's switch would be read as an effect of the budget.
+    _solve_width_comparing(p) && return nothing
     # Solves overlap in this process: the barrier cannot run (see
     # spin_barrier_allowed), so never probe or keep that arm. Channel pool instead.
     if !SimulationModel.ParallelPolicy.spin_barrier_allowed()

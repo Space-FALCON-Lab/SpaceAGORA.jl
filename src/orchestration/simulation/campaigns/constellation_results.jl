@@ -201,6 +201,11 @@ function _constellation_ensemble_result(args::SimulationConfiguration, member_co
         Union{Missing, String}[sample.success ? missing : sprint(showerror, sample.error) for sample in campaign.samples],
         Float64[sample.elapsed_s for sample in campaign.samples], row_counts, last_rows)
 
+    # A failed member is recorded in `constellation`, not thrown, so say so once.
+    failed = [sample for sample in campaign.samples if !sample.success]
+    isempty(failed) || @warn "$(length(failed)) of $(length(campaign.samples)) spacecraft solves failed; " *
+                             "see the `success` and `error` columns of `constellation`. " *
+                             "First: spacecraft $(failed[1].index): $(sprint(showerror, failed[1].error))"
     result_campaign = MonteCarloResult(campaign.samples, campaign.elapsed_s, campaign.threads;
                                        route=campaign.route, local_slots=campaign.local_slots)
     members, files = _write_constellation_results!(args, member_rows, constellation, presence)

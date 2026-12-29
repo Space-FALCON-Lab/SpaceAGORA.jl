@@ -190,7 +190,7 @@ end
     broken = SM.SimConfig._with_fields(high(3);
         initial_condition=SM.CartesianInitialCondition([NaN, 0.0, 0.0], [0.0, 7.5e3, 0.0]))
     args = configuration([low(1), high(2), broken])
-    result = quiet(() -> run_constellation_ensemble(args; merge_results=true))
+    result = @test_logs (:warn, r"1 of 3 spacecraft solves failed.*First: spacecraft 3: ") match_mode=:any run_constellation_ensemble(args; merge_results=true)
     @test result.constellation.solve == [1, 2, 3]
     @test result.constellation.success == [true, true, false]
     @test [s.success for s in result.campaign.samples] == [true, true, false]

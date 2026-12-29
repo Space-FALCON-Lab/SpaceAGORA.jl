@@ -27,3 +27,21 @@ const PERT_HPS = SM_HPS.DynamicEffectors.PerturbationEffectors
     end
     @test length(ref_a[]) <= PERT_HPS.HARMONICS_BATCH_POOL_MAX_SHAPES
 end
+
+# A solve's one list of pools serves all of its harmonics models. The kernel
+# indexes the workspace without bounds checks, so a pool built for a smaller
+# field must never be handed to a larger one (it corrupted memory).
+@testset "A solve's harmonics pool is never reused for a larger field" begin
+    gravity_file = normpath(joinpath(@__DIR__, "..", "..", "..", "data", "planets", "gravity", "EarthGGM05C.csv"))
+    small = SM_HPS.GravitationalHarmonicsModel(8, 8, gravity_file, SM_HPS.Earth())
+    large = SM_HPS.GravitationalHarmonicsModel(20, 12, gravity_file, SM_HPS.Earth())
+    ref = Ref{Any}(nothing)
+    ps = PERT_HPS._get_harmonics_batch_pool_cached!(ref, small, 2, 16)
+    pl = PERT_HPS._get_harmonics_batch_pool_cached!(ref, large, 2, 16)
+    @test pl !== ps
+    @test size(pl[1].A, 3) == large.L + 4
+    @test size(pl[1].R, 2) == large.M + 3
+    # Each model still finds its own pool again.
+    @test PERT_HPS._get_harmonics_batch_pool_cached!(ref, small, 2, 16) === ps
+    @test PERT_HPS._get_harmonics_batch_pool_cached!(ref, large, 2, 16) === pl
+end

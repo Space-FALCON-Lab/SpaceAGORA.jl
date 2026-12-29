@@ -10,9 +10,11 @@
 # in the scalar kernel's order regardless of vectorisation. This file pins that
 # with two complementary checks `test/unit/simulation/harmonics_batch_parity_tests.jl`
 # does not already cover: batch sizes straddling common SIMD lane widths
-# (2/4/8 doubles), and a full end-to-end trajectory compared between the flat
-# (batch/SIMD) and per-satellite (scalar) RHS routes rather than just the raw
-# kernel call.
+# (2/4/8 doubles), and a full end-to-end trajectory compared across every RHS
+# route (flat, serial, satellite_batch, per_satellite_effector_reduce) rather
+# than just the raw kernel call. The per-spacecraft routes read their harmonics
+# from the batch kernel once there are enough spacecraft to batch, and from the
+# scalar kernel below that, so the sizes below straddle that floor too.
 module HarmonicsKernelIdentityTests
 
 using Test
@@ -191,22 +193,86 @@ function hki_run(args, mode::String)
     return (times=collect(trajectory_times(recorder)), rows=trajectory_save_data(recorder))
 end
 
-@testset "a harmonics-only constellation's flat and per-satellite routes agree bit for bit" begin
-    planet = SM_HKI.Earth()
-    # 33 clears the default flat-route admission floor and straddles the 32
-    # doubles/4-double-lane boundary the kernel-level tests above target.
-    for (n_sats, L, M) in ((33, 30, 15), (8, 50, 6))
-        args = hki_configuration(planet, n_sats, L, M)
-        flat = hki_run(args, "flat")
-        satellite = hki_run(args, "satellite")
-        @test hki_bits(flat.times) == hki_bits(satellite.times)
-        @test length(flat.rows) == length(satellite.rows)
-        @test all(zip(satellite.rows, flat.rows)) do (a, b)
+# Every route against the flat one. 7 spacecraft is below the batch floor of the
+# per-spacecraft routes (they stay scalar), 8 and 11 are one batch, and 33 clears
+# the flat route's admission floor and splits over several batches.
+function hki_routes_agree(args, n_sats::Int)
+    flat = hki_run(args, "flat")
+    @test any(row -> norm(row[:pos][1]) > 0.0, flat.rows)   # the constellation moved
+    for mode in ("serial", "satellite", "per_satellite")
+        other = hki_run(args, mode)
+        @test hki_bits(flat.times) == hki_bits(other.times)
+        @test length(flat.rows) == length(other.rows)
+        @test all(zip(other.rows, flat.rows)) do (a, b)
             all(key -> all(i -> hki_bits(a[key][i]) == hki_bits(b[key][i]), 1:n_sats), keys(a))
         end
-        # The comparison is meaningful only if the constellation actually moved.
-        @test any(row -> norm(row[:pos][1]) > 0.0, flat.rows)
     end
+end
+
+@testset "a harmonics-only constellation agrees bit for bit on every route" begin
+    planet = SM_HKI.Earth()
+    for (n_sats, L, M) in ((7, 20, 10), (8, 50, 6), (11, 20, 10), (33, 30, 15))
+        hki_routes_agree(hki_configuration(planet, n_sats, L, M), n_sats)
+    end
+end
+
+# Spacecraft the harmonics model does not cover (a scope) are skipped by the
+# batch; they must still get their other gravity, and the covered ones the same
+# bits as on the flat route.
+@testset "a scoped harmonics model agrees bit for bit on every route" begin
+    planet = SM_HKI.Earth()
+    args = hki_configuration(planet, 12, 30, 15)
+    harmonics = args.dynamics_model.dynamic_effectors[1]
+    effectors = (InverseSquaredGravityModel(), scoped(harmonics, BoundSpacecraft((1, 2, 3, 4, 5, 6, 7, 8, 9, 10))))
+    scoped_args = SM_HKI.SimConfig._with_configuration(args; dynamics_model=DynamicsModel(args.dynamics_model.spacecraft, effectors))
+    hki_routes_agree(scoped_args, 12)
+end
+
+# The window in which the per-spacecraft routes read precomputed forces: it
+# serves the first harmonics model to the spacecraft in its scope, bit for bit
+# what the scalar kernel gives, and no other model or call.
+@testset "the harmonics prefill serves only its model, inside its window" begin
+    planet = SM_HKI.Earth()
+    args = hki_configuration(planet, 12, 30, 15)
+    first_model = args.dynamics_model.dynamic_effectors[1]
+    second_model = GravitationalHarmonicsModel(12, 6, HKI_GRAVITY_FILE, planet)
+    effectors = (scoped(first_model, BoundSpacecraft((1, 2, 3, 4, 5, 6, 7, 8, 9, 10))),
+                 scoped(second_model, BoundSpacecraft((11, 12))))
+    two = SM_HKI.SimConfig._with_configuration(args; dynamics_model=DynamicsModel(args.dynamics_model.spacecraft, effectors))
+    sol = SpaceAGORA.ParallelProfiles.with_forced_plan(; rhs_mode=:serial) do
+        run_simulation(two; return_solution=true, visualization=false)
+    end
+    p, t = sol.prob.p, sol.t[end]
+    u = SE_HKI.state_view(copy(sol.u[end]), p)
+    p.shared_buffers.current_time[] = t   # the scalar kernel reads the run's current time
+    resolved = p.args.dynamics_model.dynamic_effectors
+    first_resolved = resolved[findfirst(e -> e isa GravitationalHarmonicsModel && e.L == 30, resolved)]
+    second_resolved = resolved[findfirst(e -> e isa GravitationalHarmonicsModel && e.L == 12, resolved)]
+    scalar = [SE_HKI._force_torque_without_wrench(first_resolved, u.sc[i], p, i)[1] for i in 1:10]
+    @test SE_HKI._prefilled_harmonics_force(first_resolved, p, 1) === nothing   # no window yet
+    @test SE_HKI._prefill_harmonics_forces!(p, t, u.sc, resolved, false)
+    try
+        for i in 1:10
+            served = SE_HKI._force_torque_without_wrench(first_resolved, u.sc[i], p, i)[1]
+            @test hki_bits(served) == hki_bits(scalar[i])
+        end
+        @test SE_HKI._prefilled_harmonics_force(second_resolved, p, 11) === nothing
+    finally
+        SE_HKI._clear_harmonics_prefill!(p)
+    end
+    @test SE_HKI._prefilled_harmonics_force(first_resolved, p, 1) === nothing
+end
+
+# Batching gives up threads, so it must not be taken when the scalar loop would
+# have spread the spacecraft thinner than a batch.
+@testset "the harmonics prefill is taken only where batching pays" begin
+    workers = SE_HKI._harmonics_prefill_workers
+    @test workers(7, 1, 1) == 0                  # fewer than one batch
+    @test workers(8, 1, 1) == 1
+    @test workers(64, 1, 1) == 1                 # a serial loop batches however many threads exist
+    @test workers(8, 64, 64) == 0                # 8 spacecraft on 64 threads: one each beats one batch
+    @test workers(1024, 64, 64) == 64            # 16 per thread: batches of 16 on every thread
+    @test workers(256, 64, 64) == 0              # 4 per thread: 32 workers batching lose to 64 scalar
 end
 
 # Per-spacecraft heap allocation in the RHS shows up as GC time that grows with
@@ -228,7 +294,7 @@ function hki_rhs_bytes(n_sats::Int, mode::String)
 end
 
 @testset "RHS allocation does not grow with the number of spacecraft" begin
-    for mode in ("flat", "satellite", "serial")
+    for mode in ("flat", "satellite", "serial", "per_satellite")
         small = hki_rhs_bytes(33, mode)
         large = hki_rhs_bytes(66, mode)
         @info "RHS bytes per call" mode small large

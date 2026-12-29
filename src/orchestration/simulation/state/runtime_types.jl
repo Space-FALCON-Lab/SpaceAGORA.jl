@@ -606,6 +606,12 @@ export RhsEffectorDecision, RhsExecutionPlan
         rhs_final_assembly_direct_layout_stride::Base.RefValue{Int} = Ref(0)
         rhs_final_assembly_direct_layout_signature::Base.RefValue{Union{Nothing, Tuple{DataType, DataType, Int, Int}}} =
             Ref{Union{Nothing, Tuple{DataType, DataType, Int, Int}}}(nothing)
+        # Harmonics forces the per-spacecraft routes read instead of evaluating
+        # the kernel one spacecraft at a time (see `_prefill_harmonics_forces!`):
+        # the forces, indexed (xyz, effector, spacecraft), and the model and its
+        # effector index they were computed for; model id 0 means none is valid.
+        rhs_harmonics_prefill_forces::Base.RefValue{Array{Float64, 3}} = Ref(Array{Float64, 3}(undef, 0, 0, 0))
+        rhs_harmonics_prefill::Base.RefValue{Tuple{UInt, Int}} = Ref((UInt(0), 0))
         rhs_planet_frame_prefilled::Base.RefValue{Bool} = Ref(false)
         rhs_atmosphere_prefilled::Base.RefValue{Bool} = Ref(false)
         rhs_solar_prefilled::Base.RefValue{Bool} = Ref(false)

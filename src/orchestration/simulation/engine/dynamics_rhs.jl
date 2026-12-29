@@ -25,8 +25,21 @@ end
 # articulated spacecraft, which reaches it only through `link_wrench`.
 _force_torque_without_wrench(effector, sc_view, p, sat_idx::Int) = throw(ArgumentError(
     "$(nameof(typeof(effector))) has no method wrench(model, x::StateSample, env::EnvironmentSample, t::Float64)."))
-@inline _force_torque_without_wrench(effector::SimulationModel.GravitationalHarmonicsModel, sc_view, p, sat_idx::Int) =
-    SimulationModel.DynamicEffectors.PerturbationEffectors._harmonics_force_torque(effector, sc_view, p, sat_idx)
+@inline function _force_torque_without_wrench(effector::SimulationModel.GravitationalHarmonicsModel, sc_view, p, sat_idx::Int)
+    prefilled = _prefilled_harmonics_force(effector, p, sat_idx)
+    prefilled === nothing || return (prefilled, SVector{3, Float64}(0.0, 0.0, 0.0))
+    return SimulationModel.DynamicEffectors.PerturbationEffectors._harmonics_force_torque(effector, sc_view, p, sat_idx)
+end
+
+# The force `_prefill_harmonics_forces!` computed for spacecraft `sat_idx`, or
+# `nothing` outside its window or for a model it did not compute.
+@inline function _prefilled_harmonics_force(effector, p, sat_idx::Int)
+    p === nothing && return nothing
+    model_id, eff_idx = p.shared_buffers.rhs_harmonics_prefill[]
+    model_id == objectid(effector) || return nothing
+    forces = p.shared_buffers.rhs_harmonics_prefill_forces[]
+    return @inbounds SVector{3, Float64}(forces[1, eff_idx, sat_idx], forces[2, eff_idx, sat_idx], forces[3, eff_idx, sat_idx])
+end
 
 # One effector's force on spacecraft `sat_idx` in the inertial frame, by the
 # route `_evaluate_dynamic_effector` takes (`wrench`, or the harmonics kernel),
@@ -1999,6 +2012,99 @@ function _accumulate_harmonics_flat_batch!(
     end
     return nothing
 end
+
+# The per-spacecraft routes (serial, satellite_batch, per_satellite_effector_reduce)
+# evaluate the harmonics model one spacecraft at a time, through the scalar
+# kernel. The batch kernel gives the same bits and is faster once it has enough
+# spacecraft to fill a vector register: on a Ryzen 9 9900X (AVX-512), L50, it ran
+# at 0.44x the scalar kernel's speed at a batch of 1, 0.82x at 4, 0.99x at 7,
+# then 1.87x at 8, 2.25x at 16 and 2.47x at 32. So the harmonics of every active
+# spacecraft are computed up front in batches of at least `_HARMONICS_PREFILL_MIN_BATCH`,
+# and the per-spacecraft loop reads its slice of the result (see
+# `_prefilled_harmonics_force`) where it would have called the scalar kernel.
+#
+# ASSUMED, not measured elsewhere: that the break-even at 8 (one AVX-512 vector of
+# doubles) and the speedup at it carry over to other CPUs.
+const _HARMONICS_PREFILL_MIN_BATCH = 8
+const _HARMONICS_PREFILL_SPEEDUP = 1.8
+
+# Whether to prefill, and over how many workers. The scalar loop runs on
+# `scalar_threads` threads (the satellite_batch @batch width, else one); batching
+# gives up parallelism whenever it needs a batch of 8 where the scalar loop
+# would give each thread one spacecraft, so it pays only if the batched workers
+# are not much fewer than the scalar threads: 8 spacecraft on 64 threads stay scalar.
+@inline function _harmonics_prefill_workers(n_sats::Int, scalar_threads::Int, max_workers::Int)::Int
+    workers = min(max_workers, fld(n_sats, _HARMONICS_PREFILL_MIN_BATCH))
+    workers >= 1 || return 0
+    return min(scalar_threads, n_sats) < _HARMONICS_PREFILL_SPEEDUP * workers ? workers : 0
+end
+
+# Compute the first harmonics model's force on every active spacecraft it applies
+# to, with the batch kernel, and publish it in `rhs_harmonics_prefill` for the
+# per-spacecraft routes to read. Returns whether it did; the caller must clear
+# the publication (`_clear_harmonics_prefill!`) when the RHS call ends, since the
+# forces belong to this call's state. A second harmonics model, and any
+# spacecraft the model does not cover, go through the scalar kernel as before.
+function _prefill_harmonics_forces!(p, t::Float64, sc_state, dynamic_effectors::Tuple, use_rhs_batch::Bool)::Bool
+    length(sc_state) < _HARMONICS_PREFILL_MIN_BATCH && return false
+    # The spin pool holds the threads between calls; @batch would compete with it.
+    _spin_barrier_active(p, _rhs_env_config(p)) && return false
+    return _prefill_first_harmonics!(dynamic_effectors, 1, length(dynamic_effectors), p, t, sc_state, use_rhs_batch)
+end
+
+# Peels the effector tuple so the model reaches `_prefill_harmonics_model!` at its
+# concrete type: a runtime index into the tuple would box it on every RHS call.
+@inline _prefill_first_harmonics!(::Tuple{}, eff_idx::Int, n_effectors::Int, p, t, sc_state, use_rhs_batch) = false
+@inline function _prefill_first_harmonics!(effectors::Tuple, eff_idx::Int, n_effectors::Int, p, t, sc_state, use_rhs_batch)
+    model = first(effectors)
+    model isa SimulationModel.GravitationalHarmonicsModel ||
+        return _prefill_first_harmonics!(Base.tail(effectors), eff_idx + 1, n_effectors, p, t, sc_state, use_rhs_batch)
+    return _prefill_harmonics_model!(model, eff_idx, n_effectors, p, t, sc_state, use_rhs_batch)
+end
+
+function _prefill_harmonics_model!(model, eff_idx::Int, n_effectors::Int, p, t::Float64, sc_state, use_rhs_batch::Bool)::Bool
+    num_sats = length(sc_state)
+    work_items = p.shared_buffers.rhs_flat_work_items[]
+    length(work_items) < num_sats && resize!(work_items, num_sats)
+    scopes = _effector_scopes(p)
+    n_items = 0
+    @inbounds for sat_idx in 1:num_sats
+        (p.is_active[sat_idx] && _effector_applies(scopes, eff_idx, sat_idx)) || continue
+        n_items += 1
+        work_items[n_items] = sat_idx
+    end
+    batch_threads = use_rhs_batch ? _rhs_batch_workers(p) : 1
+    n_workers = _harmonics_prefill_workers(n_items, batch_threads, batch_threads)
+    n_workers == 0 && return false
+
+    forces_ref = p.shared_buffers.rhs_harmonics_prefill_forces
+    if size(forces_ref[]) != (3, n_effectors, num_sats)
+        forces_ref[] = zeros(Float64, 3, n_effectors, num_sats)
+    end
+    forces = forces_ref[]
+    lpi = _PERTURBATION_EFFECTORS._harmonics_lpi_at!(model, p, p.shared_buffers.et_start[] + t)
+    batch_size = cld(n_items, n_workers)
+    pool = _PERTURBATION_EFFECTORS._get_harmonics_batch_pool_cached!(p.shared_buffers.rhs_harmonics_batch_pool, model, n_workers, batch_size)
+    if n_workers == 1
+        _PERTURBATION_EFFECTORS._harmonics_flat_batch_kernel!(forces, eff_idx, model, sc_state, work_items, 1, n_items, lpi, pool[1])
+    else
+        # Behind one Ref: @batch hands arrays it captures to the kernel as
+        # PtrArrays, which its `Array` signature rejects (and which would be a
+        # second compiled copy of it).
+        shared = Ref((; forces, eff_idx, model, sc_state, work_items, lpi, pool, batch_size, n_items))
+        @batch minbatch=1 for w in 1:n_workers
+            c = shared[]
+            item_start = (w - 1) * c.batch_size + 1
+            item_end = min(w * c.batch_size, c.n_items)
+            _PERTURBATION_EFFECTORS._harmonics_flat_batch_kernel!(
+                c.forces, c.eff_idx, c.model, c.sc_state, c.work_items, item_start, item_end, c.lpi, c.pool[w])
+        end
+    end
+    p.shared_buffers.rhs_harmonics_prefill[] = (objectid(model), eff_idx)
+    return true
+end
+
+_clear_harmonics_prefill!(p) = (p.shared_buffers.rhs_harmonics_prefill[] = (UInt(0), 0); nothing)
 
 # One spacecraft of the aero pre-pass. Kept a separate, concretely typed
 # function rather than a closure body so every argument arrives with its own
@@ -4229,6 +4335,7 @@ function _spacecraft_dynamics_dispatch!(du::AbstractVector, u::AbstractVector, p
         _prefill_shared_body_samples!(p, t, sc_state, dynamic_effectors)
     end
     atmosphere_prefilled = _density_service_prefill!(p, t, sc_state, dynamic_effectors)
+    harmonics_prefilled = _prefill_harmonics_forces!(p, t, sc_state, dynamic_effectors, use_rhs_batch)
     # Only the threaded loop folds the interlink term in; the serial loop gains
     # nothing from it.
     interlink = use_rhs_batch ? _interlink_fold_pass(du, u, p, t) : nothing
@@ -4245,6 +4352,7 @@ function _spacecraft_dynamics_dispatch!(du::AbstractVector, u::AbstractVector, p
             end
         end
     finally
+        harmonics_prefilled && _clear_harmonics_prefill!(p)
         if atmosphere_prefilled
             p.shared_buffers.rhs_planet_frame_prefilled[] = false
             p.shared_buffers.rhs_atmosphere_prefilled[] = false

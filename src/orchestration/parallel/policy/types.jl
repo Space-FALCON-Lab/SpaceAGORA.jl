@@ -60,11 +60,6 @@ Base.@kwdef mutable struct PolicyTelemetry
     # (pin, heuristic) solve pairs it has accumulated. Accounting only.
     rhs_confirm_state::Symbol = :none
     rhs_confirm_pairs::Int64 = 0
-    # Pre-solve density-callback width calibration (V2): the pinned width (0 =
-    # static per-call decision retained) and the static width it was measured
-    # against. Accounting only.
-    callback_width_density::Int64 = 0
-    callback_width_density_static::Int64 = 0
     # Measured start-and-join cost of a threaded region per width (width_cost.jl,
     # format_width_cost). Empty when no region of the solve needed them.
     width_cost_table::String = ""

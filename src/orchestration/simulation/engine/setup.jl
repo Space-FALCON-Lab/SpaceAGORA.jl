@@ -3011,7 +3011,6 @@ function _prepare_run_execution_policy!(p, u_start, args)
     _spin_barrier_tuner_reset!(p.shared_buffers.spin_barrier_tuner, false)
     # The whole-solve search tries the routes on real steps instead, and stores no verdict.
     (_solve_width_eligible(p) && !_rhs_precompile_plans_requested()) || _calibrate_rhs_plan_if_needed!(p, u_start, args)
-    _calibrate_density_callback_width!(p, u_start, args)
     # Per-region widths are searched during the solve, never during the sweep
     # above, which times whole plans and would read a search in progress.
     empty!(p.shared_buffers.rhs_region_tuners)

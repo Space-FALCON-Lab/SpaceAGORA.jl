@@ -461,21 +461,6 @@ end
     if env.density_history_dependent && !lock_free
         return (use_threads=false, allotment=1, mode=mode, policy_applied=false, modeled=false, budget=1)
     end
-    # A width pinned by the pre-solve sweep (V2) short-circuits the per-call
-    # decision. It is only ever set after the static decision below said
-    # "thread this", so the thread-safety check has already passed for it.
-    # It governs the staging loop only: the sweep times the callback with GRAM
-    # serial, so it cannot judge the isolated pool (the lock-free caller), and a
-    # pin of 1 would otherwise switch the pool and its trial off for the run.
-    if !lock_free && p !== nothing && hasproperty(p, :shared_buffers)
-        sb = getproperty(p, :shared_buffers)
-        if hasproperty(sb, :density_callback_width)
-            w = sb.density_callback_width[]
-            if w > 0
-                return (use_threads=w > 1, allotment=w, mode=mode, policy_applied=false, modeled=false, budget=w)
-            end
-        end
-    end
     outer_active = penv === nothing ? _callback_outer_parallel_hint() : penv.outer_parallel_active
     allow_with_outer = env.density_allow_with_outer
 

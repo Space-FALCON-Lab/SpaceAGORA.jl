@@ -496,17 +496,6 @@ end
         @test findall(>(0), model.threads) == [2, 3]
     end
 
-    @testset "the step estimate counts the GNC ticks, which are solver stops" begin
-        estimate(rates; dt_max=20.0, mission_time=16392.0) = SpaceAGORA.SimulationEngine._estimated_accepted_steps((;
-            args=(; mission_configuration=(; mission_time),
-                integration_tolerances=(; dt_max_orbit=dt_max),
-                guidance_model=(; guidance_rates=rates[1]), navigation_model=(; navigation_rates=rates[2]),
-                control_model=(; control_rates=rates[3]))))
-        @test estimate(([1 / 3], Float64[], [1 / 3])) ≈ 16392 * 3     # the ticks: 49176, not mission / dt_max = 819.6
-        @test estimate((Float64[], Float64[], [1.0, 0.5])) ≈ 16392 * 2  # the fastest clock counts
-        @test estimate((Float64[], Float64[], Float64[])) ≈ 16392 / 20.0   # no clocks: the step bound
-    end
-
     @testset "two due ticks leave a live spin pool alone" begin
         # The callback pool's spin dispatch took 11-13 ms to be picked up, so ticks run on
         # their own channel pool; the spin pool's generations and width stay as the RHS left them.

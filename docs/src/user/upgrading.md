@@ -126,10 +126,21 @@ ignored). The winner and the heuristic are timed in alternating pairs, and the
 winner is pinned only when the confidence interval for its cost ratio (5%
 error over the whole comparison) lies wholly below one. A gain smaller than 10% can now be pinned, and a plan that
 only looked 10% faster by chance no longer is (at most 5% of the time). The
-density callback width uses the same comparison. The comparison spends at most
+comparison spends at most
 5% of the solve's estimated RHS time, so a very short solve keeps the
 heuristic. Stores written before this change are not replayed: the cache key
 carries a new code token, so every shape is swept again once.
+
+### The density callback width sweep is removed
+
+The pre-solve sweep that timed the density callback at several widths and
+pinned one is gone, along with `SPACEAGORA_CALLBACK_WIDTH_CALIBRATE`,
+`..._CALIBRATE_N_TIMED` and `..._CALIBRATE_MIN_STEPS`. It timed the callback at
+the first state, where only staging runs, but the pinned width also set the
+atmosphere prefill inside the right-hand side, which is heavy, and a pin of 1
+made that prefill serial. The callback and the prefill now run at the static
+width. The policy telemetry snapshot loses `callback_width_density` and
+`callback_width_density_static`.
 
 ### Plan confirmation is a confidence interval over whole solves
 

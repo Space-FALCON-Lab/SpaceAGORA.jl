@@ -381,8 +381,7 @@ sampling choice affect reproducibility:
 - A run with history-dependent winds reseeds its GRAM models (the configured
   model, per-satellite instances and isolated-pool instances) with their
   configured `seed` immediately before the solve, after every pre-solve probe
-  (right-hand-side calibration, contention probe, callback-width
-  calibration), and clears the GRAM track and look-ahead caches. Reseeding
+  (right-hand-side calibration and contention probe), and clears the GRAM track and look-ahead caches. Reseeding
   puts native GRAM back into its first-update state, whose one-time
   initialization is not safe to run concurrently on several instances, so
   each reseeded model is then warmed with one serial query before the solve

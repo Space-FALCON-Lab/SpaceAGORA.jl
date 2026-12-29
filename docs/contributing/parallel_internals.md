@@ -192,9 +192,7 @@ force `adaptive=false`, so a paired comparison of `outer_inner_static` against
   on long solves instead of re-running the sweep in every process.
 - Callback and effector widths take the static `min(items, budget)`, and an
   inner split nested under an outer split is declined when its budget cannot
-  cover the items. The density callback also gets a short pre-solve width
-  sweep, and a narrower width is pinned only if the same paired
-  confidence-interval comparison shows it faster than the static one.
+  cover the items.
 - The coordinator collects garbage before dispatching a campaign, so a
   threaded campaign's heap does not stall the next campaign's process
   dispatch.

@@ -250,8 +250,7 @@ end
     cfg_args = config_for(model)
     SpaceAGORA.ParallelProfiles.with_forced_plan(; density=:on) do
         for history in (true, false)
-            sb = (callback_env_config=Ref(CB._snapshot_callback_env_config(; history_dependent=history)),
-                  density_callback_width=Ref(4))
+            sb = (callback_env_config=Ref(CB._snapshot_callback_env_config(; history_dependent=history)),)
             p = (shared_buffers=sb,)
             decision = CB._density_callback_thread_decision(p, cfg_args, 64)
             if history
@@ -260,7 +259,6 @@ end
                 @test !decision.policy_applied
             else
                 @test decision.use_threads == true
-                @test decision.allotment == 4
             end
         end
     end
@@ -274,7 +272,7 @@ end
         snapshot = CB._snapshot_callback_env_config(grid_cfg)
         @test !snapshot.density_history_dependent
         @test !snapshot.density_freeze_per_step
-        sb = (callback_env_config=Ref(snapshot), density_callback_width=Ref(0))
+        sb = (callback_env_config=Ref(snapshot),)
         decision = CB._density_callback_thread_decision((shared_buffers=sb,), grid_cfg, 64)
         @test decision.use_threads == (Threads.nthreads() > 1)
     end

@@ -75,8 +75,7 @@ const _TELEMETRY_SNAPSHOT_FIELDS = (
     :last_use_threads, :observations_total, :last_elapsed_ns, :elapsed_ns_total,
     :threaded_elapsed_ns_total, :serial_elapsed_ns_total, :rhs_plan_source, :rhs_plan_mode,
     :rhs_plan_allotment, :rhs_plan_scheduler, :rhs_plan_sweep_ns, :rhs_plan_sweeps_total,
-    :rhs_confirm_state, :rhs_confirm_pairs, :callback_width_density,
-    :callback_width_density_static, :width_cost_table
+    :rhs_confirm_state, :rhs_confirm_pairs, :width_cost_table
 )
 
 # Strings rather than Symbols, so the snapshot serializes to CSV and TOML as is.
@@ -141,25 +140,6 @@ function record_rhs_confirm_state!(state::Symbol, pairs::Integer)
         t = ctx.telemetry
         t.rhs_confirm_state = state
         t.rhs_confirm_pairs = Int64(pairs)
-    end
-    return nothing
-end
-
-"""
-    record_callback_width_selection!(source::Symbol, chosen::Integer, static::Integer)
-
-Record the outcome of pre-solve callback width calibration for `source`
-(`:density` today): `chosen` is the pinned width, 0 when the static width was
-retained. Accounting only.
-"""
-function record_callback_width_selection!(source::Symbol, chosen::Integer, static::Integer)
-    ctx = _active_policy_context()
-    lock(ctx.lock) do
-        t = ctx.telemetry
-        if source === :density
-            t.callback_width_density = Int64(max(0, chosen))
-            t.callback_width_density_static = Int64(max(0, static))
-        end
     end
     return nothing
 end

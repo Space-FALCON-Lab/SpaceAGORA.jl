@@ -5,6 +5,13 @@ module Planets
     using CSV
     using SPICE
     export Earth, Mars, Venus, Moon, Titan
+    # The default kernel folder, resolved when called rather than baked into the compiled image.
+    # A folder under the current directory wins, so a user who keeps `data/` where Julia starts
+    # keeps using it; otherwise the package's own copy, so a process worker started from any
+    # other folder still finds the kernels.
+    function default_spice_path(relative::String="data/GRAMSuite.jl/GRAM Suite 2.0/SPICE")
+        return ispath(relative) ? abspath(relative) : joinpath(pkgdir(@__MODULE__), relative)
+    end
     const SPICE_LOCK = parentmodule(parentmodule(@__MODULE__)).RuntimeServices.SPICE_LOCK
     # Every lock site in this file is planet construction, kernel furnishing or a
     # body-constant lookup -- setup, not solve. They are attributed so that a
@@ -563,7 +570,7 @@ module Planets
     const _TITAN_CACHE = Dict{Tuple{String, String}, Titan}()
     const _MOON_CACHE  = Dict{Tuple{String, String}, Moon}()
 
-    function Earth(topo_harmonics_file::String, spice_path::String="data/GRAMSuite.jl/GRAM Suite 2.0/SPICE")
+    function Earth(topo_harmonics_file::String, spice_path::String=default_spice_path())
         key = (topo_harmonics_file, spice_path)
         return lock(_SPICE_BODY_LOCK) do
             _check_pck_override_policy!(spice_path)
@@ -599,7 +606,7 @@ module Planets
         end
     end
 
-    function Mars(topo_harmonics_file::String, spice_path::String="data/GRAMSuite.jl/GRAM Suite 2.0/SPICE")
+    function Mars(topo_harmonics_file::String, spice_path::String=default_spice_path())
         key = (topo_harmonics_file, spice_path)
         return lock(_SPICE_BODY_LOCK) do
             _check_pck_override_policy!(spice_path)
@@ -620,7 +627,7 @@ module Planets
         end
     end
 
-    function Venus(topo_harmonics_file::String, spice_path::String="data/GRAMSuite.jl/GRAM Suite 2.0/SPICE")
+    function Venus(topo_harmonics_file::String, spice_path::String=default_spice_path())
         key = (topo_harmonics_file, spice_path)
         return lock(_SPICE_BODY_LOCK) do
             _check_pck_override_policy!(spice_path)
@@ -640,7 +647,7 @@ module Planets
         end
     end
 
-    function Titan(topo_harmonics_file::String, spice_path::String="data/GRAMSuite.jl/GRAM Suite 2.0/SPICE")
+    function Titan(topo_harmonics_file::String, spice_path::String=default_spice_path())
         key = (topo_harmonics_file, spice_path)
         return lock(_SPICE_BODY_LOCK) do
             _check_pck_override_policy!(spice_path)
@@ -712,7 +719,7 @@ module Planets
         return nothing
     end
 
-    function Moon(topo_harmonics_file::String, spice_path::String="data/GRAMSuite.jl/GRAM Suite 2.0/SPICE")
+    function Moon(topo_harmonics_file::String, spice_path::String=default_spice_path())
         key = (topo_harmonics_file, spice_path)
         return lock(_SPICE_BODY_LOCK) do
             _check_pck_override_policy!(spice_path)

@@ -244,6 +244,34 @@ function continued(donor::TimedChoice)
 end
 
 """
+    seeded(options, decision; kwargs...) -> TimedChoice
+
+A trial of `options` (keywords as for `TimedChoice`) that starts on `decision`
+without timing anything, for a choice whose conditions changed from those of a
+trial that already decided: the verdict is used at once and re-checked against
+the other options after `RECHECK_FIRST_USES` uses, as a verdict of its own would be.
+"""
+function seeded(options::AbstractVector{T}, decision::T; kwargs...) where {T}
+    tc = TimedChoice(options; kwargs...)
+    tc.decision = decision
+    tc.recheck_at = RECHECK_FIRST_USES
+    tc.interval = 2 * RECHECK_FIRST_USES
+    return tc
+end
+
+"""
+    end_trial!(tc)
+
+End a running trial on the samples it has: the quota drops to the fewest any live
+option holds, so the next `next_option` decides by the usual rule (margin included).
+For a trial that cannot repay what it would still spend.
+"""
+function end_trial!(tc::TimedChoice)
+    tc.quota = minimum(length(tc.samples[i]) for i in eachindex(tc.options) if !tc.dropped[i])
+    return tc
+end
+
+"""
     restart!(tc, options)
 
 Discard the samples, decision and re-check schedule and time `options` afresh. Lets a route that

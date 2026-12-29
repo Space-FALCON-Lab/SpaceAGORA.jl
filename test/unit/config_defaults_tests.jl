@@ -69,11 +69,16 @@ end
     mktempdir() do tmp
         cd(tmp) do
             @test Planets.default_spice_path() == packaged
-            @test Earth("") isa Any
-            @test Mars("") isa Any
+            @test Earth("") isa Planets.Earth
+            @test Mars("") isa Planets.Mars
             mkpath(relative)
             @test Planets.default_spice_path() == joinpath(realpath(tmp), relative)
         end
     end
+    # A relative path and its absolute form name one cache entry.
+    Earth("", Planets.default_spice_path())
+    entries = length(Planets._EARTH_CACHE)
+    Earth("", relpath(Planets.default_spice_path()))
+    @test length(Planets._EARTH_CACHE) == entries
 end
 end

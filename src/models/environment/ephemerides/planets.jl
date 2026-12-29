@@ -567,11 +567,13 @@ module Planets
     const _EARTH_CACHE = Dict{Tuple{String, String}, Earth}()
     const _MARS_CACHE  = Dict{Tuple{String, String}, Mars}()
     const _VENUS_CACHE = Dict{Tuple{String, String}, Venus}()
+    # Cache keys use the absolute kernel path, so a relative path and the absolute
+    # default that name the same folder share one entry instead of loading it twice.
     const _TITAN_CACHE = Dict{Tuple{String, String}, Titan}()
     const _MOON_CACHE  = Dict{Tuple{String, String}, Moon}()
 
     function Earth(topo_harmonics_file::String, spice_path::String=default_spice_path())
-        key = (topo_harmonics_file, spice_path)
+        key = (topo_harmonics_file, abspath(spice_path))
         return lock(_SPICE_BODY_LOCK) do
             _check_pck_override_policy!(spice_path)
             if haskey(_EARTH_CACHE, key)
@@ -607,7 +609,7 @@ module Planets
     end
 
     function Mars(topo_harmonics_file::String, spice_path::String=default_spice_path())
-        key = (topo_harmonics_file, spice_path)
+        key = (topo_harmonics_file, abspath(spice_path))
         return lock(_SPICE_BODY_LOCK) do
             _check_pck_override_policy!(spice_path)
             if haskey(_MARS_CACHE, key)
@@ -628,7 +630,7 @@ module Planets
     end
 
     function Venus(topo_harmonics_file::String, spice_path::String=default_spice_path())
-        key = (topo_harmonics_file, spice_path)
+        key = (topo_harmonics_file, abspath(spice_path))
         return lock(_SPICE_BODY_LOCK) do
             _check_pck_override_policy!(spice_path)
             if haskey(_VENUS_CACHE, key)
@@ -648,7 +650,7 @@ module Planets
     end
 
     function Titan(topo_harmonics_file::String, spice_path::String=default_spice_path())
-        key = (topo_harmonics_file, spice_path)
+        key = (topo_harmonics_file, abspath(spice_path))
         return lock(_SPICE_BODY_LOCK) do
             _check_pck_override_policy!(spice_path)
             if haskey(_TITAN_CACHE, key)
@@ -720,7 +722,7 @@ module Planets
     end
 
     function Moon(topo_harmonics_file::String, spice_path::String=default_spice_path())
-        key = (topo_harmonics_file, spice_path)
+        key = (topo_harmonics_file, abspath(spice_path))
         return lock(_SPICE_BODY_LOCK) do
             _check_pck_override_policy!(spice_path)
             if haskey(_MOON_CACHE, key)

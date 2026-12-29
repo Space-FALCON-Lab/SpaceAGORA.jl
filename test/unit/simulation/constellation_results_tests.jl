@@ -341,6 +341,7 @@ end
             rows = res.members[res.members.spacecraft .== k, :]
             expected = whole[whole.spacecraft .== k, :]
             @test nrow(rows) == nrow(expected) > 0
+            @test names(rows) == names(expected)
             @test rows.time == expected.time
             @test all(name -> isequal(rows[!, name], expected[!, name]), names(expected))
         end

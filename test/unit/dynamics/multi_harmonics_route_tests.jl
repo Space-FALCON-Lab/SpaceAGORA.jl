@@ -188,4 +188,54 @@ end
     @test length(visited) >= 2
 end
 
+# Spacecraft that impact or touch down are deactivated one by one, so a scoped
+# model can find all of its spacecraft inactive while the others keep flying. Its
+# pass must then be skipped without dropping the batchable terms and the finisher
+# that ride on it for the spacecraft that are still active.
+function mh_rhs(args, mode, width, inactive)
+    resolved = SE_MH._resolve_effector_scopes(args)
+    u = SE_MH.build_initial_conditions(resolved)
+    du = zero(u)
+    plan_mode = SpaceAGORA.ParallelProfiles.with_forced_plan(rhs_mode=mode, rhs_width=width, trial=false) do
+        p = mh_params(resolved)
+        p.is_active[inactive] .= false
+        plan = SE_MH._rhs_execution_plan(resolved, p, resolved.dynamics_model.dynamic_effectors, MH_SATS)
+        SE_MH.spacecraft_dynamics!(du, u, p, 0.0)
+        plan.mode
+    end
+    return collect(du), plan_mode
+end
+
+const MH_EMPTY_SCOPE_SETUPS = Dict(
+    "empty model last" => () -> (
+        scoped(mh_harmonics(20; include_central=true), BoundSpacecraft((1, 2, 3, 4))),
+        scoped(mh_harmonics(8; include_central=true), BoundSpacecraft((5, 6, 7, 8)))),
+    "empty model first" => () -> (
+        scoped(mh_harmonics(8; include_central=true), BoundSpacecraft((5, 6, 7, 8))),
+        scoped(mh_harmonics(20; include_central=true), BoundSpacecraft((1, 2, 3, 4)))),
+    "one scoped model with a batchable effector" => () -> (
+        InverseSquaredGravityModel(), scoped(mh_harmonics(12), BoundSpacecraft((5, 6, 7, 8)))),
+)
+
+@testset "a scoped harmonics model with no active spacecraft: $name" for (name, make) in MH_EMPTY_SCOPE_SETUPS
+    args = mh_configuration(make())
+    serial, _ = mh_rhs(args, :serial, 1, 5:8)
+    @test any(!iszero, serial)
+    for width in (2, 4)
+        flat, plan_mode = mh_rhs(args, :flat_constellation_effector_queue, width, 5:8)
+        @test plan_mode == :flat_constellation_effector_queue
+        @test flat == serial
+    end
+end
+
+@testset "the central GM warning names models that disagree" begin
+    gm = mh_harmonics(8; include_central=true).gm_m3s2
+    other = GravitationalHarmonicsModel(8, 8, MH_GRAVITY_FILE, MH_PLANET; include_central=true, gm_m3s2=0.99 * gm)
+    args = mh_configuration((mh_harmonics(8; include_central=true), other))
+    @test_logs (:warn, r"different gm_m3s2") SE_MH._with_central_gravity_gm(args)
+    # Agreeing models are silent.
+    same = mh_configuration((mh_harmonics(8; include_central=true), mh_harmonics(12; include_central=true)))
+    @test_logs SE_MH._with_central_gravity_gm(same)
+end
+
 end # module MultiHarmonicsRouteTests

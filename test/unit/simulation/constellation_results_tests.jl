@@ -214,6 +214,16 @@ end
         @test issorted(collect(zip(res.members.spacecraft, res.members.time)))
     end
 
+    @testset "run-wide fields of one shared solve sit beside each spacecraft's rows" begin
+        args = configuration([three_body(k) for k in 1:3]; save_visualization_scene=true, mission_time=120.0)
+        res = quiet(() -> run_constellation_ensemble(args; merge_results=true, split=:never))
+        members = res.members
+        @test all(k -> "sun_dir_$k" in names(members), 1:3)
+        rows = [count(==(k), members.spacecraft) for k in 1:3]
+        @test rows[1] > 0 && allequal(rows)
+        @test issorted(collect(zip(members.spacecraft, members.time)))
+    end
+
     @testset "identity" begin
         args = configuration(fleet())
         res = quiet(() -> run_constellation_ensemble(args; merge_results=true, split=:always))

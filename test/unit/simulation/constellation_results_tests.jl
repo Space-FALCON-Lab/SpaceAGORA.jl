@@ -214,6 +214,16 @@ end
         @test issorted(collect(zip(res.members.spacecraft, res.members.time)))
     end
 
+    @testset "run-wide fields of one shared solve sit beside each spacecraft's rows" begin
+        args = configuration([three_body(k) for k in 1:3]; save_visualization_scene=true, mission_time=120.0)
+        res = quiet(() -> run_constellation_ensemble(args; merge_results=true, split=:never))
+        members = res.members
+        @test all(k -> "sun_dir_$k" in names(members), 1:3)
+        rows = [count(==(k), members.spacecraft) for k in 1:3]
+        @test rows[1] > 0 && allequal(rows)
+        @test issorted(collect(zip(members.spacecraft, members.time)))
+    end
+
     @testset "identity" begin
         args = configuration(fleet())
         res = quiet(() -> run_constellation_ensemble(args; merge_results=true, split=:always))
@@ -271,6 +281,21 @@ end
         @test length(results.campaign.successful) == 2 && isempty(results.campaign.failed)
     end
 
+    @testset "the wide table is built only for a caller that asks for the results" begin
+        args = configuration([three_body(k) for k in 1:2]; results=false)
+        plain = quiet(() -> run_constellation_ensemble(args; merge_results=true, split=:always))
+        asked = quiet(() -> run_constellation_ensemble(args; merge_results=true, split=:always, return_results=true))
+        @test isequal(plain.members, asked.members)
+        @test plain.constellation.rows == asked.constellation.rows
+        @test all(sample -> "sc1_pos_1" in names(sample.value.table), asked.campaign.samples)
+        # Where the table is skipped, the run returns the long one in its place.
+        sink = Ref{Any}(nothing)
+        skipped = quiet(() -> Base.ScopedValues.with(SE._LONG_TABLES_SINK => sink, SE._WIDE_TABLE_WANTED => false) do
+            run_simulation(args; return_results=true)
+        end)
+        @test !("sc1_pos_1" in names(skipped.table)) && skipped.table === sink[].spacecraft
+    end
+
     @testset "returned results in the long layout are left as they are" begin
         for results in (false, true)
             spacecraft = [three_body(k) for k in 1:3]
@@ -303,6 +328,25 @@ end
         @test all(sample -> sample.value === nothing, campaign.successful)
         @test tables[1].value === res.members
         @test tables[2].value === nothing && tables[3].value === nothing
+    end
+
+    @testset "one shared solve gives each member the rows the spacecraft mask selects" begin
+        # The reference is the mask the split replaced: a member's rows are the
+        # shared solve's rows of its spacecraft, in saved-time order.
+        args = configuration([three_body(k) for k in 1:4]; results=false)
+        res = quiet(() -> run_constellation_ensemble(args; merge_results=true, split=:never))
+        whole = quiet(() -> SC._constellation_member_outcome(args, (;))).spacecraft
+        @test sort(unique(whole.spacecraft)) == Int32[1, 2, 3, 4]
+        for k in 1:4
+            rows = res.members[res.members.spacecraft .== k, :]
+            expected = whole[whole.spacecraft .== k, :]
+            @test nrow(rows) == nrow(expected) > 0
+            @test names(rows) == names(expected)
+            @test rows.time == expected.time
+            @test all(name -> isequal(rows[!, name], expected[!, name]), names(expected))
+        end
+        @test issorted(res.members.spacecraft)
+        @test res.constellation.rows == [count(==(k), whole.spacecraft) for k in 1:4]
     end
 
     @testset "members with different columns" begin

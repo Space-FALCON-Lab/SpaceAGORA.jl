@@ -546,7 +546,16 @@ function run_monte_carlo(f, spec::MonteCarloSpec)
         end
     end
     elapsed_s = (time_ns() - start_ns) / 1.0e9
-    return MonteCarloResult(samples, elapsed_s, worker_count)
+    return _warn_failed_samples(MonteCarloResult(samples, elapsed_s, worker_count))
+end
+
+# Failures are recorded rather than thrown, so a caller that never reads `failed`
+# would otherwise take a short campaign for a complete one.
+function _warn_failed_samples(result::MonteCarloResult)
+    isempty(result.failed) && return result
+    @warn "$(length(result.failed)) of $(length(result.samples)) Monte Carlo samples failed; " *
+          "see `result.failed`. First failure, sample $(result.failed[1].index): $(result.failed[1].error)"
+    return result
 end
 
 function run_monte_carlo(
@@ -564,7 +573,7 @@ function run_monte_carlo(
     tuning = _monte_carlo_tuning(route_features, route_tuning)
     features = route_features === nothing ? campaign_route_features(samples=0) : route_features
     tuning === nothing && (tuning = _campaign_route_tuning())
-    return _run_campaign_adaptive(f, seeds; fail_fast=fail_fast, features=features, tuning=tuning)
+    return _warn_failed_samples(_run_campaign_adaptive(f, seeds; fail_fast=fail_fast, features=features, tuning=tuning))
 end
 
 """

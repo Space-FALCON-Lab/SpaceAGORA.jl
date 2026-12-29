@@ -517,7 +517,10 @@ function _run_constellation_members(args::SimulationConfiguration, member_config
     # Every member at once on threads, bounded by the thread count. A forced
     # campaign plan, an enclosing campaign or a single thread leave the router in charge.
     width = min(length(member_configs), Base.Threads.nthreads())
-    park_width = _parked_campaign_width(length(member_configs), all_at_once)
+    # A member with several spacecraft may run a Polyester `@batch` on more than one thread, and
+    # that needs the idle threads free: parked, it would spin with no helper to run its batch.
+    park_width = all(c -> length(c.dynamics_model.spacecraft) == 1, member_configs) ?
+                 _parked_campaign_width(length(member_configs), all_at_once) : 0
     if park_width > 0 && Base.Threads.atomic_cas!(_PARKED_CAMPAIGN, false, true) == false
         try
             return _run_parked_threads(run_member_isolated, length(member_configs), park_width, fail_fast)

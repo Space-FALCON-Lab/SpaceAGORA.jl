@@ -242,6 +242,14 @@ end
         @test released()
     end
 
+    @testset "a member of several spacecraft leaves the threads unparked" begin
+        members = [configuration([high(1), high(2)]), configuration([high(3)]), configuration([high(4)])]
+        reset()
+        result = oncaller(() -> quiet(() -> SC._run_constellation_members(members[1], members, false, nothing, (;), true; all_at_once=true)))
+        @test length(result.samples) == 3
+        @test SC._LAST_PARK[].threads == -1
+    end
+
     @testset "a forced threads@w2+b1 plan parks the rest" begin
         reset()
         result = SpaceAGORA.ParallelProfiles.with_forced_plan(() -> run([high(k) for k in 1:4]); campaign="threads@w2+b1")

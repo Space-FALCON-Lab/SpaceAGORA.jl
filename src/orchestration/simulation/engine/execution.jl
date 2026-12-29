@@ -591,7 +591,11 @@ function _save_simulation_results_if_enabled!(
         return return_table ? (; csv_path=csv_paths.spacecraft, run_csv_path=csv_paths.run, table=tables.spacecraft,
             run_table=tables.run, schedule_files) : csv_paths.spacecraft
     end
-    sink === nothing || (sink[] = _build_long_results_tables(results_times, results_data, save_fields_resolved, args))
+    long_tables = _build_long_results_tables(results_times, results_data, save_fields_resolved, args)
+    sink === nothing || (sink[] = long_tables)
+    if sink !== nothing && !_WIDE_TABLE_WANTED[] && !(write_files && args.simulation_settings.results)
+        return (; csv_path=nothing, table=long_tables.spacecraft, schedule_files=nothing)
+    end
     results_df = _build_results_dataframe(results_times, results_data, save_fields_resolved, args)
     csv_path = nothing
     schedule_files = nothing

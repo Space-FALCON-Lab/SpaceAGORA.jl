@@ -41,6 +41,10 @@ SimulationResults(table::DataFrame, configuration, files::Vector{String}, soluti
 # and returns.
 const _LONG_TABLES_SINK = Base.ScopedValues.ScopedValue{Union{Nothing, Base.RefValue{Any}}}(nothing)
 
+# False around a member run whose caller does not want the results: a wide run
+# that writes no files then skips building the wide table, which nothing reads.
+const _WIDE_TABLE_WANTED = Base.ScopedValues.ScopedValue{Bool}(true)
+
 """
     run_table(results::SimulationResults) -> Union{Nothing, DataFrame}
 

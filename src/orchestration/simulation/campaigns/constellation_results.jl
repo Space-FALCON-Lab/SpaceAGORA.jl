@@ -87,7 +87,8 @@ function _constellation_member_outcome(member::SimulationConfiguration, run_kwar
     kwargs = Dict{Symbol, Any}(pairs(run_kwargs))
     kwargs[:return_results] = true
     sink = Ref{Any}(nothing)
-    result = Base.ScopedValues.with(SimulationEngine._LONG_TABLES_SINK => sink) do
+    result = Base.ScopedValues.with(SimulationEngine._LONG_TABLES_SINK => sink,
+                                    SimulationEngine._WIDE_TABLE_WANTED => wants_results) do
         SimulationEngine.run_simulation(member; kwargs...)
     end
     tables = sink[]

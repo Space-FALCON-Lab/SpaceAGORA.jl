@@ -281,6 +281,21 @@ end
         @test length(results.campaign.successful) == 2 && isempty(results.campaign.failed)
     end
 
+    @testset "the wide table is built only for a caller that asks for the results" begin
+        args = configuration([three_body(k) for k in 1:2]; results=false)
+        plain = quiet(() -> run_constellation_ensemble(args; merge_results=true, split=:always))
+        asked = quiet(() -> run_constellation_ensemble(args; merge_results=true, split=:always, return_results=true))
+        @test isequal(plain.members, asked.members)
+        @test plain.constellation.rows == asked.constellation.rows
+        @test all(sample -> "sc1_pos_1" in names(sample.value.table), asked.campaign.samples)
+        # Where the table is skipped, the run returns the long one in its place.
+        sink = Ref{Any}(nothing)
+        skipped = quiet(() -> Base.ScopedValues.with(SE._LONG_TABLES_SINK => sink, SE._WIDE_TABLE_WANTED => false) do
+            run_simulation(args; return_results=true)
+        end)
+        @test !("sc1_pos_1" in names(skipped.table)) && skipped.table === sink[].spacecraft
+    end
+
     @testset "returned results in the long layout are left as they are" begin
         for results in (false, true)
             spacecraft = [three_body(k) for k in 1:3]

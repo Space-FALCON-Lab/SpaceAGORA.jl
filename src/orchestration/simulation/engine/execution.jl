@@ -709,7 +709,7 @@ end
 # with. The planet's own GM comes from the loaded ephemeris (see Planets).
 # With several `include_central` models the first one sets the GM; models with a
 # different GM are warned about once, as they would each pull toward a different
-# centre strength.
+# central-body strength.
 function _with_central_gravity_gm(args::SimulationConfiguration)
     effectors = args.dynamics_model.dynamic_effectors
     is_central(e) = e isa SimulationModel.GravitationalHarmonicsModel && e.include_central

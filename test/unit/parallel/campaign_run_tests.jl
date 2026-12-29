@@ -71,7 +71,8 @@ end
 
 @testset "sample failures are reported, not swallowed, and fail_fast still throws" begin
     f = x -> (x == 7 ? error("boom") : x)
-    r = _campaign(f, 1:16; route_features = _feat(samples = 16), route_tuning = _tuning())
+    r = @test_logs (:warn, r"1 of 16 Monte Carlo samples failed.*boom") _campaign(
+        f, 1:16; route_features = _feat(samples = 16), route_tuning = _tuning())
     @test length(r.failed) == 1
     @test r.failed[1].seed == 7
     @test length(r.successful) == 15

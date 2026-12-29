@@ -1612,40 +1612,22 @@ const _GRAVITY_EFFECTORS = SimulationModel.DynamicEffectors.GravityEffectors
 const _AERODYNAMIC_EFFECTORS = SimulationModel.DynamicEffectors.AerodynamicEffectors
 const _batchable_effector = SimulationModel.EffectorRouting.batchable_effector
 
-@inline function _has_any_batchable_effector(effectors::Tuple)::Bool
-    @inbounds for e in effectors
-        _batchable_effector(e) && return true
-    end
-    return false
-end
+# The queries below peel the effector tuple (`_any_effector`, `_count_effectors`):
+# a `for` loop over it boxes each effector, which the flat route paid on every RHS call.
 
-@inline function _count_non_batchable_effectors(effectors::Tuple)::Int
-    count = 0
-    @inbounds for e in effectors
-        _batchable_effector(e) || (count += 1)
-    end
-    return count
-end
+@inline _has_any_batchable_effector(effectors::Tuple)::Bool = _any_effector(_batchable_effector, effectors)
+
+@inline _count_non_batchable_effectors(effectors::Tuple)::Int = _count_effectors(!_batchable_effector, effectors)
 
 # Harmonics has its own SIMD pre-pass (different from the batchable trait because
 # it uses mutable LPI matrix state and requires sc_state rather than pos_buffers).
 const _harmonics_prepass_effector = SimulationModel.EffectorRouting.harmonics_prepass_effector
 
-@inline function _has_any_harmonics_effector(effectors::Tuple)::Bool
-    @inbounds for e in effectors
-        _harmonics_prepass_effector(e) && return true
-    end
-    return false
-end
+@inline _has_any_harmonics_effector(effectors::Tuple)::Bool = _any_effector(_harmonics_prepass_effector, effectors)
 
 # Effectors that still need flat queue dispatch (not handled by any pre-pass).
-@inline function _count_flat_queue_only_effectors(effectors::Tuple)::Int
-    count = 0
-    @inbounds for e in effectors
-        _batchable_effector(e) || _harmonics_prepass_effector(e) || _aero_prepass_effector(e) || (count += 1)
-    end
-    return count
-end
+@inline _count_flat_queue_only_effectors(effectors::Tuple)::Int =
+    _count_effectors(e -> !(_batchable_effector(e) || _harmonics_prepass_effector(e) || _aero_prepass_effector(e)), effectors)
 
 # Aerodynamics has its own pre-pass too. Unlike the batchable kernels it needs
 # the per-satellite planet frame and atmosphere sample, which the flat route
@@ -1655,13 +1637,7 @@ end
 # warning whose firing order would become worker-dependent in a slice.
 const _aero_prepass_effector = SimulationModel.EffectorRouting.aero_prepass_effector
 
-@inline function _count_aero_prepass_effectors(effectors::Tuple)::Int
-    count = 0
-    @inbounds for e in effectors
-        _aero_prepass_effector(e) && (count += 1)
-    end
-    return count
-end
+@inline _count_aero_prepass_effectors(effectors::Tuple)::Int = _count_effectors(_aero_prepass_effector, effectors)
 
 # The reduction and assembly can ride on the last pre-pass when every effector
 # has one and that pass is unambiguous: harmonics, or exactly one aero effector.
@@ -1669,12 +1645,7 @@ end
     _count_flat_queue_only_effectors(effectors) == 0 &&
     (_has_any_harmonics_effector(effectors) || _count_aero_prepass_effectors(effectors) == 1)
 
-@inline function _has_any_aero_prepass_effector(effectors::Tuple)::Bool
-    @inbounds for e in effectors
-        _aero_prepass_effector(e) && return true
-    end
-    return false
-end
+@inline _has_any_aero_prepass_effector(effectors::Tuple)::Bool = _any_effector(_aero_prepass_effector, effectors)
 
 # The batchable kernels fill the slots of spacecraft `lo:hi` only, from a
 # context computed once per RHS call on one thread (`_batchable_context`): the

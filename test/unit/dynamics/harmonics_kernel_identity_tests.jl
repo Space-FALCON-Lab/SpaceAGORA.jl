@@ -306,6 +306,18 @@ end
     end
 end
 
+# The flat route asks these of the effector tuple on every RHS call; a loop over
+# a heterogeneous tuple boxes each effector, so they must stay free of allocation.
+@testset "the flat route's effector queries do not allocate" begin
+    effectors = (GravitationalHarmonicsModel(8, 8, HKI_GRAVITY_FILE, SM_HKI.Earth()), AerodynamicCoefficientfM())
+    for query in (SE_HKI._has_any_batchable_effector, SE_HKI._count_non_batchable_effectors,
+                  SE_HKI._has_any_harmonics_effector, SE_HKI._count_flat_queue_only_effectors,
+                  SE_HKI._count_aero_prepass_effectors, SE_HKI._has_any_aero_prepass_effector)
+        query(effectors)
+        @test (@allocated query(effectors)) == 0 skip=!_HKI_ALLOC_CHECKS
+    end
+end
+
 # This file calls the RHS outside a solve, which leaves thread pools in the
 # global scope (helpers/global_pools.jl).
 include(joinpath(@__DIR__, "..", "..", "helpers", "global_pools.jl"))

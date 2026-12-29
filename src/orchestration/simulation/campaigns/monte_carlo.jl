@@ -36,6 +36,9 @@ Base.@kwdef struct MonteCarloSampleResult
     seed::Any
     success::Bool
     elapsed_s::Float64
+    # Seconds of `elapsed_s` spent in garbage collection (process-wide, so it
+    # includes concurrent samples' collections). Logged only; no decision reads it.
+    gc_s::Float64 = NaN
     value::Any = nothing
     error::Any = nothing
     backtrace::Any = nothing
@@ -154,6 +157,7 @@ end
 
 function _run_monte_carlo_sample(f, index::Int, seed)
     start_ns = time_ns()
+    gc_ns = Base.gc_time_ns()
     try
         value = f(seed)
         elapsed_s = (time_ns() - start_ns) / 1.0e9
@@ -162,6 +166,7 @@ function _run_monte_carlo_sample(f, index::Int, seed)
             seed=seed,
             success=true,
             elapsed_s=elapsed_s,
+            gc_s=(Base.gc_time_ns() - gc_ns) / 1.0e9,
             value=value
         )
     catch err
@@ -172,6 +177,7 @@ function _run_monte_carlo_sample(f, index::Int, seed)
             seed=seed,
             success=false,
             elapsed_s=elapsed_s,
+            gc_s=(Base.gc_time_ns() - gc_ns) / 1.0e9,
             error=err,
             backtrace=bt
         )

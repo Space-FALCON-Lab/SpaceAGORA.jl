@@ -419,7 +419,7 @@ end
         # the thread each ran on (0: not ticked).
         function tick_due(due_set)
             model = ThreadedGd(n)
-            withenv_plan("SPACEAGORA_CONTROL_CALLBACK_THREAD_THRESHOLD" => "8", "SPACEAGORA_AUTO_THREAD_MIN_BUDGET" => "2";
+            withenv_plan("SPACEAGORA_CONTROL_CALLBACK_THREAD_THRESHOLD" => "8";
                          control=:auto) do
                 CB._gnc_tick_scope!(SpaceAGORA.update_guidance!, model, nothing, stand_in, 0.0, n, slot, in(due_set))
             end
@@ -486,7 +486,7 @@ end
         # each spacecraft times itself; once it has, the slot sizes the ticks itself.
         slot = SM.GNCScopeSlot("test", AllSpacecraft(), collect(1:n))
         model = CheapGd(n)
-        withenv_plan("SPACEAGORA_CONTROL_CALLBACK_THREAD_THRESHOLD" => "8", "SPACEAGORA_AUTO_THREAD_MIN_BUDGET" => "2";
+        withenv_plan("SPACEAGORA_CONTROL_CALLBACK_THREAD_THRESHOLD" => "8";
                      control=:auto) do
             for _ in 1:(PP.ITEM_WORK_WARMUP + PP.ITEM_WORK_SAMPLES + 3)
                 CB._gnc_tick_scope!(SpaceAGORA.update_guidance!, model, nothing, stand_in, 0.0, n, slot, in((2, 3)))

@@ -63,6 +63,14 @@ nothing to switch on:
   the `SPACEAGORA_PARALLEL_POLICY_*` and `SPACEAGORA_PREDICTIVE_*` variables,
   the outer-route and regret variables, and the GRAM pool threshold variables
   are no longer read. If one is set, the first run warns once, naming it.
+- The fixed minimum thread budgets are removed:
+  `SPACEAGORA_AUTO_THREAD_MIN_BUDGET`, the density, lock-free density and
+  thermal variants of it, and `SPACEAGORA_EFFECTOR_FLAT_MIN_THREAD_BUDGET`.
+  They kept a site that had not yet measured its work from threading below 4
+  threads (16 for native GRAM density and thermal callbacks). The measured work
+  and the region trials choose widths now, so those sites can thread at any
+  budget above one. The cap of the inner width at the physical cores is
+  unchanged and keeps its own floor of 4.
   `SPACEAGORA_CORE_BUDGET` and `SPACEAGORA_MEMORY_BUDGET_GB` remain.
 
 - `ParallelConfig`, and the `parallel=` field of `SimulationEngineConfig` that

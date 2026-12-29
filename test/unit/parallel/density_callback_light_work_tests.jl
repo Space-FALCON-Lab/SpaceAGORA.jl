@@ -80,8 +80,6 @@ const WIDE_ENV = [
     "SPACEAGORA_INNER_THREAD_BUDGET" => nothing,
     "SPACEAGORA_DENSITY_CALLBACK_PARALLEL" => "auto",
     "SPACEAGORA_DENSITY_CALLBACK_THREAD_THRESHOLD" => "1",
-    "SPACEAGORA_DENSITY_CALLBACK_AUTO_THREAD_MIN_BUDGET" => "2",
-    "SPACEAGORA_DENSITY_CALLBACK_LOCKFREE_AUTO_THREAD_MIN_BUDGET" => "2",
 ]
 
 const OFF_ENV = vcat(WIDE_ENV, ["SPACEAGORA_DENSITY_CALLBACK_PARALLEL" => "off"])
@@ -209,7 +207,7 @@ end
         PP._width_cost_cache[7] = PP.WidthCost([2, 4, 7], [10e3, 20e3, 30e3], [10e3, 20e3, 30e3], 200_000)
         args = light_work_config(N_SATS)
         p = light_work_params(args)
-        p.shared_buffers.policy_env_config[] = SpaceAGORA.SimulationModel.PolicyDecisionEnvConfig(7, false, 4, 16, 4, 16, true, true)
+        p.shared_buffers.policy_env_config[] = SpaceAGORA.SimulationModel.PolicyDecisionEnvConfig(7, false, true, true)
         work = PP.ItemWork()
         for _ in 1:(PP.ITEM_WORK_WARMUP + PP.ITEM_WORK_SAMPLES)
             fill!(PP.item_ns_scratch!(work, 2), 1e6)

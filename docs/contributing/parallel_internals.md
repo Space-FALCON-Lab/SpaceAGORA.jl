@@ -35,7 +35,9 @@ The other `SPACEAGORA_*` parallelism variables of earlier releases
 (`SPACEAGORA_PARALLEL_PROFILE`, the `*_PARALLEL` surface modes,
 `SPACEAGORA_RHS_EXECUTION_MODE`, `SPACEAGORA_PARALLEL_POLICY_*`, the
 `SPACEAGORA_PREDICTIVE_*` tuning, the outer-route, regret and GRAM pool
-threshold variables) are removed. They warn once per process, naming each, and
+threshold variables, and the fixed minimum thread budgets
+`SPACEAGORA_*AUTO_THREAD_MIN_BUDGET` and
+`SPACEAGORA_EFFECTOR_FLAT_MIN_THREAD_BUDGET`) are removed. They warn once per process, naming each, and
 are ignored; the list is in `routing/removed_settings.jl`.
 
 ## How a run is told what to do

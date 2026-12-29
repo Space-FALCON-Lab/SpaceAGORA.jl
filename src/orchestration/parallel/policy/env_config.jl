@@ -82,6 +82,9 @@ end
     return forced === nothing ? :auto : forced
 end
 
+# Keeps 2-core CI runners at -t 4 from losing inner threading (PR 668).
+const _INNER_BUDGET_CAP_FLOOR = 4
+
 # The budget the solve is running at: what the rules give, or the narrower
 # budget the run's solve-width trial has set (`solve_width_budget`, 0 = unset).
 # Only the solver's own task sees the run's context; other tasks read the rules.
@@ -110,12 +113,10 @@ end
     # region runs its siblings at half speed and the barrier waits for the
     # slower one. Measured at -t 128 on 64 cores (4096 spacecraft): 3.2-4.0 s
     # uncapped against 1.4 s capped at 64 on the gravity row. The bound never
-    # drops below auto_thread_min_budget: under it the policy turns inner
-    # threading off altogether (2-core machines, CI runners at -t 4), which costs
-    # more than sharing a core.
+    # drops below _INNER_BUDGET_CAP_FLOOR.
     physical = ParallelProfiles.machine_topology().physical_cores
     available = _default_thread_pool_size()
-    physical > 0 && (available = min(available, max(physical, auto_thread_min_budget())))
+    physical > 0 && (available = min(available, max(physical, _INNER_BUDGET_CAP_FLOOR)))
     if budget <= 0
         # An automatic width also stays on one socket: on a 2 x 64-core node a
         # 128-wide region was no faster per RHS call than a 64-wide one, and the
@@ -125,48 +126,15 @@ end
         # an explicit budget is the caller's call and keeps the node cap.
         if forced === nothing && (split === nothing || split.inner_thread_budget === nothing)
             socket = ParallelProfiles.machine_topology().physical_cores_per_socket
-            socket > 0 && (available = min(available, max(socket, auto_thread_min_budget())))
+            socket > 0 && (available = min(available, max(socket, _INNER_BUDGET_CAP_FLOOR)))
         end
         return max(1, available)
     end
     return max(1, min(available, budget))
 end
 
-@inline function auto_thread_min_budget()::Int
-    return parse_thread_threshold_env("SPACEAGORA_AUTO_THREAD_MIN_BUDGET", 4)
-end
-
-# The minimum budget for a source that has not yet measured its per-item work.
-# A site that has (`ItemWork`) is sized by the width model and does not read
-# this (`thread_policy_decision`); its trial times every width (`RegionSite`).
-@inline function auto_thread_min_budget(source::Symbol)::Int
-    default_budget = auto_thread_min_budget()
-    if source == :density_callback
-        return parse_thread_threshold_env(
-            "SPACEAGORA_DENSITY_CALLBACK_AUTO_THREAD_MIN_BUDGET",
-            max(default_budget, 16),
-        )
-    elseif source == :density_callback_lockfree
-        # A lock-free density model (e.g. GRAMAtmosphereModelSurrogate) has no
-        # global-lock oversubscription cost to guard against -- the 16-thread
-        # floor above exists for native/locked GRAM specifically, and gates
-        # the lock-free surrogate for no reason. Falls through to the general
-        # default (4) like :multibody/:dynamic_effectors/:control_callback.
-        return parse_thread_threshold_env(
-            "SPACEAGORA_DENSITY_CALLBACK_LOCKFREE_AUTO_THREAD_MIN_BUDGET",
-            default_budget,
-        )
-    elseif source == :thermal_callback
-        return parse_thread_threshold_env(
-            "SPACEAGORA_THERMAL_CALLBACK_AUTO_THREAD_MIN_BUDGET",
-            max(default_budget, 16),
-        )
-    end
-    return default_budget
-end
-
 @inline function _telemetry_bucket(source::Symbol)::Symbol
-    if source == :density_callback || source == :density_callback_lockfree
+    if source == :density_callback
         return :density
     elseif source == :control_callback
         return :control
@@ -196,24 +164,9 @@ function snapshot_policy_decision_env(;
     return PolicyDecisionEnvConfig(
         effective_inner_thread_budget(),
         outer_parallel_active(),
-        auto_thread_min_budget(),
-        auto_thread_min_budget(:density_callback),
-        auto_thread_min_budget(:density_callback_lockfree),
-        auto_thread_min_budget(:thermal_callback),
         adaptive_override === nothing ? adaptive_policy_enabled() : adaptive_override,
         policy_v2_enabled(),
     )
-end
-
-@inline function _snapshot_auto_min_budget(env::PolicyDecisionEnvConfig, source::Symbol)::Int
-    if source == :density_callback
-        return env.auto_min_budget_density
-    elseif source == :density_callback_lockfree
-        return env.auto_min_budget_density_lockfree
-    elseif source == :thermal_callback
-        return env.auto_min_budget_thermal
-    end
-    return env.auto_min_budget_default
 end
 
 # The adaptive width bookkeeping and the revised (V2) routing are the policy;

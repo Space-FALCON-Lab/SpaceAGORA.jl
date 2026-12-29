@@ -95,7 +95,7 @@ end
     adaptive_enabled = (mode == :auto) && (env === nothing ? adaptive_policy_enabled() : env.adaptive_enabled)
     policy_v2 = env !== nothing && env.policy_v2
     # A site that has measured its per-item work lets the width model choose in
-    # place of the fixed rules: the item threshold, the minimum budget, the
+    # place of the fixed rules: the item threshold, the
     # nested-split gate and the light-work classification of `heavy_only`. The
     # caller confirms the choice with a trial (`width_trial!`), so a wrong
     # prediction costs a few regions, not the run.
@@ -128,12 +128,11 @@ end
         elseif modeled
             desire > 1
         else
-            min_auto_budget = env === nothing ? auto_thread_min_budget(source) : _snapshot_auto_min_budget(env, source)
             # Permission to thread under an outer split is not an instruction to.
             # See NESTED_INNER_MAX_ITEMS_PER_THREAD.
             nested_inner_declined = policy_v2 && outer_active && allow_with_outer &&
                 !_nested_inner_split_pays(num_items, budget)
-            budget >= min_auto_budget && !nested_inner_declined && num_items >= max(1, threshold)
+            !nested_inner_declined && num_items >= max(1, threshold)
         end
 
     allotted = use_threads ? allotment : 1

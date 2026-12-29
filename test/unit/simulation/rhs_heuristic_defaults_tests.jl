@@ -90,8 +90,6 @@ rhd_env(budget::Int, extra...) = vcat(Pair{String, Union{Nothing, String}}[
     "SPACEAGORA_HARMONICS_FLAT_MIN_SATS_PER_WORKER" => nothing,
     "SPACEAGORA_EFFECTOR_FLAT_MIN_SATS" => nothing,
     "SPACEAGORA_RHS_BATCH_PARALLEL" => nothing,
-    "SPACEAGORA_EFFECTOR_FLAT_MIN_THREAD_BUDGET" => nothing,
-    "SPACEAGORA_AUTO_THREAD_MIN_BUDGET" => nothing,
 ], collect(Pair{String, Union{Nothing, String}}, extra))
 
 function rhd_plan(n_sats::Int, budget::Int, extra...; aero::Bool=false, effectors=nothing)
@@ -195,13 +193,14 @@ end
     end
 end
 
-@testset "pre-pass-only stacks keep the flat route below the queue's thread floor" begin
-    # The flat queue's thread-budget floor (SPACEAGORA_EFFECTOR_FLAT_MIN_THREAD_BUDGET,
-    # default 4) used to send every multi-effector stack to the satellite
-    # batch at budgets 2 and 3, while budget 1 took the flat route through the
-    # pre-pass admission and budget 4 through the generic branch. For a stack
-    # whose effectors are all pre-passed that made two threads slower than one
-    # on the 4096-spacecraft P6 traces (docs/architecture/rhs_heuristic_defaults.md).
+@testset "multi-effector stacks take the flat route at budgets 2 and 3" begin
+    # A fixed thread-budget floor of 4 used to send every multi-effector stack
+    # to the satellite batch at budgets 2 and 3, while budget 1 took the flat
+    # route through the pre-pass admission and budget 4 through the generic
+    # branch. For a stack whose effectors are all pre-passed that made two
+    # threads slower than one on the 4096-spacecraft P6 traces
+    # (docs/architecture/rhs_heuristic_defaults.md). Only the work and
+    # satellites-per-worker admission checks decide now.
     # The stacks are the P6 traces' own: harmonics + SRP + Sun/Moon n-body, and
     # harmonics + fM aerodynamics in an exponential atmosphere.
     if Threads.nthreads() < 2
@@ -228,18 +227,6 @@ end
         @test aero.mode === :flat_constellation_effector_queue
         @test aero.allotment == budget
         @test aero.effector_decision.use_threads == false
-
-        # One effector outside the pre-passes and the queue itself would run,
-        # so the floor still applies: the per-link-atmosphere fM variant
-        # samples the atmosphere per link and stays on the queue.
-        mixed = rhd_plan(n_sats, budget;
-            effectors=(g, pl) -> (srp_nbody(g, pl)..., AerodynamicCoefficientfM(per_link_atmosphere=true)))
-        @test mixed.mode === :satellite_batch
-
-        # The floor still governs that stack, and lowering it still admits it.
-        lowered = rhd_plan(n_sats, budget, "SPACEAGORA_EFFECTOR_FLAT_MIN_THREAD_BUDGET" => "2";
-            effectors=(g, pl) -> (srp_nbody(g, pl)..., AerodynamicCoefficientfM(per_link_atmosphere=true)))
-        @test lowered.mode === :flat_constellation_effector_queue
     end
 
     # The harmonics + aerodynamics stack still passes the satellites-per-worker

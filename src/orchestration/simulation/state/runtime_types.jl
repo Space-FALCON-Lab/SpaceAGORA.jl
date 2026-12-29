@@ -252,10 +252,6 @@ export RhsEffectorDecision, RhsExecutionPlan
     struct PolicyDecisionEnvConfig
         inner_thread_budget::Int
         outer_parallel_active::Bool
-        auto_min_budget_default::Int
-        auto_min_budget_density::Int
-        auto_min_budget_density_lockfree::Int
-        auto_min_budget_thermal::Int
         adaptive_enabled::Bool
         # SPACEAGORA_PARALLEL_POLICY_V2: the revised nested-inner gate, set by
         # R7.
@@ -353,7 +349,6 @@ export RhsEffectorDecision, RhsExecutionPlan
         flat_work_ns_threshold::Float64
         flat_work_per_worker_ns_threshold::Float64
         flat_cost_heterogeneity_threshold::Float64
-        flat_min_thread_budget::Int
         harmonics_batch_enabled::Bool
         harmonics_batch_min_sats_per_worker::Int
         # Routing only: satellites per worker before the default plan opens a

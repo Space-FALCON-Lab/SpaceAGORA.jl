@@ -363,13 +363,7 @@
     withenv_plan("SPACEAGORA_DENSITY_CALLBACK_THREAD_THRESHOLD" => "1"; density=:off) do
         @test density_use_threads(args_control, 8) == false
     end
-    # Pin the auto-mode budget floor so this branch check is independent of the
-    # default (16), which exceeds the CI thread count. args_control uses
-    # NoAtmosphereModel, which routes through the lock-free density-callback
-    # source (see the source= selection in
-    # src/orchestration/simulation/callbacks/density_callbacks/config.jl), so the
-    # lock-free-specific knob is what actually gates this decision.
-    withenv_plan("SPACEAGORA_DENSITY_CALLBACK_THREAD_THRESHOLD" => "1", "SPACEAGORA_DENSITY_CALLBACK_LOCKFREE_AUTO_THREAD_MIN_BUDGET" => "2"; density=:auto) do
+    withenv_plan("SPACEAGORA_DENSITY_CALLBACK_THREAD_THRESHOLD" => "1"; density=:auto) do
         @test density_use_threads(args_control, 8) == has_worker_threads
     end
     withenv_plan("SPACEAGORA_DENSITY_CALLBACK_THREAD_THRESHOLD" => "64"; density=:on) do
@@ -378,7 +372,7 @@
     withenv_plan("SPACEAGORA_DENSITY_CALLBACK_THREAD_THRESHOLD" => "1", "SPACEAGORA_DENSITY_CALLBACK_PARALLEL_ALLOW_WITH_OUTER" => "0"; density=:auto, outer_active=true) do
         @test density_use_threads(args_control, 8) == false
     end
-    withenv_plan("SPACEAGORA_DENSITY_CALLBACK_THREAD_THRESHOLD" => "1", "SPACEAGORA_DENSITY_CALLBACK_LOCKFREE_AUTO_THREAD_MIN_BUDGET" => "2", "SPACEAGORA_DENSITY_CALLBACK_PARALLEL_ALLOW_WITH_OUTER" => "1"; density=:auto, outer_active=true) do
+    withenv_plan("SPACEAGORA_DENSITY_CALLBACK_THREAD_THRESHOLD" => "1", "SPACEAGORA_DENSITY_CALLBACK_PARALLEL_ALLOW_WITH_OUTER" => "1"; density=:auto, outer_active=true) do
         @test density_use_threads(args_control, 8) == has_worker_threads
     end
 

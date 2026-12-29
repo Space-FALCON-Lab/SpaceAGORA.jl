@@ -236,33 +236,6 @@ end
     @test !CB._gram_process_pool_declines(:on, false, plain)
 end
 
-@testset "isolated pool width is gated by the density callback's minimum budget" begin
-    # A regression guard on an interlock that is easy to trip over and silent
-    # when tripped. `_gram_isolated_pool_batch_eval!` takes its width from
-    # `_density_callback_thread_decision(...; heavy_work=true).allotment`, and
-    # `auto_thread_min_budget(:density_callback)` pins that to 1 on any process
-    # with fewer than 16 threads (the floor exists because native GRAM is
-    # serialized behind the process-wide lock). The pooled call then fails its
-    # own `workers > 1` guard and the run takes the locked path with no
-    # diagnostic, however `SPACEAGORA_GRAM_ISOLATED_POOL` is set.
-    #
-    # Asserted on the policy function rather than through a solve so it holds on
-    # a host with no GRAM: it is a property of the width decision, not of GRAM.
-    #
-    # The pool now asks for its width with `lock_free=true`, which routes it to
-    # the lock-free source and past this floor -- see the comment above
-    # `_density_callback_thread_decision` in density_callbacks/config.jl. The
-    # floor itself is unchanged and still governs the locked path, so it is still
-    # pinned here.
-    @test PP.auto_thread_min_budget(:density_callback) == 16
-    withenv("SPACEAGORA_DENSITY_CALLBACK_AUTO_THREAD_MIN_BUDGET" => "2") do
-        @test PP.auto_thread_min_budget(:density_callback) == 2
-    end
-    # The lock-free family is deliberately not held to the same floor.
-    @test PP.auto_thread_min_budget(:density_callback_lockfree) ==
-          PP.auto_thread_min_budget()
-end
-
 if !POOL_GRAM_READY
     @info "Skipping native GRAM isolated-pool tests: no libGRAM on this host." lib = POOL_GRAM_LIB
 else

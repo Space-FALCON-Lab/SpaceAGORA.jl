@@ -185,7 +185,7 @@ end
         args=SM.SimConfig._with_configuration(args;dynamics_model=
             DynamicsModel(args.dynamics_model.spacecraft,(harmonics,model)))
         withenv_plan("SPACEAGORA_INNER_THREAD_BUDGET"=>"2", "SPACEAGORA_EFFECTOR_PARALLEL_HEAVY_ONLY"=>"0", "SPACEAGORA_EFFECTOR_THREAD_THRESHOLD"=>"1", "SPACEAGORA_EFFECTOR_MAX_THREADS"=>"2", # Keep auto-routing deterministic for this small regression fixture.
-            "SPACEAGORA_EFFECTOR_FLAT_MIN_SATS"=>"2", "SPACEAGORA_EFFECTOR_FLAT_MIN_THREAD_BUDGET"=>"2", "SPACEAGORA_EFFECTOR_FLAT_WORK_NS_THRESHOLD"=>"1", "SPACEAGORA_HARMONICS_FLAT_MIN_SATS_PER_WORKER"=>"1", "SPACEAGORA_RHS_FLAT_WORK_PER_WORKER_NS_THRESHOLD"=>"1"; outer_active=false, effector=:on) do
+            "SPACEAGORA_EFFECTOR_FLAT_MIN_SATS"=>"2", "SPACEAGORA_EFFECTOR_FLAT_WORK_NS_THRESHOLD"=>"1", "SPACEAGORA_HARMONICS_FLAT_MIN_SATS_PER_WORKER"=>"1", "SPACEAGORA_RHS_FLAT_WORK_PER_WORKER_NS_THRESHOLD"=>"1"; outer_active=false, effector=:on) do
             serial=run_recorded(args;execution_mode="serial",return_runtime=true)
             flat=run_recorded(args;execution_mode="flat",return_runtime=true)
             automatic=run_recorded(args;execution_mode="auto",return_runtime=true)

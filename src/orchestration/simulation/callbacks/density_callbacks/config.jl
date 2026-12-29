@@ -434,15 +434,9 @@ end
 end
 
 # `lock_free` is for one caller: the isolated GRAM pool's width
-# (density_callbacks/runtime.jl). The `:density_callback` source carries a
-# 16-thread minimum budget that exists, by its own comment below, because native
-# GRAM is serialized behind the process-wide lock and oversubscribing it wastes
-# cycles fighting for that lock. The pool is the thing that takes GRAM off that
-# lock -- each worker holds its own instance behind its own lock -- so holding it
-# to that floor is circular, and on any process with fewer than 16 threads it
-# pins the pool's width to 1, fails the pooled call's own `workers > 1` guard,
-# and silently returns the run to the locked path. `:density_callback_lockfree`
-# is the source that already exists for exactly this distinction.
+# (density_callbacks/runtime.jl). The pool's workers each hold their own GRAM
+# instance behind their own lock, so the shared-lock handling below (the
+# history-dependent wind guard and the measured work) does not apply to them.
 @inline function _density_callback_thread_decision(
     p,
     args::SimulationConfiguration,
@@ -469,21 +463,10 @@ end
     if !model_threadsafe && !env.density_assume_threadsafe
         return (use_threads=false, allotment=1, mode=mode, policy_applied=false, modeled=false, budget=1)
     end
-    # Native/point GRAM is serialized behind a process-wide lock (GRAM_LOCK), so
-    # oversubscribing it below a reasonably high thread count wastes cycles
-    # fighting for that lock -- the :density_callback source's 16-thread floor
-    # exists for that case. A lock-free model (e.g. GRAMAtmosphereModelSurrogate)
-    # has no such cost, so it gets the general default floor instead via a
-    # separate source category. The historical rationale is Finding 1 in the
-    # private PARALLELIZATION_CURRENT_STATE.md record, the private research archive,
-    # October 14, 2026 cleanup snapshot, original path benchmarks/studies/
-    # gram_mars_fix_and_constellation_scaling/.
-    source = (model isa EnvironmentModels.GRAMAtmosphereModel && !lock_free) ?
-        :density_callback : :density_callback_lockfree
     # heavy_only is passed unconditionally: the guard only bites when the caller
     # says the per-satellite body is light, and `:on` overrides it either way.
     # See density_model_work_is_heavy for what "light" costs here.
-    # Measured work stands in for the item threshold and the minimum budget. The
+    # Measured work stands in for the item threshold. The
     # site's trial times every width, serial included, so native GRAM threads
     # queueing on its `instance_lock` (one shared instance, the default) show up
     # as a slower region. The isolated pool's own width is its trial's.
@@ -496,7 +479,7 @@ end
         allow_with_outer=allow_with_outer,
         heavy_only=true,
         heavy_work=heavy_work,
-        source=source,
+        source=:density_callback,
         work=work,
     )
     return (use_threads=policy.use_threads, allotment=policy.allotment, mode=mode, policy_applied=true,

@@ -305,6 +305,24 @@ end
         @test tables[2].value === nothing && tables[3].value === nothing
     end
 
+    @testset "one shared solve gives each member the rows the spacecraft mask selects" begin
+        # The reference is the mask the split replaced: a member's rows are the
+        # shared solve's rows of its spacecraft, in saved-time order.
+        args = configuration([three_body(k) for k in 1:4]; results=false)
+        res = quiet(() -> run_constellation_ensemble(args; merge_results=true, split=:never))
+        whole = quiet(() -> SC._constellation_member_outcome(args, (;))).spacecraft
+        @test sort(unique(whole.spacecraft)) == Int32[1, 2, 3, 4]
+        for k in 1:4
+            rows = res.members[res.members.spacecraft .== k, :]
+            expected = whole[whole.spacecraft .== k, :]
+            @test nrow(rows) == nrow(expected) > 0
+            @test rows.time == expected.time
+            @test all(name -> isequal(rows[!, name], expected[!, name]), names(expected))
+        end
+        @test issorted(res.members.spacecraft)
+        @test res.constellation.rows == [count(==(k), whole.spacecraft) for k in 1:4]
+    end
+
     @testset "members with different columns" begin
         # With the scene saved, a member with links has link poses; one without has none.
         spacecraft = [three_body(1), one_link(2), three_body(3)]

@@ -235,8 +235,14 @@ function _run_constellation_one_solve(args::SimulationConfiguration, run_kwargs,
     end
     elapsed_s = (time_ns() - started) / 1e9
     table = outcome.spacecraft
+    # One pass over `spacecraft` for every member's row indices; a mask per member
+    # would rescan the whole table once per spacecraft.
+    member_indices = [Int[] for _ in 1:count]
+    for (i, k) in enumerate(table.spacecraft)
+        1 <= k <= count && push!(member_indices[k], i)
+    end
     members = [MonteCarloSampleResult(index=k, seed=k, success=true, elapsed_s=elapsed_s,
-        value=(value=nothing, spacecraft=table[table.spacecraft .== k, :],
+        value=(value=nothing, spacecraft=table[member_indices[k], :],
                run=outcome.run === nothing ? nothing : copy(outcome.run),
                results_directory=outcome.results_directory)) for k in 1:count]
     split_result = _constellation_ensemble_result(args, member_configs,

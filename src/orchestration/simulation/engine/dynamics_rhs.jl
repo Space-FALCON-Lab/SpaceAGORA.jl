@@ -2050,7 +2050,8 @@ function _harmonics_batch_trial(p, eff_idx::Int, n_items::Int, loop_threads::Int
     return get!(trials, (eff_idx, n_items, loop_threads)) do
         PP = SimulationModel.ParallelPolicy
         options = _harmonics_worker_options(min(loop_threads, n_items))
-        donor = _nearest_decided_slice(trials, eff_idx, n_items, loop_threads)
+        # One loop thread has its own timing (`_harmonics_pair_verdict`), per slice.
+        donor = loop_threads == 1 ? nothing : _nearest_decided_slice(trials, eff_idx, n_items, loop_threads)
         if donor === nothing
             PP.TimedChoice(options; samples=_HARMONICS_TRIAL_SAMPLES, warmup=1)
         else
@@ -2058,6 +2059,51 @@ function _harmonics_batch_trial(p, eff_idx::Int, n_items::Int, loop_threads::Int
                       samples=_HARMONICS_TRIAL_SAMPLES, warmup=1)
         end
     end::SimulationModel.ParallelPolicy.TimedChoice{Int}
+end
+
+# With one loop thread the two arms are two kernels doing the same work on the same
+# thread. Which is faster depends on the degree, the batch size and the CPU, none of
+# which changes during a solve, so the slice is timed once, with passes of both
+# kernels back to back on the same inputs, in alternating order so that neither
+# gets the warmer cache, and the verdict stands for the rest of the solve: no
+# re-check, so it cannot flip on noise. `timed_pass(option)` runs one pass of an
+# option (0 scalar, 1 batched) and returns its seconds. Rounds are added until the
+# mean gap exceeds `_HARMONICS_PAIR_CONFIDENCE` standard errors of the gaps, or
+# until the rounds cost more than the gap could repay over the calls left; a gap
+# that never separates from the noise keeps the scalar default. Batching must also
+# win by `TRIAL_MARGIN`, as in every `TimedChoice`.
+# ponytail: the multiplier is a statistical confidence level, not a machine constant.
+const _HARMONICS_PAIR_CONFIDENCE = 3.0
+const _HARMONICS_PAIR_MIN_ROUNDS = 3
+# Bound for a run whose end is unknown, where no repayment test applies.
+const _HARMONICS_PAIR_MAX_ROUNDS = 64
+
+function _harmonics_pair_verdict(timed_pass::F, remaining_calls::Float64)::Int where {F}
+    timed_pass(0); timed_pass(1)   # untimed: compile and warm
+    gaps = Float64[]
+    scalar_total = batched_total = 0.0
+    while true
+        if isodd(length(gaps) + 1)
+            scalar = timed_pass(0); batched = timed_pass(1)
+        else
+            batched = timed_pass(1); scalar = timed_pass(0)
+        end
+        push!(gaps, scalar - batched)
+        scalar_total += scalar
+        batched_total += batched
+        n = length(gaps)
+        n >= _HARMONICS_PAIR_MIN_ROUNDS || continue
+        gap = scalar_total / n - batched_total / n
+        spread = sqrt(sum(g -> (g - gap)^2, gaps) / (n - 1) / n)
+        (abs(gap) > _HARMONICS_PAIR_CONFIDENCE * spread ||
+         scalar_total + batched_total >= abs(gap) * remaining_calls ||
+         n >= _HARMONICS_PAIR_MAX_ROUNDS) && break
+    end
+    n = length(gaps)
+    gap = (scalar_total - batched_total) / n
+    separated = abs(gap) > _HARMONICS_PAIR_CONFIDENCE * sqrt(sum(g -> (g - gap)^2, gaps) / (n - 1) / n)
+    wins = separated && batched_total * (1 + SimulationModel.ParallelPolicy.TRIAL_MARGIN) <= scalar_total
+    return wins ? 1 : 0
 end
 
 # Whether `trial` has spent (`spent_s`, over its non-default arms) more than its
@@ -2120,6 +2166,28 @@ end
     return _prefill_harmonics_model!(model, eff_idx, n_effectors, p, t, sc_state, use_rhs_batch)
 end
 
+# One pass over the slice by `option` (0: the scalar kernel per spacecraft, 1: the
+# batch kernel on one worker), timed, its forces discarded: the pass writes into
+# scratch the real call overwrites.
+function _harmonics_timed_pass(option::Int, model, sc_state, work_items, n_items::Int, p, t::Float64,
+                               n_effectors::Int, eff_idx::Int)::Float64
+    started = time_ns()
+    if option == 0
+        for k in 1:n_items
+            i = work_items[k]
+            _PERTURBATION_EFFECTORS._harmonics_force_torque(model, sc_state[i], p, i)
+        end
+    else
+        num_sats = length(sc_state)
+        forces_ref = p.shared_buffers.rhs_harmonics_prefill_forces
+        size(forces_ref[]) != (3, n_effectors, num_sats) && (forces_ref[] = zeros(Float64, 3, n_effectors, num_sats))
+        lpi = _PERTURBATION_EFFECTORS._harmonics_lpi_at!(model, p, p.shared_buffers.et_start[] + t)
+        pool = _PERTURBATION_EFFECTORS._get_harmonics_batch_pool_cached!(p.shared_buffers.rhs_harmonics_batch_pool, model, 1, n_items)
+        _PERTURBATION_EFFECTORS._harmonics_flat_batch_kernel!(forces_ref[], eff_idx, model, sc_state, work_items, 1, n_items, lpi, pool[1])
+    end
+    return (time_ns() - started) * 1e-9
+end
+
 function _prefill_harmonics_model!(model, eff_idx::Int, n_effectors::Int, p, t::Float64, sc_state, use_rhs_batch::Bool)::Bool
     num_sats = length(sc_state)
     work_items = p.shared_buffers.rhs_flat_work_items[]
@@ -2142,6 +2210,12 @@ function _prefill_harmonics_model!(model, eff_idx::Int, n_effectors::Int, p, t::
     end_t = sb.solve_segment_end_time[]
     sb.rhs_harmonics_remaining[] = isnan(end_t) || !(t > first_t) ? Inf :
         max(0.0, (end_t - t) / (t - first_t) * sb.rhs_harmonics_calls[])
+    if loop_threads == 1 && trial.decision === nothing
+        verdict = _harmonics_pair_verdict(sb.rhs_harmonics_remaining[]) do option
+            _harmonics_timed_pass(option, model, sc_state, work_items, n_items, p, t, n_effectors, eff_idx)
+        end
+        SimulationModel.ParallelPolicy.decide!(trial, verdict)
+    end
     started_ns = time_ns()
     option = SimulationModel.ParallelPolicy.next_option(trial)
     if trial.decision === nothing   # still timing: `_close_harmonics_trial!` records this call

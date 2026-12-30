@@ -272,7 +272,7 @@ function hki_timed_prefill(p, t, u, resolved, use_batch::Bool, cost_ns::Dict{Int
     if sb.rhs_harmonics_pending[] !== nothing   # a call still being timed
         option = sb.rhs_harmonics_option[]
         @test served == (option > 0)
-        SE_HKI._close_harmonics_trial!(p, sb.rhs_harmonics_started_ns[] + UInt64(cost_ns[option]))
+        SE_HKI._close_harmonics_trial!(p, sb.rhs_harmonics_started_ns[] + UInt64(cost_ns[min(option, 1)]))
     end
     return served
 end
@@ -294,15 +294,16 @@ end
 
 @testset "the harmonics prefill follows the timings it takes" begin
     p, t, u, resolved = hki_slice_state()
+    @test SE_HKI._rhs_batch_workers(p) > 1   # the multi-worker arm, which keeps re-checking
     # Batching must win by the trial's margin; the first call of each option is a warm-up.
     for (cost, expected) in ((Dict(0 => 2_000_000, 1 => 1_000_000), true),
                              (Dict(0 => 1_000_000, 1 => 2_000_000), false),
                              (Dict(0 => 1_000_000, 1 => 1_000_000), false))
         empty!(p.shared_buffers.rhs_harmonics_trials)
         for _ in 1:40
-            hki_timed_prefill(p, t, u, resolved, false, cost)
+            hki_timed_prefill(p, t, u, resolved, true, cost)
         end
-        got = hki_timed_prefill(p, t, u, resolved, false, cost)
+        got = hki_timed_prefill(p, t, u, resolved, true, cost)
         @test got == expected
     end
 end
@@ -312,28 +313,60 @@ end
 # each; the verdict is re-checked against the other arms after RECHECK_FIRST_USES.
 @testset "a new slice starts on the nearest verdict and re-checks it" begin
     p, t, u, resolved = hki_slice_state()
+    @test SE_HKI._rhs_batch_workers(p) > 1   # the multi-worker arm, which keeps re-checking
     fast_batch = Dict(0 => 2_000_000, 1 => 1_000_000)
     slow_batch = Dict(0 => 1_000_000, 1 => 2_000_000)
     for _ in 1:40
-        hki_timed_prefill(p, t, u, resolved, false, fast_batch)
+        hki_timed_prefill(p, t, u, resolved, true, fast_batch)
     end
-    @test hki_timed_prefill(p, t, u, resolved, false, fast_batch)
+    @test hki_timed_prefill(p, t, u, resolved, true, fast_batch)
     # One spacecraft deactivating changes the slice. The batched verdict carries
     # over, with no timing of its own...
     p.is_active[10] = false
     try
-        @test hki_timed_prefill(p, t, u, resolved, false, slow_batch)
+        @test hki_timed_prefill(p, t, u, resolved, true, slow_batch)
         @test length(p.shared_buffers.rhs_harmonics_trials) == 2
         @test p.shared_buffers.rhs_harmonics_pending[] === nothing
         # ...until the re-check times both arms and finds batching slower here.
         for _ in 1:100
-            hki_timed_prefill(p, t, u, resolved, false, slow_batch)
+            hki_timed_prefill(p, t, u, resolved, true, slow_batch)
         end
-        @test !hki_timed_prefill(p, t, u, resolved, false, slow_batch)
+        @test !hki_timed_prefill(p, t, u, resolved, true, slow_batch)
     finally
         p.is_active[10] = true
     end
-    @test hki_timed_prefill(p, t, u, resolved, false, fast_batch)   # the first slice kept its verdict
+    @test hki_timed_prefill(p, t, u, resolved, true, fast_batch)   # the first slice kept its verdict
+end
+
+# One loop thread: the arms are two kernels on the same thread, timed once per slice
+# with paired passes, and the verdict is never re-checked.
+@testset "one loop thread: a paired timing decides once and is never re-checked" begin
+    p, t, u, resolved = hki_slice_state()
+    for _ in 1:300
+        SE_HKI._prefill_harmonics_forces!(p, t, u.sc, resolved, false) && SE_HKI._clear_harmonics_prefill!(p)
+    end
+    trial = only(values(p.shared_buffers.rhs_harmonics_trials))
+    @test trial.decision in (0, 1)
+    @test trial.recheck_at == typemax(Int)
+    @test p.shared_buffers.rhs_harmonics_pending[] === nothing
+end
+
+@testset "the paired timing follows the gap, alternates order and ends" begin
+    verdict = SE_HKI._harmonics_pair_verdict
+    function passes(scalar_s, batched_s; noise=0.02, seed=1)
+        rng = Random.MersenneTwister(seed)
+        order = Int[]
+        return (option -> (push!(order, option); (option == 0 ? scalar_s : batched_s) * (1 + noise * randn(rng)))), order
+    end
+    pass, order = passes(2.0e-5, 1.0e-5)
+    @test verdict(pass, 1.0e6) == 1
+    @test order[3:4] == [0, 1] && order[5:6] == [1, 0]        # after the untimed pair, alternating
+    @test verdict(passes(1.0e-5, 2.0e-5)[1], 1.0e6) == 0
+    @test verdict(passes(1.0e-5, 1.0e-5)[1], Inf) == 0        # no gap: scalar, and it terminates
+    @test verdict(passes(1.0e-5, 0.95e-5; noise=0.001)[1], 1.0e6) == 0   # a clear gap below the margin
+    pass, order = passes(1.0e-5, 1.0e-5)
+    verdict(pass, 100.0)
+    @test length(order) < 20                                  # rounds that cannot repay stop early
 end
 
 # Before the run has progressed (the pre-solve plan sweep calls the RHS at one
@@ -392,7 +425,7 @@ end
     p.shared_buffers.rhs_harmonics_first_t[] = t - 1.0     # at one call so far, one more to go
     slow_batch = Dict(0 => 1_000_000, 1 => 5_000_000)
     for _ in 1:12
-        hki_timed_prefill(p, t, u, resolved, false, slow_batch)
+        hki_timed_prefill(p, t, u, resolved, true, slow_batch)
     end
     trial = only(values(p.shared_buffers.rhs_harmonics_trials))
     @test trial.decision == 0 || trial.quota < 5

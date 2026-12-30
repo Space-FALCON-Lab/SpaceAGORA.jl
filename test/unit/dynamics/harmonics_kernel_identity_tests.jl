@@ -275,6 +275,37 @@ end
     end
 end
 
+# A throw after the prefill is published must not leave it published: the next
+# call would read this call's forces. The throw is injected in the loop (a
+# spacecraft marked as externally propagated whose runtime does not exist), after
+# the prefill has run. The window between the prefills and the `try` (the
+# interlink pass) cannot be reached without an interlink model; the dispatch now
+# has no statement there.
+@testset "a throw inside the RHS leaves no harmonics prefill published" begin
+    planet = SM_HKI.Earth()
+    args = hki_configuration(planet, 12, 30, 15)
+    sol = SpaceAGORA.ParallelProfiles.with_forced_plan(; rhs_mode=:serial) do
+        run_simulation(args; return_solution=true, visualization=false)
+    end
+    p, t = sol.prob.p, sol.t[end]
+    u = SE_HKI.state_view(copy(sol.u[end]), p)
+    du = SE_HKI.state_view(zero(copy(sol.u[end])), p)
+    published() = SE_HKI._harmonics_prefill_published(p.shared_buffers.rhs_harmonics_prefill[][1])
+    buffers = p.shared_buffers
+    @test !published()
+    buffers.external_present[] = true
+    buffers.external_owner[12] = 1          # the last spacecraft, so the others have been served first
+    try
+        SpaceAGORA.ParallelProfiles.with_forced_plan(; rhs_mode=:serial) do
+            @test_throws BoundsError SE_HKI._spacecraft_dynamics_dispatch!(du, u, p, t)
+        end
+    finally
+        buffers.external_present[] = false
+        buffers.external_owner[12] = 0
+    end
+    @test !published()
+end
+
 # One batch is taken only when a single worker does the whole prefill and the
 # spacecraft fill a vector of the host's width; a prefill split over several
 # workers is not taken. No timing and no CPU-specific constant.

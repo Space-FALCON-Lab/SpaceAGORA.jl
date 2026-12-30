@@ -4328,23 +4328,29 @@ function _spacecraft_dynamics_dispatch!(du::AbstractVector, u::AbstractVector, p
     if use_rhs_batch
         _prefill_shared_body_samples!(p, t, sc_state, dynamic_effectors)
     end
-    atmosphere_prefilled = _density_service_prefill!(p, t, sc_state, dynamic_effectors)
-    harmonics_prefilled = _prefill_harmonics_forces!(p, t, sc_state, dynamic_effectors, use_rhs_batch)
-    # Only the threaded loop folds the interlink term in; the serial loop gains
-    # nothing from it.
-    interlink = use_rhs_batch ? _interlink_fold_pass(du, u, p, t) : nothing
-    try
+    atmosphere_prefilled = false
+    harmonics_prefilled = false
+    # Everything published below is cleared in the `finally`, and each publication
+    # is made inside the `try`: a throw in a later prefill or in the interlink
+    # pass must not leave an earlier one set for the next call to read.
+    interlink = try
+        atmosphere_prefilled = _density_service_prefill!(p, t, sc_state, dynamic_effectors)
+        harmonics_prefilled = _prefill_harmonics_forces!(p, t, sc_state, dynamic_effectors, use_rhs_batch)
+        # Only the threaded loop folds the interlink term in; the serial loop gains
+        # nothing from it.
+        pass = use_rhs_batch ? _interlink_fold_pass(du, u, p, t) : nothing
         if use_rhs_batch
             minbatch = _rhs_batch_minbatch(p, length(spacecraft))
             @batch minbatch=minbatch for i in eachindex(sc_state)
                 _spacecraft_full_rhs!(sc_du, sc_state, p, i, t, spacecraft, dynamic_effectors, effector_decision, debug_control)
-                _apply_interlink_to_spacecraft!(interlink, p, i)
+                _apply_interlink_to_spacecraft!(pass, p, i)
             end
         else
             @inbounds for i in eachindex(sc_state)
                 _spacecraft_full_rhs!(sc_du, sc_state, p, i, t, spacecraft, dynamic_effectors, effector_decision, debug_control)
             end
         end
+        pass
     finally
         harmonics_prefilled && _clear_harmonics_prefill!(p)
         if atmosphere_prefilled

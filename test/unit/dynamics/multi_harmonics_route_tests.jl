@@ -238,4 +238,9 @@ end
     @test_logs SE_MH._with_central_gravity_gm(same)
 end
 
+# This file calls the RHS outside a solve, which leaves thread pools in the
+# global scope (helpers/global_pools.jl).
+include(joinpath(@__DIR__, "..", "..", "helpers", "global_pools.jl"))
+release_global_pools!()
+
 end # module MultiHarmonicsRouteTests

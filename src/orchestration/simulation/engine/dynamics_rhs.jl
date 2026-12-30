@@ -1925,6 +1925,16 @@ function _accumulate_harmonics_flat_batch!(
         work_items[count_items] = sat_idx
     end
     n_items = count_items   # assigned once, so the closure below does not box it
+    if n_items == 0
+        # A scoped model whose spacecraft are all inactive (impacted, touched
+        # down) has nothing to batch, and the pool below needs at least one worker.
+        # The slices still run once, as the empty slice (1, 0, 0), which
+        # `_slice_spacecraft_range` maps to 1:num_sats, so the spacecraft that
+        # are active keep their batchable terms and their finisher.
+        before_slice === nothing || before_slice(1, 0, 0)
+        after_slice === nothing || after_slice(1, 0, 0)
+        return nothing
+    end
 
     et = p.shared_buffers.et_start[] + t
     lpi = SimulationModel.DynamicEffectors.PerturbationEffectors._harmonics_lpi_at!(model, p, et)
@@ -2391,15 +2401,26 @@ function _accumulate_dynamic_effectors_flat_slots!(
     # re-initialization so batchable contributions above are preserved.  The
     # single-effector shortcut at the top of this function already handles the
     # harmonics-only case; this pre-pass covers the multi-effector path.
+    #
+    # Every harmonics model gets its own pass: the queue skips all of them as
+    # pre-pass-handled, so a model left out here would contribute no force at
+    # all. Each writes only its own `eff_idx` slots, and the reduction sums the
+    # slots in effector order from zero, so the order of the passes does not
+    # change any spacecraft's total. The work that rides on a pre-pass's slices must cover
+    # every spacecraft exactly once, so the batchable kernels ride on the first
+    # pass and the finisher (which reads every slot of its spacecraft) on the
+    # last, after all the other slots are written.
     if partition === nothing && _has_any_harmonics_effector(dynamic_effectors)
+        n_harmonics = count(_harmonics_prepass_effector, dynamic_effectors)
+        harmonics_seen = 0
         @inbounds for (eff_idx, effector) in enumerate(dynamic_effectors)
             effector isa SimulationModel.GravitationalHarmonicsModel || continue
+            harmonics_seen += 1
             # Aero, when present, has already run `before_slice`.
             _accumulate_harmonics_flat_batch!(
                 sc_state, p, t, effector, plan; eff_idx=eff_idx,
-                before_slice=_has_any_aero_prepass_effector(dynamic_effectors) ? nothing : before_slice,
-                after_slice=after_slice)
-            break
+                before_slice=(harmonics_seen == 1 && !_has_any_aero_prepass_effector(dynamic_effectors)) ? before_slice : nothing,
+                after_slice=harmonics_seen == n_harmonics ? after_slice : nothing)
         end
         _count_flat_queue_only_effectors(dynamic_effectors) == 0 && return nothing
     end

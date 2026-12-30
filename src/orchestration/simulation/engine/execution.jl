@@ -712,10 +712,16 @@ end
 # (its header, or the explicit `gm_m3s2`), so that the point-mass term, orbital
 # elements, energy and guidance all use the GM the harmonic potential was solved
 # with. The planet's own GM comes from the loaded ephemeris (see Planets).
+# With several `include_central` models the first one sets the GM; models with a
+# different GM are warned about once, as they would each pull toward a different
+# central-body strength.
 function _with_central_gravity_gm(args::SimulationConfiguration)
     effectors = args.dynamics_model.dynamic_effectors
-    i = findfirst(e -> e isa SimulationModel.GravitationalHarmonicsModel && e.include_central, effectors)
+    is_central(e) = e isa SimulationModel.GravitationalHarmonicsModel && e.include_central
+    i = findfirst(is_central, effectors)
     i === nothing && return args
+    gms = unique(e.gm_m3s2 for e in effectors if is_central(e))
+    length(gms) > 1 && @warn "Gravitational-harmonics models with include_central have different gm_m3s2 values; the first one's is used for the central body" gms maxlog=1
     planet = args.environment_model.planet
     gm = effectors[i].gm_m3s2
     planet.μ == gm && return args

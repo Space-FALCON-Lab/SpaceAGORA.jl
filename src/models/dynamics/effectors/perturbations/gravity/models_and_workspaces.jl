@@ -425,17 +425,25 @@ const HARMONICS_BATCH_POOL_MAX_ROW_RATIO = 2
 # of a width search; memory per pool is n_workers x rows x O(L) doubles.
 const HARMONICS_BATCH_POOL_MAX_SHAPES = 4
 
-@inline function _harmonics_pool_fits(pool::Vector{HarmonicsBatchWorkspace}, n_workers::Int, batch_size::Int)::Bool
+# A pool also has to be sized for the model's degree and order: a solve keeps one
+# list of pools for all of its harmonics models, and the kernel indexes the
+# workspace without bounds checks, so a pool built for a smaller field would be
+# written past its end.
+@inline function _harmonics_pool_fits(
+    pool::Vector{HarmonicsBatchWorkspace}, model::GravitationalHarmonicsModel, n_workers::Int, batch_size::Int,
+)::Bool
     isempty(pool) && return false
     length(pool) >= n_workers || return false
+    w = pool[1]
+    (size(w.A, 3) == model.L + 4 && size(w.R, 2) == model.M + 3) || return false
     rows = size(pool[1].A, 1)
     return batch_size <= rows <= HARMONICS_BATCH_POOL_MAX_ROW_RATIO * batch_size
 end
 
-function _find_harmonics_pool(shapes, n_workers::Int, batch_size::Int)
+function _find_harmonics_pool(shapes, model::GravitationalHarmonicsModel, n_workers::Int, batch_size::Int)
     shapes === nothing && return nothing
     for i in length(shapes):-1:1
-        _harmonics_pool_fits(shapes[i], n_workers, batch_size) && return shapes[i]
+        _harmonics_pool_fits(shapes[i], model, n_workers, batch_size) && return shapes[i]
     end
     return nothing
 end
@@ -446,12 +454,12 @@ function _get_harmonics_batch_pool(
     batch_size::Int,
 )::Vector{HarmonicsBatchWorkspace}
     key = objectid(model)
-    hit = _find_harmonics_pool(get(@atomic(_HARMONICS_BATCH_POOL.d), key, nothing), n_workers, batch_size)
+    hit = _find_harmonics_pool(get(@atomic(_HARMONICS_BATCH_POOL.d), key, nothing), model, n_workers, batch_size)
     hit === nothing || return hit
     return lock(_HARMONICS_BATCH_POOL_LOCK) do
         cur = @atomic _HARMONICS_BATCH_POOL.d
         shapes = get(cur, key, nothing)
-        again = _find_harmonics_pool(shapes, n_workers, batch_size)
+        again = _find_harmonics_pool(shapes, model, n_workers, batch_size)
         again === nothing || return again
         pool = [_make_harmonics_batch_workspace(model, batch_size) for _ in 1:n_workers]
         updated = shapes === nothing ? [pool] : vcat(shapes, [pool])
@@ -502,7 +510,7 @@ function _get_harmonics_batch_pool_cached!(
     batch_size::Int,
 )::Vector{HarmonicsBatchWorkspace}
     shapes = pool_ref[]
-    hit = _find_harmonics_pool(shapes, n_workers, batch_size)
+    hit = _find_harmonics_pool(shapes, model, n_workers, batch_size)
     hit === nothing || return hit
     pool = [_make_harmonics_batch_workspace(model, batch_size) for _ in 1:n_workers]
     updated = shapes === nothing ? [pool] : vcat(shapes, [pool])

@@ -1628,11 +1628,14 @@ const _batchable_effector = SimulationModel.EffectorRouting.batchable_effector
 # it uses mutable LPI matrix state and requires sc_state rather than pos_buffers).
 const _harmonics_prepass_effector = SimulationModel.EffectorRouting.harmonics_prepass_effector
 
-@inline _has_any_harmonics_effector(effectors::Tuple)::Bool = _any_effector(_harmonics_prepass_effector, effectors)
+@inline function _has_any_harmonics_effector(effectors::Tuple)::Bool
+    return _any_effector(_harmonics_prepass_effector, effectors)
+end
 
 # Effectors that still need flat queue dispatch (not handled by any pre-pass).
-@inline _count_flat_queue_only_effectors(effectors::Tuple)::Int =
-    _count_effectors(e -> !(_batchable_effector(e) || _harmonics_prepass_effector(e) || _aero_prepass_effector(e)), effectors)
+@inline function _count_flat_queue_only_effectors(effectors::Tuple)::Int
+    return _count_effectors(e -> !(_batchable_effector(e) || _harmonics_prepass_effector(e) || _aero_prepass_effector(e)), effectors)
+end
 
 # Aerodynamics has its own pre-pass too. Unlike the batchable kernels it needs
 # the per-satellite planet frame and atmosphere sample, which the flat route

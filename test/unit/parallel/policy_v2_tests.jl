@@ -338,3 +338,28 @@ end
         end
     end
 end
+
+@testset "A site that has not measured its work threads at any budget above one" begin
+    # The fixed minimum budgets (4, and 16 for the GRAM density and thermal
+    # callbacks) used to answer "no" here. Now the item threshold decides.
+    if Base.Threads.nthreads() < 2
+        @test_skip "needs julia --threads>=2"
+    else
+        PolicyEnv = SpaceAGORA.SimulationModel.PolicyDecisionEnvConfig
+        for source in (:other, :density_callback, :thermal_callback, :dynamic_effectors)
+            for budget in (2, 3)
+                env = PolicyEnv(budget, false, true, true)
+                d = PP.thread_policy_decision(8, env; mode = :auto, threshold = 4, source = source)
+                @test !d.modeled
+                @test d.use_threads
+                @test d.allotment == budget
+                # Below the item threshold the site still stays serial.
+                below = PP.thread_policy_decision(3, env; mode = :auto, threshold = 4, source = source)
+                @test !below.use_threads
+            end
+            # One thread of budget is never threaded.
+            @test !PP.thread_policy_decision(
+                8, PolicyEnv(1, false, true, true); mode = :auto, threshold = 4, source = source).use_threads
+        end
+    end
+end

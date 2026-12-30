@@ -64,7 +64,7 @@ end
     env::Union{Nothing, PolicyDecisionEnvConfig}=nothing
 )
     # One OS thread: nothing here can thread, and the two ENV reads below
-    # (budget, minimum auto budget) would be spent re-deriving that on every
+    # (budget, adaptive switch) would be spent re-deriving that on every
     # call -- once per callback source per RHS call on a serial coordinator,
     # and on every one-thread pool worker. Measured at t = 1 on the light set:
     # every adaptive profile ran 2-10 % over the serial profile with nothing to

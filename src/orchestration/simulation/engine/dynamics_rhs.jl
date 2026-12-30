@@ -31,11 +31,16 @@ _force_torque_without_wrench(effector, sc_view, p, sat_idx::Int) = throw(Argumen
     return SimulationModel.DynamicEffectors.PerturbationEffectors._harmonics_force_torque(effector, sc_view, p, sat_idx)
 end
 
+@inline _harmonics_prefill_published(model_id::UInt)::Bool = model_id != UInt(0)
+
 # The force `_prefill_harmonics_forces!` computed for spacecraft `sat_idx`, or
 # `nothing` outside its window or for a model it did not compute.
 @inline function _prefilled_harmonics_force(effector, p, sat_idx::Int)
     p === nothing && return nothing
     model_id, eff_idx = p.shared_buffers.rhs_harmonics_prefill[]
+    # `objectid` of a harmonics model costs about 200 ns, paid per spacecraft per
+    # RHS call, so the scalar path (no prefill published) must not reach it.
+    _harmonics_prefill_published(model_id) || return nothing
     model_id == objectid(effector) || return nothing
     forces = p.shared_buffers.rhs_harmonics_prefill_forces[]
     return @inbounds SVector{3, Float64}(forces[1, eff_idx, sat_idx], forces[2, eff_idx, sat_idx], forces[3, eff_idx, sat_idx])

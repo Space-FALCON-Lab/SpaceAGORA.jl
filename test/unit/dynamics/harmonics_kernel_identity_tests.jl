@@ -249,8 +249,13 @@ end
     first_resolved = resolved[findfirst(e -> e isa GravitationalHarmonicsModel && e.L == 30, resolved)]
     second_resolved = resolved[findfirst(e -> e isa GravitationalHarmonicsModel && e.L == 12, resolved)]
     scalar = [SE_HKI._force_torque_without_wrench(first_resolved, u.sc[i], p, i)[1] for i in 1:10]
+    # The scalar path publishes nothing, and the per-spacecraft lookup stops at
+    # that check rather than computing `objectid` for every spacecraft.
+    published() = SE_HKI._harmonics_prefill_published(p.shared_buffers.rhs_harmonics_prefill[][1])
+    @test !published()
     @test SE_HKI._prefilled_harmonics_force(first_resolved, p, 1) === nothing   # no window yet
     @test SE_HKI._prefill_harmonics_forces!(p, t, u.sc, resolved, false)
+    @test published()
     try
         for i in 1:10
             served = SE_HKI._force_torque_without_wrench(first_resolved, u.sc[i], p, i)[1]
@@ -261,6 +266,7 @@ end
         SE_HKI._clear_harmonics_prefill!(p)
     end
     @test SE_HKI._prefilled_harmonics_force(first_resolved, p, 1) === nothing
+    @test !published()
 end
 
 # Batching gives up nothing a scalar loop would use: one batch per loop thread,

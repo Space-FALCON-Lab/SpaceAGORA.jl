@@ -2074,6 +2074,10 @@ end
 end
 
 function _prefill_harmonics_model!(model, eff_idx::Int, n_effectors::Int, p, t::Float64, sc_state, use_rhs_batch::Bool)::Bool
+    # The loop finds a prefilled force by model identity alone, so a model object
+    # listed twice (with different scopes) would hand its second entry the
+    # first entry's slot. The scalar loop serves such a model correctly.
+    _count_effectors(e -> e === model, p.args.dynamics_model.dynamic_effectors) == 1 || return false
     num_sats = length(sc_state)
     work_items = p.shared_buffers.rhs_flat_work_items[]
     length(work_items) < num_sats && resize!(work_items, num_sats)

@@ -306,6 +306,27 @@ end
     @test !published()
 end
 
+# The loop finds a prefilled force by model identity, so one model object listed
+# twice (with different scopes) is left to the scalar loop.
+@testset "a harmonics model listed twice is not prefilled" begin
+    planet = SM_HKI.Earth()
+    args = hki_configuration(planet, 12, 30, 15)
+    model = args.dynamics_model.dynamic_effectors[1]
+    effectors = (scoped(model, BoundSpacecraft((1, 2, 3, 4, 5, 6, 7, 8, 9))),
+                 scoped(model, BoundSpacecraft((10, 11, 12))))
+    twice = SM_HKI.SimConfig._with_configuration(args; dynamics_model=DynamicsModel(args.dynamics_model.spacecraft, effectors))
+    sol = SpaceAGORA.ParallelProfiles.with_forced_plan(; rhs_mode=:serial) do
+        run_simulation(twice; return_solution=true, visualization=false)
+    end
+    p, t = sol.prob.p, sol.t[end]
+    u = SE_HKI.state_view(copy(sol.u[end]), p)
+    resolved = p.args.dynamics_model.dynamic_effectors
+    @test count(e -> e isa GravitationalHarmonicsModel, resolved) == 2
+    @test resolved[1] === resolved[2]               # the premise: one object, two scopes
+    @test !SE_HKI._prefill_harmonics_forces!(p, t, u.sc, resolved, false)
+    @test !SE_HKI._harmonics_prefill_published(p.shared_buffers.rhs_harmonics_prefill[][1])
+end
+
 # One batch is taken only when a single worker does the whole prefill and the
 # spacecraft fill a vector of the host's width; a prefill split over several
 # workers is not taken. No timing and no CPU-specific constant.

@@ -87,7 +87,8 @@ function _constellation_member_outcome(member::SimulationConfiguration, run_kwar
     kwargs = Dict{Symbol, Any}(pairs(run_kwargs))
     kwargs[:return_results] = true
     sink = Ref{Any}(nothing)
-    result = Base.ScopedValues.with(SimulationEngine._LONG_TABLES_SINK => sink) do
+    result = Base.ScopedValues.with(SimulationEngine._LONG_TABLES_SINK => sink,
+                                    SimulationEngine._WIDE_TABLE_WANTED => wants_results) do
         SimulationEngine.run_simulation(member; kwargs...)
     end
     tables = sink[]
@@ -200,6 +201,11 @@ function _constellation_ensemble_result(args::SimulationConfiguration, member_co
         Union{Missing, String}[sample.success ? missing : sprint(showerror, sample.error) for sample in campaign.samples],
         Float64[sample.elapsed_s for sample in campaign.samples], row_counts, last_rows)
 
+    # A failed member is recorded in `constellation`, not thrown, so say so once.
+    failed = [sample for sample in campaign.samples if !sample.success]
+    isempty(failed) || @warn "$(length(failed)) of $(length(campaign.samples)) spacecraft solves failed; " *
+                             "see the `success` and `error` columns of `constellation`. " *
+                             "First: spacecraft $(failed[1].index): $(sprint(showerror, failed[1].error))"
     result_campaign = MonteCarloResult(campaign.samples, campaign.elapsed_s, campaign.threads;
                                        route=campaign.route, local_slots=campaign.local_slots)
     members, files = _write_constellation_results!(args, member_rows, constellation, presence)
@@ -235,8 +241,14 @@ function _run_constellation_one_solve(args::SimulationConfiguration, run_kwargs,
     end
     elapsed_s = (time_ns() - started) / 1e9
     table = outcome.spacecraft
+    # One pass over `spacecraft` for every member's row indices; a mask per member
+    # would rescan the whole table once per spacecraft.
+    member_indices = [Int[] for _ in 1:count]
+    for (i, k) in enumerate(table.spacecraft)
+        1 <= k <= count && push!(member_indices[k], i)
+    end
     members = [MonteCarloSampleResult(index=k, seed=k, success=true, elapsed_s=elapsed_s,
-        value=(value=nothing, spacecraft=table[table.spacecraft .== k, :],
+        value=(value=nothing, spacecraft=table[member_indices[k], :],
                run=outcome.run === nothing ? nothing : copy(outcome.run),
                results_directory=outcome.results_directory)) for k in 1:count]
     split_result = _constellation_ensemble_result(args, member_configs,

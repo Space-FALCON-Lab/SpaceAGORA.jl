@@ -190,7 +190,7 @@ end
     broken = SM.SimConfig._with_fields(high(3);
         initial_condition=SM.CartesianInitialCondition([NaN, 0.0, 0.0], [0.0, 7.5e3, 0.0]))
     args = configuration([low(1), high(2), broken])
-    result = quiet(() -> run_constellation_ensemble(args; merge_results=true))
+    result = @test_logs (:warn, r"1 of 3 spacecraft solves failed.*First: spacecraft 3: ") match_mode=:any run_constellation_ensemble(args; merge_results=true)
     @test result.constellation.solve == [1, 2, 3]
     @test result.constellation.success == [true, true, false]
     @test [s.success for s in result.campaign.samples] == [true, true, false]
@@ -240,6 +240,14 @@ end
         run([high(k) for k in 1:2])
         @test SC._LAST_PARK[].threads == free() - 2
         @test released()
+    end
+
+    @testset "a member of several spacecraft leaves the threads unparked" begin
+        members = [configuration([high(1), high(2)]), configuration([high(3)]), configuration([high(4)])]
+        reset()
+        result = oncaller(() -> quiet(() -> SC._run_constellation_members(members[1], members, false, nothing, (;), true; all_at_once=true)))
+        @test length(result.samples) == 3
+        @test SC._LAST_PARK[].threads == -1
     end
 
     @testset "a forced threads@w2+b1 plan parks the rest" begin

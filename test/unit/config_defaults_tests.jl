@@ -59,4 +59,26 @@ end
         @test cd_final_state(omitted) == cd_final_state(explicit)
     end
 end
+
+# The default kernel folder is found from any working directory, so a process worker
+# started elsewhere still furnishes SPICE kernels.
+@testset "default SPICE path does not depend on the working directory" begin
+    Planets = SpaceAGORA.SimulationModel.Planets
+    relative = "data/GRAMSuite.jl/GRAM Suite 2.0/SPICE"
+    packaged = joinpath(pkgdir(SpaceAGORA), relative)
+    mktempdir() do tmp
+        cd(tmp) do
+            @test Planets.default_spice_path() == packaged
+            @test Earth("") isa Planets.Earth
+            @test Mars("") isa Planets.Mars
+            mkpath(relative)
+            @test Planets.default_spice_path() == joinpath(realpath(tmp), relative)
+        end
+    end
+    # A relative path and its absolute form name one cache entry.
+    Earth("", Planets.default_spice_path())
+    entries = length(Planets._EARTH_CACHE)
+    Earth("", relpath(Planets.default_spice_path()))
+    @test length(Planets._EARTH_CACHE) == entries
+end
 end

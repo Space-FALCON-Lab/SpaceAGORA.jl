@@ -329,4 +329,9 @@ end
 
 end # testset "aerodynamic and density batching"
 
+# This file calls the RHS outside a solve, which leaves thread pools in the
+# global scope (helpers/global_pools.jl).
+include(joinpath(@__DIR__, "..", "..", "helpers", "global_pools.jl"))
+release_global_pools!()
+
 end # module

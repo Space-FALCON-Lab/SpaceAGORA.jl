@@ -267,29 +267,35 @@ end
     end
     @test SE_HKI._prefilled_harmonics_force(first_resolved, p, 1) === nothing
     @test !published()
+    # A prefill that would be split over several workers is not taken: the loop
+    # keeps the scalar kernel and nothing is published.
+    if SE_HKI._rhs_batch_workers(p) > 1
+        @test !SE_HKI._prefill_harmonics_forces!(p, t, u.sc, resolved, true)
+        @test !published()
+    end
 end
 
-# Batching gives up nothing a scalar loop would use: one batch per loop thread,
-# taken when a thread's batch fills `min_vectors` Float64 vectors of the compiled
-# target, with no timing and no CPU-specific constant.
-@testset "the harmonics prefill is taken when each worker's batch fills a vector" begin
+# One batch is taken only when a single worker does the whole prefill and the
+# spacecraft fill a vector of the host's width; a prefill split over several
+# workers is not taken. No timing and no CPU-specific constant.
+@testset "the harmonics prefill is taken for one worker with a full vector" begin
     workers = SE_HKI._harmonics_prefill_workers
-    @test workers(7, 1, 8, 1) == 0               # under one 8-lane vector
-    @test workers(8, 1, 8, 1) == 1
-    @test workers(64, 1, 8, 1) == 1              # a serial loop batches however many spacecraft
-    @test workers(8, 12, 8, 1) == 0              # 12 threads: one spacecraft each
-    @test workers(95, 12, 8, 1) == 12            # largest batch cld(95, 12) = 8
-    @test workers(84, 12, 8, 1) == 0             # largest batch 7
-    @test workers(36, 12, 4, 1) == 0             # 4-lane target: batches of 3
-    @test workers(37, 12, 4, 1) == 12            # largest batch 4
-    @test workers(15, 1, 8, 2) == 0 && workers(16, 1, 8, 2) == 1   # two vectors
-    @test workers(0, 4, 8, 1) == 0
+    @test workers(7, 1, 8) == 0                  # under one 8-lane vector
+    @test workers(8, 1, 8) == 1
+    @test workers(64, 1, 8) == 1                 # a serial loop batches however many spacecraft
+    @test workers(8, 12, 8) == 0                 # 12 threads, one spacecraft each
+    @test workers(95, 12, 8) == 0                # several workers: scalar, even at slice 8
+    @test workers(449, 64, 8) == 0
+    @test workers(36, 12, 4) == 0
+    @test workers(3, 4, 4) == 0
+    @test workers(4, 1, 4) == 1 && workers(3, 1, 4) == 0   # 4-lane target
+    @test workers(0, 4, 8) == 0 && workers(0, 1, 8) == 0
     width = SE_HKI._float64_simd_width()
     @test width in (4, 8)
     @test SE_HKI._float64_simd_width() == width   # cached
     SE_HKI._FLOAT64_SIMD_WIDTH[] = 0              # what the precompile reset leaves
     @test SE_HKI._float64_simd_width() == width
-    @test workers(width, 1) == workers(width, 1, width, SE_HKI._HARMONICS_PREFILL_MIN_VECTORS) == 1
+    @test workers(width, 1) == 1
 end
 
 # Width from CPU features: avx512f 8, avx2 4, anything else 8 (too wide only

@@ -1991,17 +1991,20 @@ end
 
 # The per-spacecraft routes (serial, satellite_batch, per_satellite_effector_reduce)
 # evaluate the harmonics model one spacecraft at a time, through the scalar
-# kernel. The batch kernel gives the same bits and runs faster once each worker's
-# batch fills a vector register: on a Ryzen 9 9900X
-# (AVX-512, 8 doubles), L50, it ran at 0.44x the scalar kernel's speed at a batch
-# of 1, 0.82x at 4, 0.99x at 7, then 1.87x at 8, 2.25x at 16 and 2.47x at 32. So
-# the harmonics of every active spacecraft are computed up front, one batch per
-# thread of the loop that would have run them, when that batch holds at least
-# `_HARMONICS_PREFILL_MIN_VECTORS` vectors of Float64; the per-spacecraft loop
-# reads its slice of the result (see `_prefilled_harmonics_force`) where it would
-# have called the scalar kernel. The batch size and the host's vector width are
-# the only inputs: nothing is timed.
-const _HARMONICS_PREFILL_MIN_VECTORS = 1
+# kernel. The batch kernel gives the same bits and runs faster once its batch
+# fills a vector register: on a Ryzen 9 9900X (AVX-512, 8 doubles), L50, it ran
+# at 0.44x the scalar kernel's speed at a batch of 1, 0.82x at 4, 0.99x at 7,
+# then 1.87x at 8, 2.25x at 16 and 2.47x at 32. So when one worker does the
+# whole prefill and there are at least as many spacecraft as vector lanes, the
+# harmonics of every active spacecraft are computed up front in one batch, and
+# the per-spacecraft loop reads its result (see `_prefilled_harmonics_force`)
+# where it would have called the scalar kernel. The batch size and the host's
+# vector width are the only inputs: nothing is timed.
+#
+# A prefill split over several workers is not taken. The gain was measured with
+# one worker (RHS time per call down 35.8% for 8 spacecraft); with 64 workers
+# and 8 spacecraft each (449 spacecraft) it was not measured to help, so that
+# case keeps the scalar loop.
 
 # Float64 lanes the batch kernel fills a vector with, from the host CPU's
 # features: avx512f 8, avx2 4, anything else (no x86 feature found, another
@@ -2038,14 +2041,11 @@ function _float64_simd_width()::Int
     return _FLOAT64_SIMD_WIDTH[] = _simd_width_from(_cpuid_has_feature)
 end
 
-# Workers for the prefill, or 0 for the scalar loop: one per loop thread, at most
-# one per spacecraft, when the largest batch (`cld(n_items, workers)`) holds
-# `min_vectors` vectors of `width` doubles.
-@inline function _harmonics_prefill_workers(n_items::Int, loop_threads::Int, width::Int=_float64_simd_width(),
-                                            min_vectors::Int=_HARMONICS_PREFILL_MIN_VECTORS)::Int
-    workers = min(loop_threads, n_items)
-    workers >= 1 || return 0
-    return cld(n_items, workers) >= min_vectors * width ? workers : 0
+# Workers for the prefill: 1 when a single loop thread would run `n_items`
+# spacecraft and they fill one vector of `width` doubles, else 0 (scalar loop).
+@inline function _harmonics_prefill_workers(n_items::Int, loop_threads::Int, width::Int=_float64_simd_width())::Int
+    min(loop_threads, n_items) == 1 && n_items >= width && return 1
+    return 0
 end
 
 # Compute the first harmonics model's force on every active spacecraft it applies
@@ -2081,8 +2081,7 @@ function _prefill_harmonics_model!(model, eff_idx::Int, n_effectors::Int, p, t::
         n_items += 1
         work_items[n_items] = sat_idx
     end
-    n_workers = _harmonics_prefill_workers(n_items, use_rhs_batch ? _rhs_batch_workers(p) : 1)
-    n_workers == 0 && return false
+    _harmonics_prefill_workers(n_items, use_rhs_batch ? _rhs_batch_workers(p) : 1) == 0 && return false
 
     forces_ref = p.shared_buffers.rhs_harmonics_prefill_forces
     if size(forces_ref[]) != (3, n_effectors, num_sats)
@@ -2090,23 +2089,8 @@ function _prefill_harmonics_model!(model, eff_idx::Int, n_effectors::Int, p, t::
     end
     forces = forces_ref[]
     lpi = _PERTURBATION_EFFECTORS._harmonics_lpi_at!(model, p, p.shared_buffers.et_start[] + t)
-    batch_size = cld(n_items, n_workers)
-    pool = _PERTURBATION_EFFECTORS._get_harmonics_batch_pool_cached!(p.shared_buffers.rhs_harmonics_batch_pool, model, n_workers, batch_size)
-    if n_workers == 1
-        _PERTURBATION_EFFECTORS._harmonics_flat_batch_kernel!(forces, eff_idx, model, sc_state, work_items, 1, n_items, lpi, pool[1])
-    else
-        # Behind one Ref: @batch hands arrays it captures to the kernel as
-        # PtrArrays, which its `Array` signature rejects (and which would be a
-        # second compiled copy of it).
-        shared = Ref((; forces, eff_idx, model, sc_state, work_items, lpi, pool, batch_size, n_items))
-        @batch minbatch=1 for w in 1:n_workers
-            c = shared[]
-            item_start = (w - 1) * c.batch_size + 1
-            item_end = min(w * c.batch_size, c.n_items)
-            _PERTURBATION_EFFECTORS._harmonics_flat_batch_kernel!(
-                c.forces, c.eff_idx, c.model, c.sc_state, c.work_items, item_start, item_end, c.lpi, c.pool[w])
-        end
-    end
+    pool = _PERTURBATION_EFFECTORS._get_harmonics_batch_pool_cached!(p.shared_buffers.rhs_harmonics_batch_pool, model, 1, n_items)
+    _PERTURBATION_EFFECTORS._harmonics_flat_batch_kernel!(forces, eff_idx, model, sc_state, work_items, 1, n_items, lpi, pool[1])
     p.shared_buffers.rhs_harmonics_prefill[] = (objectid(model), eff_idx)
     return true
 end

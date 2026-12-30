@@ -151,6 +151,17 @@ By default, failed samples are collected in `result.failed` and do not stop
 the rest of the campaign. Set `fail_fast=true` to have the runner rethrow the
 first failure instead.
 
+### Cores the process pool may use
+
+When a campaign uses worker processes, the pool may use every usable physical
+core, whatever `--threads` says: Julia's thread count sizes the coordinator, not
+the pool. The usable cores are the machine's cores less those the process's
+affinity mask or its cgroup quota excludes. A campaign that is about to use more
+cores than Julia has threads logs one line (an `@info`, silenced like any other
+log message) with the core count. To keep a campaign to fewer cores, set
+`SPACEAGORA_PERF_PROCS` to the number you want, start Julia under `taskset`, or
+run it in a cgroup with a CPU quota.
+
 ### Process-backend outer parallelism
 
 When a campaign starts the process pool, or when you want to control it

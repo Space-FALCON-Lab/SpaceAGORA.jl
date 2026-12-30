@@ -301,25 +301,4 @@ end
     @test nearest(Dict{Int, Any}(), bucket, 8) === nothing
 end
 
-@testset "seeded starts on a verdict and re-checks it after RECHECK_FIRST_USES" begin
-    tc = POL.seeded([:serial, :pool], :pool)
-    @test tc.decision === :pool
-    for _ in 1:(POL.RECHECK_FIRST_USES - 1)
-        @test POL.next_option(tc) === :pool
-    end
-    @test tc.decision === :pool
-    POL.next_option(tc)            # the re-check begins: the options are timed again
-    @test tc.decision === nothing
-end
-
-@testset "end_trial! decides on the samples the trial has" begin
-    tc = POL.TimedChoice([:serial, :pool]; samples=5)
-    for opt in (:serial, :pool), _ in 1:2
-        POL.record!(tc, opt, opt === :pool ? 0.5 : 1.0)
-    end
-    POL.end_trial!(tc)
-    @test POL.next_option(tc) === :pool     # 2 samples each, the pool wins by the margin
-    @test tc.decision === :pool
-end
-
 end

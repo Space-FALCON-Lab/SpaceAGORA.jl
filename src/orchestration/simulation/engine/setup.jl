@@ -2,6 +2,7 @@ using ..SimulationModel.FrameTransforms
 using LinearAlgebra
 using StaticArrays
 using LoopVectorization
+import InteractiveUtils
 using ComponentArrays
 using OrdinaryDiffEq
 using OrdinaryDiffEqHighOrderRK: DP8

@@ -1986,162 +1986,50 @@ end
 
 # The per-spacecraft routes (serial, satellite_batch, per_satellite_effector_reduce)
 # evaluate the harmonics model one spacecraft at a time, through the scalar
-# kernel. The batch kernel gives the same bits (harmonics_kernel_identity_tests)
-# and is faster once it has enough spacecraft to fill a vector register, but
-# slower on a few: on a Ryzen 9 9900X (AVX-512), L50, it ran at 0.44x the scalar
-# kernel's speed at a batch of 1 and 1.87x at 8. Where that break-even sits
-# depends on the CPU, the degree and how many threads the scalar loop would
-# have spread the spacecraft over, so the run decides: the harmonics of the
-# active spacecraft are computed up front by the batch kernel or left to the
-# per-spacecraft loop, whichever made the RHS call faster in a `TimedChoice`
-# over whole RHS calls (scalar is the default and batching must win by
-# `TRIAL_MARGIN`). The loop reads its spacecraft's result where it would have
-# called the scalar kernel (see `_prefilled_harmonics_force`).
-#
-# The options are the worker counts: 0 is the scalar loop, `w >= 1` the batch
-# kernel on `w` workers with `cld(n, w)` spacecraft each. Only `w` equal to the
-# loop's threads (at most one per covered spacecraft) is tried. Batching pays when
-# a worker's batch is large (the batch kernel runs below the scalar kernel's speed
-# at a batch of 1 and above it from a few spacecraft up), and the scalar loop
-# already uses every thread, so a batched arm on fewer workers trades away
-# parallelism for a larger batch and only gains where a thread holds more
-# spacecraft than the kernel needs to saturate; the arms that tried it
-# (w = 1, 2, 4 of 12 threads) ran 2-4 times slower than scalar and distorted the
-# timings of the run's other tuners (the whole-solve thread search, the spin
-# arm) during the first steps, where they decide.
-#
-# One trial per slice, `(effector index, covered spacecraft, loop threads)`: any
-# change to those inputs (a spacecraft deactivating, the whole-solve thread
-# search changing the width) is a new slice. A new slice starts on the verdict of
-# the nearest slice that has decided (the same arm, or the largest one that
-# exists, since the best arm is mostly set by the batch size), and re-checks it
-# against the other arms after `RECHECK_FIRST_USES` uses, so a width search that
-# visits many widths times each arm once per width at most, not once per visit.
-# With no verdict to inherit, the slice runs its own trial.
-#
-# A trial costs time on the arms that lose, and a short solve may not repay it:
-# each of those calls is charged (`_close_harmonics_trial!`), and the trial ends,
-# on the samples it has, once the charge exceeds what the best arm seen could still
-# save over the calls the run has left, projected from its progress. Until the
-# run has progressed there is nothing to project, and the scalar loop runs
-# untimed: the pre-solve plan sweep calls the RHS repeatedly at one time, and a
-# trial there would put its slow arms into the sweep's timings of the routes.
-# ponytail: a run whose active count changes every few steps still times each
-# count it has no neighbor for; the charge bounds it.
-const _HARMONICS_TRIAL_SAMPLES = 5
+# kernel. The batch kernel gives the same bits and runs faster once each worker's
+# batch fills the vector registers the kernel was compiled for: on a Ryzen 9 9900X
+# (AVX-512, 8 doubles), L50, it ran at 0.44x the scalar kernel's speed at a batch
+# of 1, 0.82x at 4, 0.99x at 7, then 1.87x at 8, 2.25x at 16 and 2.47x at 32. So
+# the harmonics of every active spacecraft are computed up front, one batch per
+# thread of the loop that would have run them, when that batch holds at least
+# `_HARMONICS_PREFILL_MIN_VECTORS` vectors of Float64; the per-spacecraft loop
+# reads its slice of the result (see `_prefilled_harmonics_force`) where it would
+# have called the scalar kernel. The batch size is the only input: nothing is
+# timed, and the vector width comes from the target the code was compiled for,
+# so no CPU-specific constant is typed in.
+const _HARMONICS_PREFILL_MIN_VECTORS = 1
 
-_harmonics_worker_options(max_workers::Int)::Vector{Int} = [0, max_workers]
-
-# The decided slice of this effector nearest to `(n_items, loop_threads)` in
-# log-ratio, or nothing.
-function _nearest_decided_slice(trials, eff_idx::Int, n_items::Int, loop_threads::Int)
-    best = nothing
-    best_distance = Inf
-    for (key, trial) in trials
-        (key[1] == eff_idx && trial.decision !== nothing) || continue
-        distance = abs(log(key[2] / n_items)) + abs(log(key[3] / loop_threads))
-        distance < best_distance && ((best, best_distance) = (trial, distance))
+# The loop `_harmonics_flat_batch_kernel!` vectorizes over spacecraft, as a probe.
+function _simd_probe!(a::Vector{Float64}, b::Vector{Float64})
+    @inbounds @simd ivdep for i in eachindex(a, b)
+        a[i] += 1.5 * b[i]
     end
-    return best
+    return a
 end
 
-function _harmonics_batch_trial(p, eff_idx::Int, n_items::Int, loop_threads::Int)
-    trials = p.shared_buffers.rhs_harmonics_trials
-    return get!(trials, (eff_idx, n_items, loop_threads)) do
-        PP = SimulationModel.ParallelPolicy
-        options = _harmonics_worker_options(min(loop_threads, n_items))
-        # One loop thread has its own timing (`_harmonics_pair_verdict`), per slice.
-        donor = loop_threads == 1 ? nothing : _nearest_decided_slice(trials, eff_idx, n_items, loop_threads)
-        if donor === nothing
-            PP.TimedChoice(options; samples=_HARMONICS_TRIAL_SAMPLES, warmup=1)
-        else
-            PP.seeded(options, donor.decision == 0 ? 0 : options[end];
-                      samples=_HARMONICS_TRIAL_SAMPLES, warmup=1)
-        end
-    end::SimulationModel.ParallelPolicy.TimedChoice{Int}
+# Float64 lanes LLVM vectorizes that loop to on the running process's target,
+# read from the optimized IR of the probe. `Sys.CPU_NAME` and the cpuid bits
+# describe the host and ignore `-C`, so a process (or worker) started with a
+# narrower target would be told the wrong width; the IR is what this process
+# actually compiles. Computed once, at run time and not in a `const`, so a
+# precompiled image cannot carry another target's answer.
+const _FLOAT64_SIMD_WIDTH = Ref(0)
+function _float64_simd_width()::Int
+    w = _FLOAT64_SIMD_WIDTH[]
+    w == 0 || return w
+    ir = sprint(io -> InteractiveUtils.code_llvm(io, _simd_probe!, Tuple{Vector{Float64}, Vector{Float64}}; optimize=true, debuginfo=:none))
+    w = max(1, maximum((parse(Int, m.captures[1]) for m in eachmatch(r"<(\d+) x double>", ir)); init=1))
+    return _FLOAT64_SIMD_WIDTH[] = w
 end
 
-# With one loop thread the two arms are two kernels doing the same work on the same
-# thread. Which is faster depends on the degree, the batch size and the CPU, none of
-# which changes during a solve, so the slice is timed once, with passes of both
-# kernels back to back on the same inputs, in alternating order so that neither
-# gets the warmer cache, and the verdict stands for the rest of the solve: no
-# re-check, so it cannot flip on noise. `timed_pass(option)` runs one pass of an
-# option (0 scalar, 1 batched) and returns its seconds. Rounds are added until the
-# mean gap exceeds `_HARMONICS_PAIR_CONFIDENCE` standard errors of the gaps, or
-# until the rounds cost more than the gap could repay over the calls left; a gap
-# that never separates from the noise keeps the scalar default. Batching must also
-# win by `TRIAL_MARGIN`, as in every `TimedChoice`.
-# ponytail: the multiplier is a statistical confidence level, not a machine constant.
-const _HARMONICS_PAIR_CONFIDENCE = 3.0
-const _HARMONICS_PAIR_MIN_ROUNDS = 3
-# Bound for a run whose end is unknown, where no repayment test applies.
-const _HARMONICS_PAIR_MAX_ROUNDS = 64
-
-function _harmonics_pair_verdict(timed_pass::F, remaining_calls::Float64)::Int where {F}
-    timed_pass(0); timed_pass(1)   # untimed: compile and warm
-    gaps = Float64[]
-    scalar_total = batched_total = 0.0
-    while true
-        if isodd(length(gaps) + 1)
-            scalar = timed_pass(0); batched = timed_pass(1)
-        else
-            batched = timed_pass(1); scalar = timed_pass(0)
-        end
-        push!(gaps, scalar - batched)
-        scalar_total += scalar
-        batched_total += batched
-        n = length(gaps)
-        n >= _HARMONICS_PAIR_MIN_ROUNDS || continue
-        gap = scalar_total / n - batched_total / n
-        spread = sqrt(sum(g -> (g - gap)^2, gaps) / (n - 1) / n)
-        (abs(gap) > _HARMONICS_PAIR_CONFIDENCE * spread ||
-         scalar_total + batched_total >= abs(gap) * remaining_calls ||
-         n >= _HARMONICS_PAIR_MAX_ROUNDS) && break
-    end
-    n = length(gaps)
-    gap = (scalar_total - batched_total) / n
-    separated = abs(gap) > _HARMONICS_PAIR_CONFIDENCE * sqrt(sum(g -> (g - gap)^2, gaps) / (n - 1) / n)
-    wins = separated && batched_total * (1 + SimulationModel.ParallelPolicy.TRIAL_MARGIN) <= scalar_total
-    return wins ? 1 : 0
-end
-
-# Whether `trial` has spent (`spent_s`, over its non-default arms) more than its
-# best arm could still save over `remaining_calls` calls. Judged only once every
-# live arm has half a quota of samples. The saving per call is the default's median
-# less the best other arm's, zero if none is faster.
-function _harmonics_trial_unaffordable(trial, spent_s::Float64, remaining_calls::Float64)::Bool
-    PP = SimulationModel.ParallelPolicy
-    live = [i for i in eachindex(trial.options) if !trial.dropped[i]]
-    need = cld(trial.quota, 2)
-    all(i -> length(trial.samples[i]) >= need, live) || return false
-    default_s = PP.median_of(trial, trial.options[1])
-    best_s = minimum(PP.median_of(trial, trial.options[i]) for i in live if i != 1; init=default_s)
-    return spent_s >= max(0.0, default_s - best_s) * remaining_calls
-end
-
-# Close the sample opened by `_prefill_harmonics_model!`: the whole RHS call, from
-# the choice to now, so the cost of the threads the choice occupies counts too.
-function _close_harmonics_trial!(p, now_ns::UInt64=time_ns())
-    sb = p.shared_buffers
-    trial = sb.rhs_harmonics_pending[]
-    trial === nothing && return nothing
-    PP = SimulationModel.ParallelPolicy
-    option = sb.rhs_harmonics_option[]
-    seconds = (now_ns - sb.rhs_harmonics_started_ns[]) * 1e-9
-    PP.record!(trial, option, seconds)
-    sb.rhs_harmonics_pending[] = nothing
-    default_s = PP.median_of(trial, trial.options[1])
-    key = sb.rhs_harmonics_pending_key[]
-    if option != trial.options[1]
-        # Charged against the default's median once it has one; the first
-        # calls of an arm carry its compile and pool build, which no sample does.
-        spent = get(sb.rhs_harmonics_spent_s, key, 0.0) + (isnan(default_s) ? seconds : max(0.0, seconds - default_s))
-        sb.rhs_harmonics_spent_s[key] = spent
-        trial.decision === nothing && _harmonics_trial_unaffordable(trial, spent, sb.rhs_harmonics_remaining[]) &&
-            PP.end_trial!(trial)
-    end
-    return nothing
+# Workers for the prefill, or 0 for the scalar loop: one per loop thread, at most
+# one per spacecraft, when the largest batch (`cld(n_items, workers)`) holds
+# `min_vectors` vectors of `width` doubles.
+@inline function _harmonics_prefill_workers(n_items::Int, loop_threads::Int, width::Int=_float64_simd_width(),
+                                            min_vectors::Int=_HARMONICS_PREFILL_MIN_VECTORS)::Int
+    workers = min(loop_threads, n_items)
+    workers >= 1 || return 0
+    return cld(n_items, workers) >= min_vectors * width ? workers : 0
 end
 
 # Compute the first harmonics model's force on every active spacecraft it applies
@@ -2166,28 +2054,6 @@ end
     return _prefill_harmonics_model!(model, eff_idx, n_effectors, p, t, sc_state, use_rhs_batch)
 end
 
-# One pass over the slice by `option` (0: the scalar kernel per spacecraft, 1: the
-# batch kernel on one worker), timed, its forces discarded: the pass writes into
-# scratch the real call overwrites.
-function _harmonics_timed_pass(option::Int, model, sc_state, work_items, n_items::Int, p, t::Float64,
-                               n_effectors::Int, eff_idx::Int)::Float64
-    started = time_ns()
-    if option == 0
-        for k in 1:n_items
-            i = work_items[k]
-            _PERTURBATION_EFFECTORS._harmonics_force_torque(model, sc_state[i], p, i)
-        end
-    else
-        num_sats = length(sc_state)
-        forces_ref = p.shared_buffers.rhs_harmonics_prefill_forces
-        size(forces_ref[]) != (3, n_effectors, num_sats) && (forces_ref[] = zeros(Float64, 3, n_effectors, num_sats))
-        lpi = _PERTURBATION_EFFECTORS._harmonics_lpi_at!(model, p, p.shared_buffers.et_start[] + t)
-        pool = _PERTURBATION_EFFECTORS._get_harmonics_batch_pool_cached!(p.shared_buffers.rhs_harmonics_batch_pool, model, 1, n_items)
-        _PERTURBATION_EFFECTORS._harmonics_flat_batch_kernel!(forces_ref[], eff_idx, model, sc_state, work_items, 1, n_items, lpi, pool[1])
-    end
-    return (time_ns() - started) * 1e-9
-end
-
 function _prefill_harmonics_model!(model, eff_idx::Int, n_effectors::Int, p, t::Float64, sc_state, use_rhs_batch::Bool)::Bool
     num_sats = length(sc_state)
     work_items = p.shared_buffers.rhs_flat_work_items[]
@@ -2199,33 +2065,8 @@ function _prefill_harmonics_model!(model, eff_idx::Int, n_effectors::Int, p, t::
         n_items += 1
         work_items[n_items] = sat_idx
     end
-    n_items == 0 && return false
-    loop_threads = use_rhs_batch ? _rhs_batch_workers(p) : 1
-    sb = p.shared_buffers
-    sb.rhs_harmonics_calls[] += 1
-    isnan(sb.rhs_harmonics_first_t[]) && (sb.rhs_harmonics_first_t[] = t)
-    first_t = sb.rhs_harmonics_first_t[]
-    trial = _harmonics_batch_trial(p, eff_idx, n_items, loop_threads)
-    trial.decision === nothing && !(t > first_t) && return false   # no run to project yet: scalar, untimed
-    end_t = sb.solve_segment_end_time[]
-    sb.rhs_harmonics_remaining[] = isnan(end_t) || !(t > first_t) ? Inf :
-        max(0.0, (end_t - t) / (t - first_t) * sb.rhs_harmonics_calls[])
-    if loop_threads == 1 && trial.decision === nothing
-        verdict = _harmonics_pair_verdict(sb.rhs_harmonics_remaining[]) do option
-            _harmonics_timed_pass(option, model, sc_state, work_items, n_items, p, t, n_effectors, eff_idx)
-        end
-        SimulationModel.ParallelPolicy.decide!(trial, verdict)
-    end
-    started_ns = time_ns()
-    option = SimulationModel.ParallelPolicy.next_option(trial)
-    if trial.decision === nothing   # still timing: `_close_harmonics_trial!` records this call
-        sb.rhs_harmonics_pending[] = trial
-        sb.rhs_harmonics_option[] = option
-        sb.rhs_harmonics_started_ns[] = started_ns
-        sb.rhs_harmonics_pending_key[] = (eff_idx, n_items, loop_threads)
-    end
-    option == 0 && return false
-    n_workers = option
+    n_workers = _harmonics_prefill_workers(n_items, use_rhs_batch ? _rhs_batch_workers(p) : 1)
+    n_workers == 0 && return false
 
     forces_ref = p.shared_buffers.rhs_harmonics_prefill_forces
     if size(forces_ref[]) != (3, n_effectors, num_sats)
@@ -4503,7 +4344,6 @@ function _spacecraft_dynamics_dispatch!(du::AbstractVector, u::AbstractVector, p
         end
     finally
         harmonics_prefilled && _clear_harmonics_prefill!(p)
-        _close_harmonics_trial!(p)
         if atmosphere_prefilled
             p.shared_buffers.rhs_planet_frame_prefilled[] = false
             p.shared_buffers.rhs_atmosphere_prefilled[] = false

@@ -13,8 +13,8 @@
 # (2/4/8 doubles), and a full end-to-end trajectory compared across every RHS
 # route (flat, serial, satellite_batch, per_satellite_effector_reduce) rather
 # than just the raw kernel call. The per-spacecraft routes read their harmonics
-# from the batch kernel or the scalar kernel as the run's timings choose, so
-# every route must give the same bits whichever it picks.
+# from the batch kernel once each worker's batch fills a vector, and from the
+# scalar kernel below that, so the sizes below straddle that floor too.
 module HarmonicsKernelIdentityTests
 
 using Test
@@ -193,8 +193,9 @@ function hki_run(args, mode::String)
     return (times=collect(trajectory_times(recorder)), rows=trajectory_save_data(recorder))
 end
 
-# Every route against the flat one. 33 spacecraft clears the flat route's
-# admission floor and splits over several batches.
+# Every route against the flat one. 7 spacecraft is below the batch floor of the
+# per-spacecraft routes on an 8-lane target (they stay scalar), 8 and 11 are one batch, and 33 clears
+# the flat route's admission floor and splits over several batches.
 function hki_routes_agree(args, n_sats::Int)
     flat = hki_run(args, "flat")
     @test any(row -> norm(row[:pos][1]) > 0.0, flat.rows)   # the constellation moved
@@ -262,207 +263,27 @@ end
     @test SE_HKI._prefilled_harmonics_force(first_resolved, p, 1) === nothing
 end
 
-# The choice between the batch and the scalar kernel follows the timings of the
-# run. Each RHS call is one sample; the clock is injected through the closing
-# call's `now_ns`.
-function hki_timed_prefill(p, t, u, resolved, use_batch::Bool, cost_ns::Dict{Int, Int})
-    sb = p.shared_buffers
-    served = SE_HKI._prefill_harmonics_forces!(p, t, u.sc, resolved, use_batch)
-    served && SE_HKI._clear_harmonics_prefill!(p)
-    if sb.rhs_harmonics_pending[] !== nothing   # a call still being timed
-        option = sb.rhs_harmonics_option[]
-        @test served == (option > 0)
-        SE_HKI._close_harmonics_trial!(p, sb.rhs_harmonics_started_ns[] + UInt64(cost_ns[min(option, 1)]))
-    end
-    return served
-end
-
-function hki_slice_state()
-    args = hki_configuration(SM_HKI.Earth(), 10, 20, 10)
-    sol = SpaceAGORA.ParallelProfiles.with_forced_plan(; rhs_mode=:serial) do
-        run_simulation(args; return_solution=true, visualization=false)
-    end
-    p, t = sol.prob.p, sol.t[end]
-    empty!(p.shared_buffers.rhs_harmonics_trials)
-    # The prefill stands aside while the solve's spin-barrier arm is on, and where the solve ended depends on its probing.
-    p.shared_buffers.spin_barrier_tuner.on = false
-    # A run in progress with a long way to go, so a trial is affordable.
-    p.shared_buffers.rhs_harmonics_first_t[] = t - 1.0
-    p.shared_buffers.solve_segment_end_time[] = t + 1.0e9
-    return p, t, SE_HKI.state_view(copy(sol.u[end]), p), p.args.dynamics_model.dynamic_effectors
-end
-
-@testset "the harmonics prefill follows the timings it takes" begin
-    p, t, u, resolved = hki_slice_state()
-    @test SE_HKI._rhs_batch_workers(p) > 1   # the multi-worker arm, which keeps re-checking
-    # Batching must win by the trial's margin; the first call of each option is a warm-up.
-    for (cost, expected) in ((Dict(0 => 2_000_000, 1 => 1_000_000), true),
-                             (Dict(0 => 1_000_000, 1 => 2_000_000), false),
-                             (Dict(0 => 1_000_000, 1 => 1_000_000), false))
-        empty!(p.shared_buffers.rhs_harmonics_trials)
-        for _ in 1:40
-            hki_timed_prefill(p, t, u, resolved, true, cost)
-        end
-        got = hki_timed_prefill(p, t, u, resolved, true, cost)
-        @test got == expected
-    end
-end
-
-# A slice the run has not seen starts on the verdict of the nearest slice that has
-# decided, so a width search that visits many widths does not time every arm at
-# each; the verdict is re-checked against the other arms after RECHECK_FIRST_USES.
-@testset "a new slice starts on the nearest verdict and re-checks it" begin
-    p, t, u, resolved = hki_slice_state()
-    @test SE_HKI._rhs_batch_workers(p) > 1   # the multi-worker arm, which keeps re-checking
-    fast_batch = Dict(0 => 2_000_000, 1 => 1_000_000)
-    slow_batch = Dict(0 => 1_000_000, 1 => 2_000_000)
-    for _ in 1:40
-        hki_timed_prefill(p, t, u, resolved, true, fast_batch)
-    end
-    @test hki_timed_prefill(p, t, u, resolved, true, fast_batch)
-    # One spacecraft deactivating changes the slice. The batched verdict carries
-    # over, with no timing of its own...
-    p.is_active[10] = false
-    try
-        @test hki_timed_prefill(p, t, u, resolved, true, slow_batch)
-        @test length(p.shared_buffers.rhs_harmonics_trials) == 2
-        @test p.shared_buffers.rhs_harmonics_pending[] === nothing
-        # ...until the re-check times both arms and finds batching slower here.
-        for _ in 1:100
-            hki_timed_prefill(p, t, u, resolved, true, slow_batch)
-        end
-        @test !hki_timed_prefill(p, t, u, resolved, true, slow_batch)
-    finally
-        p.is_active[10] = true
-    end
-    @test hki_timed_prefill(p, t, u, resolved, true, fast_batch)   # the first slice kept its verdict
-end
-
-# One loop thread: the arms are two kernels on the same thread, timed once per slice
-# with paired passes, and the verdict is never re-checked.
-@testset "one loop thread: a paired timing decides once and is never re-checked" begin
-    p, t, u, resolved = hki_slice_state()
-    for _ in 1:300
-        SE_HKI._prefill_harmonics_forces!(p, t, u.sc, resolved, false) && SE_HKI._clear_harmonics_prefill!(p)
-    end
-    trial = only(values(p.shared_buffers.rhs_harmonics_trials))
-    @test trial.decision in (0, 1)
-    @test trial.recheck_at == typemax(Int)
-    @test p.shared_buffers.rhs_harmonics_pending[] === nothing
-end
-
-@testset "the paired timing follows the gap, alternates order and ends" begin
-    verdict = SE_HKI._harmonics_pair_verdict
-    function passes(scalar_s, batched_s; noise=0.02, seed=1)
-        rng = Random.MersenneTwister(seed)
-        order = Int[]
-        return (option -> (push!(order, option); (option == 0 ? scalar_s : batched_s) * (1 + noise * randn(rng)))), order
-    end
-    pass, order = passes(2.0e-5, 1.0e-5)
-    @test verdict(pass, 1.0e6) == 1
-    @test order[3:4] == [0, 1] && order[5:6] == [1, 0]        # after the untimed pair, alternating
-    @test verdict(passes(1.0e-5, 2.0e-5)[1], 1.0e6) == 0
-    @test verdict(passes(1.0e-5, 1.0e-5)[1], Inf) == 0        # no gap: scalar, and it terminates
-    @test verdict(passes(1.0e-5, 0.95e-5; noise=0.001)[1], 1.0e6) == 0   # a clear gap below the margin
-    pass, order = passes(1.0e-5, 1.0e-5)
-    verdict(pass, 100.0)
-    @test length(order) < 20                                  # rounds that cannot repay stop early
-end
-
-# Before the run has progressed (the pre-solve plan sweep calls the RHS at one
-# time) the scalar loop runs and nothing is timed, so the sweep's timings of the
-# routes do not carry the trial's slow arms.
-@testset "the harmonics prefill does not time before the run has progressed" begin
-    p, t, u, resolved = hki_slice_state()
-    p.shared_buffers.rhs_harmonics_first_t[] = t
-    for _ in 1:5
-        @test !SE_HKI._prefill_harmonics_forces!(p, t, u.sc, resolved, false)
-        @test p.shared_buffers.rhs_harmonics_pending[] === nothing
-    end
-    @test SE_HKI._prefill_harmonics_forces!(p, t + 1.0, u.sc, resolved, false) ||
-          p.shared_buffers.rhs_harmonics_pending[] !== nothing
-    SE_HKI._clear_harmonics_prefill!(p)
-end
-
-# A pool is built when its arm is first handed out, not when the trial is made.
-@testset "the harmonics pool is built only for an arm that runs" begin
-    p, t, u, resolved = hki_slice_state()
-    pools = p.shared_buffers.rhs_harmonics_batch_pool
-    pools[] = nothing
-    trial = SE_HKI._harmonics_batch_trial(p, 1, 10, 1)
-    SpaceAGORA.SimulationModel.ParallelPolicy.decide!(trial, 0)
-    @test !SE_HKI._prefill_harmonics_forces!(p, t, u.sc, resolved, false)
-    @test pools[] === nothing
-    SpaceAGORA.SimulationModel.ParallelPolicy.decide!(trial, 1)
-    @test SE_HKI._prefill_harmonics_forces!(p, t, u.sc, resolved, false)
-    SE_HKI._clear_harmonics_prefill!(p)
-    @test length(pools[]) == 1
-end
-
-# A trial ends once what its losing arms cost exceeds what its best arm could
-# still save over the calls left, judged only when every arm has samples.
-@testset "the harmonics trial ends when it cannot repay what it spends" begin
-    PP = SpaceAGORA.SimulationModel.ParallelPolicy
-    unaffordable = SE_HKI._harmonics_trial_unaffordable
-    function sampled(costs...)   # one sample set per option, 4 samples each
-        trial = PP.TimedChoice([0, 1, 2]; samples=5, warmup=0)   # any three options
-        for (option, c) in zip(trial.options, costs), _ in 1:4
-            PP.record!(trial, option, c)
-        end
-        return trial
-    end
-    faster = sampled(2.0e-3, 1.0e-3, 3.0e-3)      # best arm saves 1 ms per call
-    @test !unaffordable(faster, 0.5, 1000.0)      # 1 s still to gain, 0.5 s spent
-    @test unaffordable(faster, 2.0, 1000.0)       # 1 s to gain, 2 s spent
-    @test unaffordable(faster, 0.001, 0.0)        # no calls left
-    @test unaffordable(sampled(1.0e-3, 2.0e-3, 3.0e-3), 0.001, 1.0e9)   # nothing beats the default
-    unfinished = PP.TimedChoice([0, 1, 2]; samples=5, warmup=0)
-    PP.record!(unfinished, 0, 1.0e-3)
-    @test !unaffordable(unfinished, 1.0e9, 0.0)   # an arm with no samples: not yet judged
-    # End to end: a trial whose arm only loses ends early on the samples it has.
-    p, t, u, resolved = hki_slice_state()
-    p.shared_buffers.solve_segment_end_time[] = t + 1.0   # one second of mission left
-    p.shared_buffers.rhs_harmonics_first_t[] = t - 1.0     # at one call so far, one more to go
-    slow_batch = Dict(0 => 1_000_000, 1 => 5_000_000)
-    for _ in 1:12
-        hki_timed_prefill(p, t, u, resolved, true, slow_batch)
-    end
-    trial = only(values(p.shared_buffers.rhs_harmonics_trials))
-    @test trial.decision == 0 || trial.quota < 5
-end
-
-# The arms are the scalar loop and the batch kernel on one worker per loop
-# thread (at most one per covered spacecraft).
-@testset "the harmonics trial times the scalar loop against one batch per thread" begin
-    options = SE_HKI._harmonics_worker_options
-    @test options(1) == [0, 1]
-    @test options(12) == [0, 12]
-    p, t, u, resolved = hki_slice_state()
-    @test SE_HKI._harmonics_batch_trial(p, 1, 10, 64).options == [0, 10]   # at most one worker per spacecraft
-    @test SE_HKI._harmonics_batch_trial(p, 1, 10, 4).options == [0, 4]
-end
-
-# The choice moves no result: the batch and the scalar kernel give the same bits,
-# so the forces served under either forced choice equal the scalar kernel's.
-@testset "forced batched and forced scalar serve the same bits" begin
-    p, t, u, resolved = hki_slice_state()
-    p.shared_buffers.current_time[] = t
-    model = resolved[findfirst(e -> e isa GravitationalHarmonicsModel, resolved)]
-    scalar = [SE_HKI._force_torque_without_wrench(model, u.sc[i], p, i)[1] for i in 1:10]
-    for option in (0, 1), use_batch in (false, true)
-        empty!(p.shared_buffers.rhs_harmonics_trials)
-        trial = SE_HKI._harmonics_batch_trial(p, 1, 10, use_batch ? SE_HKI._rhs_batch_workers(p) : 1)
-        SpaceAGORA.SimulationModel.ParallelPolicy.decide!(trial, option)
-        @test SE_HKI._prefill_harmonics_forces!(p, t, u.sc, resolved, use_batch) == (option > 0)
-        try
-            for i in 1:10
-                served = SE_HKI._force_torque_without_wrench(model, u.sc[i], p, i)[1]
-                @test hki_bits(served) == hki_bits(scalar[i])
-            end
-        finally
-            SE_HKI._clear_harmonics_prefill!(p)
-        end
-    end
+# Batching gives up nothing a scalar loop would use: one batch per loop thread,
+# taken when a thread's batch fills `min_vectors` Float64 vectors of the compiled
+# target, with no timing and no CPU-specific constant.
+@testset "the harmonics prefill is taken when each worker's batch fills a vector" begin
+    workers = SE_HKI._harmonics_prefill_workers
+    @test workers(7, 1, 8, 1) == 0               # under one 8-lane vector
+    @test workers(8, 1, 8, 1) == 1
+    @test workers(64, 1, 8, 1) == 1              # a serial loop batches however many spacecraft
+    @test workers(8, 12, 8, 1) == 0              # 12 threads: one spacecraft each
+    @test workers(95, 12, 8, 1) == 12            # largest batch cld(95, 12) = 8
+    @test workers(84, 12, 8, 1) == 0             # largest batch 7
+    @test workers(36, 12, 4, 1) == 0             # 4-lane target: batches of 3
+    @test workers(37, 12, 4, 1) == 12            # largest batch 4
+    @test workers(15, 1, 8, 2) == 0 && workers(16, 1, 8, 2) == 1   # two vectors
+    @test workers(0, 4, 8, 1) == 0
+    width = SE_HKI._float64_simd_width()
+    @test width in (1, 2, 4, 8, 16)
+    @test SE_HKI._float64_simd_width() == width   # cached
+    SE_HKI._FLOAT64_SIMD_WIDTH[] = 0              # what the precompile reset leaves
+    @test SE_HKI._float64_simd_width() == width
+    @test workers(width, 1) == workers(width, 1, width, SE_HKI._HARMONICS_PREFILL_MIN_VECTORS) == 1
 end
 
 # Per-spacecraft heap allocation in the RHS shows up as GC time that grows with

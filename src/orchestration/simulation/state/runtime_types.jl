@@ -612,21 +612,6 @@ export RhsEffectorDecision, RhsExecutionPlan
         # effector index they were computed for; model id 0 means none is valid.
         rhs_harmonics_prefill_forces::Base.RefValue{Array{Float64, 3}} = Ref(Array{Float64, 3}(undef, 0, 0, 0))
         rhs_harmonics_prefill::Base.RefValue{Tuple{UInt, Int}} = Ref((UInt(0), 0))
-        # The batched-or-scalar `TimedChoice` per slice, and the sample in flight
-        # (`ParallelPolicy.TimedChoice{Int}` or nothing, its option, its start).
-        rhs_harmonics_trials::Dict{NTuple{3, Int}, Any} = Dict{NTuple{3, Int}, Any}()
-        rhs_harmonics_pending::Base.RefValue{Any} = Ref{Any}(nothing)
-        rhs_harmonics_option::Base.RefValue{Int} = Ref(0)
-        rhs_harmonics_started_ns::Base.RefValue{UInt64} = Ref(UInt64(0))
-        # Seconds the trials spent on options other than the default, per slice
-        # (all calls, warm-ups included), and the run's progress for projecting
-        # the calls left: calls seen, the first time seen, the calls left at the
-        # pending sample.
-        rhs_harmonics_spent_s::Dict{NTuple{3, Int}, Float64} = Dict{NTuple{3, Int}, Float64}()
-        rhs_harmonics_pending_key::Base.RefValue{NTuple{3, Int}} = Ref((0, 0, 0))
-        rhs_harmonics_calls::Base.RefValue{Int} = Ref(0)
-        rhs_harmonics_first_t::Base.RefValue{Float64} = Ref(NaN)
-        rhs_harmonics_remaining::Base.RefValue{Float64} = Ref(Inf)
         rhs_planet_frame_prefilled::Base.RefValue{Bool} = Ref(false)
         rhs_atmosphere_prefilled::Base.RefValue{Bool} = Ref(false)
         rhs_solar_prefilled::Base.RefValue{Bool} = Ref(false)

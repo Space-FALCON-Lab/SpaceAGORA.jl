@@ -202,6 +202,8 @@ function _reset_process_local_state!()::Nothing
     SE = SimulationEngine
     @lock SE._rhs_calib_lock (SE._CALIB_MACHINE_LABEL[] = "")
     SE._SINGLE_THREAD_NOTED[] = false
+    # The vector width the precompiling process measured is not this process's.
+    SE._FLOAT64_SIMD_WIDTH[] = 0
     SE._clear_ephemeris_reuse_cache!()
     # Keyed by the planet's `objectid`, which means nothing in another process.
     PE = SimulationModel.DynamicEffectors.PerturbationEffectors

@@ -76,6 +76,18 @@ end
     end
 end
 
+@testset "a removed density callback width sweep setting warns, naming it" begin
+    RS_PR._reset_removed_warnings!()
+    names = ("SPACEAGORA_CALLBACK_WIDTH_CALIBRATE", "SPACEAGORA_CALLBACK_WIDTH_CALIBRATE_N_TIMED",
+             "SPACEAGORA_CALLBACK_WIDTH_CALIBRATE_MIN_STEPS")
+    rs_set(names...) do
+        warned = only(rs_warnings(RS_PR.warn_removed_env_once))
+        for name in names
+            @test occursin(name, warned)
+        end
+    end
+end
+
 @testset "a run ignores removed variables instead of obeying or refusing them" begin
     # R0 used to force a serial RHS; "bogus" mode values used to throw.
     RS_PR._reset_removed_warnings!()

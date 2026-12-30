@@ -82,7 +82,15 @@ end
     return forced === nothing ? :auto : forced
 end
 
-# Keeps 2-core CI runners at -t 4 from losing inner threading (PR 668).
+# A fixed choice, not a measured or hardware safety limit: it is the value the
+# policy's old minimum thread budget had by default (below it the policy turned
+# inner threading off). PR 668 capped the inner width at the physical cores
+# (4b22405d3), first letting it drop under this value; GitHub runners report 2
+# physical cores at -t 4, so suites 02 and 04 saw threading off where they
+# expect it on, and 8ced6dd86 kept the cap at or above it (df30e4014 later
+# added the one-socket cap with the same floor). Its 64-core
+# measurements cover the cap itself, not the number 4. Kept so 2-core runners
+# and laptops behave as they did; the test that fakes a 2-core topology checks it.
 const _INNER_BUDGET_CAP_FLOOR = 4
 
 # The budget the solve is running at: what the rules give, or the narrower

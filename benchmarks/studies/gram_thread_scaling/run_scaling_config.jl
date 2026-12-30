@@ -52,34 +52,6 @@ function gts_pool_env(workers::Int)
 end
 
 """
-    GTS_WIDTH_ENV
-
-Both arms are run with the density callback's automatic minimum thread budget
-lowered from its default of 16 to 1.
-
-Without it there is nothing to measure below 16 threads. The pool's width is
-`_density_callback_thread_decision(...; heavy_work=true).allotment`
-(density_callbacks/runtime.jl), and `auto_thread_min_budget(:density_callback)`
-(parallel/policy/env_config.jl) pins that decision to a single thread on any
-process with fewer than 16 threads -- so `_gram_isolated_pool_batch_eval!`
-computes `workers = 1`, fails its own `workers > 1` guard and returns false,
-and the run silently takes the locked path however `SPACEAGORA_GRAM_ISOLATED_POOL`
-is set. Verified directly on this workstation at 4 threads and 64 spacecraft:
-the decision returns `(use_threads = false, allotment = 1)`, and the locked and
-pooled arms record the same `gram_density` acquisition count to the unit.
-
-That floor exists, by its own comment, because native GRAM is serialized behind
-a process-wide lock and oversubscribing it wastes cycles fighting for that lock.
-Which makes it circular for this measurement: it is the lock that motivates the
-gate, and the pool is the thing that removes the lock. Setting it to 1 in BOTH
-arms keeps the comparison single-variable -- it is the same number in the locked
-run and the pooled run, and in the locked run it can only affect the kinematics
-pre-fill, never the GRAM evaluation, which `getDensityBatch!` performs serially
-whatever the width.
-"""
-const GTS_WIDTH_ENV = ["SPACEAGORA_DENSITY_CALLBACK_AUTO_THREAD_MIN_BUDGET" => "1"]
-
-"""
     gts_constellation(planet, n)
 
 A low-Earth constellation whose every member samples native GRAM for the whole

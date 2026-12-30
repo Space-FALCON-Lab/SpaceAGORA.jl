@@ -1987,39 +1987,50 @@ end
 # The per-spacecraft routes (serial, satellite_batch, per_satellite_effector_reduce)
 # evaluate the harmonics model one spacecraft at a time, through the scalar
 # kernel. The batch kernel gives the same bits and runs faster once each worker's
-# batch fills the vector registers the kernel was compiled for: on a Ryzen 9 9900X
+# batch fills a vector register: on a Ryzen 9 9900X
 # (AVX-512, 8 doubles), L50, it ran at 0.44x the scalar kernel's speed at a batch
 # of 1, 0.82x at 4, 0.99x at 7, then 1.87x at 8, 2.25x at 16 and 2.47x at 32. So
 # the harmonics of every active spacecraft are computed up front, one batch per
 # thread of the loop that would have run them, when that batch holds at least
 # `_HARMONICS_PREFILL_MIN_VECTORS` vectors of Float64; the per-spacecraft loop
 # reads its slice of the result (see `_prefilled_harmonics_force`) where it would
-# have called the scalar kernel. The batch size is the only input: nothing is
-# timed, and the vector width comes from the target the code was compiled for,
-# so no CPU-specific constant is typed in.
+# have called the scalar kernel. The batch size and the host's vector width are
+# the only inputs: nothing is timed.
 const _HARMONICS_PREFILL_MIN_VECTORS = 1
 
-# The loop `_harmonics_flat_batch_kernel!` vectorizes over spacecraft, as a probe.
-function _simd_probe!(a::Vector{Float64}, b::Vector{Float64})
-    @inbounds @simd ivdep for i in eachindex(a, b)
-        a[i] += 1.5 * b[i]
+# Float64 lanes the batch kernel fills a vector with, from the host CPU's
+# features: avx512f 8, avx2 4, anything else (no x86 feature found, another
+# architecture, or a lookup that fails) 8. Width 2 was never measured, and
+# batching below the width loses to the scalar kernel, so reading too wide only
+# delays batching while reading too narrow batches too early. The same holds for
+# a process started with a narrower `-C` target: the features describe the host,
+# so it batches later than it could, never earlier. `has_feature(name)` looks up
+# a CPUID feature by constant name and throws if it cannot; it is an argument so
+# a test can make it fail.
+function _simd_width_from(has_feature::F)::Int where {F}
+    try
+        has_feature(:JL_X86_avx512f) && return 8
+        has_feature(:JL_X86_avx2) && return 4
+    catch
     end
-    return a
+    return 8
 end
 
-# Float64 lanes LLVM vectorizes that loop to on the running process's target,
-# read from the optimized IR of the probe. `Sys.CPU_NAME` and the cpuid bits
-# describe the host and ignore `-C`, so a process (or worker) started with a
-# narrower target would be told the wrong width; the IR is what this process
-# actually compiles. Computed once, at run time and not in a `const`, so a
-# precompiled image cannot carry another target's answer.
+# `Base.BinaryPlatforms.CPUID` is a private Base module (Pkg selects artifacts with it).
+function _cpuid_has_feature(name::Symbol)::Bool
+    isdefined(Base.BinaryPlatforms, :CPUID) || error("Base.BinaryPlatforms.CPUID is missing")
+    C = Base.BinaryPlatforms.CPUID
+    (isdefined(C, :test_cpu_feature) && isdefined(C, name)) || error("CPUID.$name is missing")
+    return C.test_cpu_feature(getfield(C, name))
+end
+
+# Read on first use in each process, and cleared by `_reset_process_local_state!`,
+# so a precompiling host's answer never reaches the image.
 const _FLOAT64_SIMD_WIDTH = Ref(0)
 function _float64_simd_width()::Int
     w = _FLOAT64_SIMD_WIDTH[]
     w == 0 || return w
-    ir = sprint(io -> InteractiveUtils.code_llvm(io, _simd_probe!, Tuple{Vector{Float64}, Vector{Float64}}; optimize=true, debuginfo=:none))
-    w = max(1, maximum((parse(Int, m.captures[1]) for m in eachmatch(r"<(\d+) x double>", ir)); init=1))
-    return _FLOAT64_SIMD_WIDTH[] = w
+    return _FLOAT64_SIMD_WIDTH[] = _simd_width_from(_cpuid_has_feature)
 end
 
 # Workers for the prefill, or 0 for the scalar loop: one per loop thread, at most

@@ -279,11 +279,35 @@ end
     @test workers(15, 1, 8, 2) == 0 && workers(16, 1, 8, 2) == 1   # two vectors
     @test workers(0, 4, 8, 1) == 0
     width = SE_HKI._float64_simd_width()
-    @test width in (1, 2, 4, 8, 16)
+    @test width in (4, 8)
     @test SE_HKI._float64_simd_width() == width   # cached
     SE_HKI._FLOAT64_SIMD_WIDTH[] = 0              # what the precompile reset leaves
     @test SE_HKI._float64_simd_width() == width
     @test workers(width, 1) == workers(width, 1, width, SE_HKI._HARMONICS_PREFILL_MIN_VECTORS) == 1
+end
+
+# Width from CPU features: avx512f 8, avx2 4, anything else 8 (too wide only
+# delays batching), including a lookup that fails.
+@testset "the vector width comes from CPU features and falls back to 8" begin
+    from = SE_HKI._simd_width_from
+    @test from(name -> name in (:JL_X86_avx512f, :JL_X86_avx2)) == 8
+    @test from(name -> name == :JL_X86_avx2) == 4
+    @test from(name -> false) == 8
+    @test from(name -> error("lookup failed")) == 8
+    @test from(name -> name == :JL_X86_avx512f ? error("lookup failed") : true) == 8
+end
+
+# The private Base lookup the width relies on; if a Julia version moves it, this
+# fails here instead of the width silently falling back to 8.
+@testset "the private CPUID lookup exists on x86" begin
+    if Sys.ARCH in (:x86_64, :i686)
+        C = Base.BinaryPlatforms.CPUID
+        @test isdefined(C, :test_cpu_feature)
+        @test isdefined(C, :JL_X86_avx512f) && isdefined(C, :JL_X86_avx2)
+        @test SE_HKI._cpuid_has_feature(:JL_X86_avx2) isa Bool
+        @test SE_HKI._float64_simd_width() == (SE_HKI._cpuid_has_feature(:JL_X86_avx512f) ? 8 :
+                                               SE_HKI._cpuid_has_feature(:JL_X86_avx2) ? 4 : 8)
+    end
 end
 
 # Per-spacecraft heap allocation in the RHS shows up as GC time that grows with

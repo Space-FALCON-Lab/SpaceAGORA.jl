@@ -2055,7 +2055,7 @@ end
 # forces belong to this call's state. A second harmonics model, and any
 # spacecraft the model does not cover, go through the scalar kernel as before.
 function _prefill_harmonics_forces!(p, t::Float64, sc_state, dynamic_effectors::Tuple, use_rhs_batch::Bool)::Bool
-    # The spin pool holds the threads between calls; @batch would compete with it.
+    # Skipped while the spin pool is active: the prefill was not measured with it.
     _spin_barrier_active(p, _rhs_env_config(p)) && return false
     return _prefill_first_harmonics!(dynamic_effectors, 1, length(dynamic_effectors), p, t, sc_state, use_rhs_batch)
 end

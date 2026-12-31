@@ -76,7 +76,9 @@ function run_member(seed::Int, perturbed::Bool, orbits::Int, out_dir::String; ke
         df = CSV.read(csv, DataFrame)
         t = Float64.(df.time); final_t = t[end]
         ex = TV._extract_extrema_series(df, args.environment_model.planet, cfg.orbit_altitude_mode;
-                                     anchor_times_s=[a.elapsed_s for a in TV._scenario_state_anchors(cfg)])
+                                     anchor_times_s=[a.elapsed_s for a in TV._scenario_state_anchors(cfg)],
+                                     ephemerides_model=args.environment_model.ephemerides_model,
+                                     et_start=TV._run_et_start(args))
         hl_col = only(filter(c -> occursin("heat_load", c), names(df)))
         hr_col = only(filter(c -> occursin("heat_rate", c), names(df)))
         hl = Float64.(df[!, hl_col]); hr = Float64.(df[!, hr_col])

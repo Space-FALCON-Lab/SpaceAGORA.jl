@@ -81,4 +81,31 @@ end
     Earth("", relpath(Planets.default_spice_path()))
     @test length(Planets._EARTH_CACHE) == entries
 end
+# A run writes its planet's L_PI at every step, so solves that overlap in one process
+# (threads of a campaign) must not share a planet: a write through one planet must
+# not show in the planet another caller got for the same body.
+@testset "each planet constructor call owns its frame" begin
+    Planets = SpaceAGORA.SimulationModel.Planets
+    for make in (Planets.Earth, Planets.Mars, Planets.Venus, Planets.Titan, Planets.Moon)
+        first_planet = make("")
+        second_planet = make("")
+        before = copy(second_planet.L_PI)
+        first_planet.L_PI .= 7.0
+        @test second_planet.L_PI == before
+        @test make("").L_PI == before
+    end
+end
+# The gravity-harmonics model is cached per planet constants, so solves that each build
+# their own planet still share one parsed coefficient table.
+@testset "harmonics model cache is shared across planets of one body" begin
+    file = joinpath(pkgdir(SpaceAGORA), "data", "planets", "gravity", "EarthGGM05C.csv")
+    first_model = GravitationalHarmonicsModel(4, 4, file, Earth(""))
+    @test GravitationalHarmonicsModel(4, 4, file, Earth("")) === first_model
+    # A planet whose constants differ gets its own model, whatever its constants hash to.
+    other = Earth(μ=Earth("").μ * 1.001)
+    other_model = GravitationalHarmonicsModel(4, 4, file, other)
+    @test other_model !== first_model
+    @test other_model.planet.μ == other.μ
+    @test GravitationalHarmonicsModel(4, 4, file, Earth("")).planet.μ == Earth("").μ
+end
 end

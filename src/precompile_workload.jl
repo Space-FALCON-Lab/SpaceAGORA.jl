@@ -181,7 +181,7 @@ it was filled in: the machine topology (cores, affinity, cgroup quota and
 memory limit, and the `SPACEAGORA_CORE_BUDGET` / `SPACEAGORA_PHYSICAL_CORES`
 overrides read when it was filled), the RHS calibration machine label and its
 loaded store, the native-lock counters with the time their window started,
-the gravity-harmonics model cache (keyed by planet `objectid`), and whether the
+the gravity-harmonics model cache (keyed by the planet's constants), and whether the
 pass-density log variable was set.
 
 A `const` cache filled during precompilation is serialized into the pkgimage
@@ -205,7 +205,7 @@ function _reset_process_local_state!()::Nothing
     # The vector width the precompiling process measured is not this process's.
     SE._FLOAT64_SIMD_WIDTH[] = 0
     SE._clear_ephemeris_reuse_cache!()
-    # Keyed by the planet's `objectid`, which means nothing in another process.
+    # Its keys hold planet constants, which this process need not share.
     PE = SimulationModel.DynamicEffectors.PerturbationEffectors
     lock(PE._HARMONICS_MODEL_CACHE_LOCK) do
         empty!(PE._HARMONICS_MODEL_CACHE)

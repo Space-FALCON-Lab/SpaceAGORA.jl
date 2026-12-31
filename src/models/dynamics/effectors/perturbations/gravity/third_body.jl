@@ -29,7 +29,7 @@ function NBodyGravityModel(body_names::Vector{String}, primary_body_name::String
 end
 
 const _HARMONICS_MODEL_CACHE_LOCK = ReentrantLock()
-const _HARMONICS_MODEL_CACHE = Dict{Tuple{Int64, Int64, String, Symbol, Bool, Symbol, Union{Nothing, Float64}, Union{Nothing, Float64}, Bool, UInt}, Any}()
+const _HARMONICS_MODEL_CACHE = Dict{Tuple{Int64, Int64, String, Symbol, Bool, Symbol, Union{Nothing, Float64}, Union{Nothing, Float64}, Bool, Any}, Any}()
 
 # `GravitationalHarmonicsModel(L, M, coefficients_file, planet)` streams and parses the
 # whole coefficients file on every call (row-by-row CSV.Rows iteration, real I/O; some
@@ -50,7 +50,21 @@ const _HARMONICS_MODEL_CACHE = Dict{Tuple{Int64, Int64, String, Symbol, Bool, Sy
     gm_m3s2::Union{Nothing, Float64}, include_central::Bool, planet::AbstractPlanet,
 )
     return (L, M, coefficients_file, coefficient_normalization, coefficients_normalized,
-            j2_source, reference_radius_m, gm_m3s2, include_central, objectid(planet))
+            j2_source, reference_radius_m, gm_m3s2, include_central, _planet_constants(planet))
+end
+
+# The planet constructors hand every caller a planet of its own, which differs from the
+# others only in `L_PI`, a frame a run overwrites at every step and the model never reads.
+# The model is keyed by the constants it reads, not by the planet's identity, so
+# Monte Carlo samples that each build their own planet still share one parsed model.
+# The key holds the constants themselves rather than a hash of them, so two planets with
+# different constants can never be given each other's coefficients. It is built once per
+# model construction, never in a right-hand-side evaluation.
+@inline function _planet_constants(planet::T) where {T <: AbstractPlanet}
+    return (T, ntuple(fieldcount(T)) do i
+        name = fieldname(T, i)
+        (name === :L_PI || name === :topography_workspace) ? nothing : getfield(planet, i)
+    end)
 end
 
 """

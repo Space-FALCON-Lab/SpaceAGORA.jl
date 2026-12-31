@@ -100,6 +100,11 @@ end
     r_i = SVector{3, Float64}(EARTH.Rp_e + 500e3, 1.0e5, 2.0e5)
     v_i = SVector{3, Float64}(10.0, 7.6e3, 12.0)
 
+    # A planet no solve has written holds a zero frame: an error, not a zero position.
+    unset = (L_PI=zeros(3, 3), ω=EARTH.ω)
+    @test_throws ErrorException r_intor_p!(r_i, v_i, unset)
+    @test_throws ErrorException r_pintor_i(r_i, v_i, unset)
+
     r_p_legacy, v_p_legacy = r_intor_p!(r_i, v_i, EARTH)
     @test norm(r_p_legacy) ≈ norm(r_i) rtol = 1e-12
     @test r_p_legacy ≈ SVector{3, Float64}(EARTH.L_PI * r_i) rtol = 1e-12
@@ -133,11 +138,36 @@ end
     @test SVector{3, Float64}(state_mars_back[1], state_mars_back[2], state_mars_back[3]) ≈ r_i rtol = 1e-9
     @test SVector{3, Float64}(state_mars_back[4], state_mars_back[5], state_mars_back[6]) ≈ v_i rtol = 1e-9
 
-    # Moon special-case frame: MOON_PA_DE421 has no loaded frame kernel/orientation
-    # data in the vendored kernel set, so the (non-Earth) SPICE call must throw.
+    # SPICE error path: a body whose IAU_<NAME> frame can never exist must throw.
+    nowhere_nt = (name = "NoSuchBody",)
+    @test_throws SPICE.SpiceError _j2000_to_body_fixed_state(r_i, v_i, nowhere_nt, et)
+    @test_throws SPICE.SpiceError _body_fixed_to_j2000_state(r_i, v_i, nowhere_nt, et)
+
+    # Moon special-case frame (MOON_PA_DE421): whether its orientation data is loaded
+    # depends on whether an earlier test built a Moon, so accept either outcome but
+    # require the transform to round-trip when loaded and to throw when not.
     moon_nt = (name = "Moon",)
-    @test_throws SPICE.SpiceError _j2000_to_body_fixed_state(r_i, v_i, moon_nt, et)
-    @test_throws SPICE.SpiceError _body_fixed_to_j2000_state(r_i, v_i, moon_nt, et)
+    moon_loaded = try
+        pxform("J2000", SimulationModel.Planets.MOON_BODY_FIXED_FRAME[], et)
+        true
+    catch err
+        err isa SPICE.SpiceError || rethrow()
+        false
+    end
+    if moon_loaded
+        state_moon = _j2000_to_body_fixed_state(r_i, v_i, moon_nt, et)
+        state_moon_back = _body_fixed_to_j2000_state(
+            SVector{3, Float64}(state_moon[1], state_moon[2], state_moon[3]),
+            SVector{3, Float64}(state_moon[4], state_moon[5], state_moon[6]),
+            moon_nt,
+            et
+        )
+        @test SVector{3, Float64}(state_moon_back[1], state_moon_back[2], state_moon_back[3]) ≈ r_i rtol = 1e-9
+        @test SVector{3, Float64}(state_moon_back[4], state_moon_back[5], state_moon_back[6]) ≈ v_i rtol = 1e-9
+    else
+        @test_throws SPICE.SpiceError _j2000_to_body_fixed_state(r_i, v_i, moon_nt, et)
+        @test_throws SPICE.SpiceError _body_fixed_to_j2000_state(r_i, v_i, moon_nt, et)
+    end
 
     # ------------------------------------------------------------------
     # Earth fallback paths: strip kernels so ITRF93 (and then everything) fails.
@@ -452,6 +482,9 @@ end
             mars_epochs = (mars_et - 180.0, mars_et, mars_et + 180.0)
             mars_frames = [pxform("J2000", "IAU_MARS", et) for et in mars_epochs]
 
+            # Each constructor call returns a planet of its own frame, so equality is by constants.
+            same_planet(a, b) = typeof(a) === typeof(b) &&
+                all(f -> f === :L_PI || isequal(getfield(a, f), getfield(b, f)), fieldnames(typeof(a)))
             constructors = (mars=Mars, titan=Titan, moon=Moon)
             for order in ((:mars, :titan, :moon), (:titan, :mars, :moon),
                           (:moon, :titan, :mars))
@@ -463,7 +496,7 @@ end
                         # Check immediately after every constructor. A later
                         # constructor must not conceal a transient broken pool.
                         if haskey(made, :mars)
-                            @test Mars("", SPICE_PATH) === made[:mars]
+                            @test same_planet(Mars("", SPICE_PATH), made[:mars])
                             for (et, expected) in zip(mars_epochs, mars_frames)
                                 @test pxform("J2000", "IAU_MARS", et) == expected
                                 @test SimulationModel.ephemerides_frame_lpi(
@@ -472,13 +505,13 @@ end
                             end
                         end
                         if haskey(made, :titan)
-                            @test Titan("", SPICE_PATH) === made[:titan]
+                            @test same_planet(Titan("", SPICE_PATH), made[:titan])
                             for (et, expected) in zip(titan_epochs, titan_frames)
                                 @test pxform("J2000", "IAU_TITAN", et) == expected
                             end
                         end
                         if haskey(made, :moon)
-                            @test Moon("", SPICE_PATH) === made[:moon]
+                            @test same_planet(Moon("", SPICE_PATH), made[:moon])
                             for frame in ("IAU_MOON", "MOON_PA_DE421")
                                 for (et, expected) in zip(moon_epochs, moon_frames[frame])
                                     @test pxform("J2000", frame, et) == expected
@@ -502,7 +535,7 @@ end
                     @test !(abspath(pck10) in planets_owner._FURNISHED_KERNELS)
                     kernel_count = ktotal("ALL")
                     for _ in 1:3, name in (:mars, :titan, :moon)
-                        @test getproperty(constructors, name)("", SPICE_PATH) === made[name]
+                        @test same_planet(getproperty(constructors, name)("", SPICE_PATH), made[name])
                     end
                     @test ktotal("ALL") == kernel_count
                 end

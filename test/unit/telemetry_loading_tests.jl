@@ -3,6 +3,7 @@ module TelemetryLoadingTests
 using Test
 using SpaceAGORA
 using DataFrames
+using CSV
 using StaticArrays
 using LinearAlgebra
 
@@ -78,7 +79,8 @@ end
         sc1_pos_1=[rp, rp + 1e4, rp + 2e4, rp + 1e4, rp, rp + 1e4, rp + 2e4], sc1_pos_2=zeros(n), sc1_pos_3=zeros(n),
         sc1_vel_1=[-5.0, 5.0, 5.0, -5.0, -5.0, 5.0, 5.0], sc1_vel_2=fill(3.0e3, n), sc1_vel_3=zeros(n))
     vac = TV._extract_extrema_series(df, planet, :vacuum)
-    obl = TV._extract_extrema_series(df, planet, :oblate)
+    obl = TV._extract_extrema_series(df, planet, :oblate;
+        ephemerides_model=SM.SimpleEphemeridesModel(), et_start=0.0)
     @test length(obl.peri.altitude) == length(vac.peri.altitude) >= 1
     @test all(isfinite, obl.peri.altitude)
     @test obl.peri.time_s == vac.peri.time_s && obl.apo.time_s == vac.apo.time_s   # same events, altitude only differs
@@ -247,6 +249,88 @@ end
         end
         @test_throws ArgumentError TV._load_time_aligned_telemetry(_time_aligned_cfg(p; cart...), 1)
     end
+end
+
+# Regression: the planet a run was given is never written by the run (every
+# constructor call returns a planet of its own frame), so apsis altitudes taken
+# from `planet.L_PI` after the solve were computed with a zero frame and came out
+# about one planet radius low. The extractor rotates each saved row at its own epoch.
+@testset "oblate apsis altitudes after a solve on a fresh planet" begin
+    planet = SM.make_no_gram_planet(:earth)
+    rp_alt, ra_alt = 400.0e3, 1500.0e3
+    root = SM.Link(root=true, m=500.0, ref_area=12.0)
+    ic = SM.InitialCondition(ra=planet.Rp_e + ra_alt, rp=planet.Rp_e + rp_alt,
+                             i=53.0, ω=0.0, Ω=10.0, ν=0.0)
+    sc = SM.SpacecraftModel(SM.Joint[], [root], root, true, 500.0, 0.0, root.inertia, 0, 0, ic, 1)
+    ephemerides = SM.SimpleEphemeridesModel()
+    period = 2pi * sqrt(((2 * planet.Rp_e + rp_alt + ra_alt) / 2)^3 / planet.μ)
+    mktempdir() do dir
+        args = TV.make_example_config(
+            planet=planet, spacecraft=sc, mission_time=2.2 * period,
+            initial_time=SM.InitialTime(year=2020, month=1, day=1),
+            dynamic_effectors=(SM.InverseSquaredGravityModel(),), ephemerides_model=ephemerides,
+            results=true, verbose=false, results_directory=dir,
+            solver_config=SM.SolverConfig(solver_mode=:tsit5, maxiters=100_000))
+        SpaceAGORA.run_simulation(args; isolate_state=false, save_fields=TV._save_fields_for_study())
+        # The planet a scorer holds need not be the one the solve wrote: a fresh one has no frame.
+        planet = SM.make_no_gram_planet(:earth)
+        @test all(iszero, planet.L_PI)
+        df = CSV.read(joinpath(dir, "simulation_results.csv"), DataFrame)
+
+        # Geodetic and spherical altitude differ by less than the planet's ~21 km flattening.
+        ex = TV._extract_extrema_series(df, planet, :oblate;
+            ephemerides_model=ephemerides, et_start=TV._run_et_start(args))
+        ref = TV._extract_extrema_series(df, planet, :vacuum)
+        @test length(ex.peri.altitude) == length(ref.peri.altitude) >= 2
+        @test ex.peri.altitude ≈ ref.peri.altitude atol = 25.0
+        @test ex.apo.altitude ≈ ref.apo.altitude atol = 25.0
+        @test all(isapprox.(ex.peri.altitude, rp_alt * 1e-3; atol=25.0))
+        @test all(isapprox.(ex.apo.altitude, ra_alt * 1e-3; atol=25.0))
+
+        # Without a frame source the oblate altitude is an error, not a zero position.
+        @test_throws ArgumentError TV._extract_extrema_series(df, planet, :oblate)
+    end
+end
+
+# Taking the SPICE frame lock once per block of rows is a change in locking, not
+# in values: the batch must reproduce a plain per-row loop to the last bit, and a
+# long extraction must not take the lock once per row.
+@testset "frame lock is held per block of rows, with per-row values unchanged" begin
+    RS = SpaceAGORA.RuntimeServices
+    # Building the planet furnishes the Earth kernels the SPICE frame needs.
+    planet = SM.Planets.Earth("", joinpath(@__DIR__, "..", "..", "data", "GRAMSuite.jl", "GRAM Suite 2.0", "SPICE"))
+    spice = SM.SpiceEphemeridesModel()
+    et0 = 6.31e8  # early 2020, inside the kernel coverage
+    n = 3 * TV._FRAME_LOCK_BLOCK_ROWS + 7
+    E = range(0.0, 6pi; length=n)
+    a, b = 8.0e6, 7.0e6
+    df = DataFrame(time=collect(range(0.0, 3.0e4; length=n)),
+        sc1_pos_1=a .* cos.(E), sc1_pos_2=b .* sin.(E), sc1_pos_3=0.1 .* b .* sin.(E),
+        sc1_vel_1=-a .* sin.(E), sc1_vel_2=b .* cos.(E), sc1_vel_3=zeros(n))
+    pos(i) = SVector{3, Float64}(df.sc1_pos_1[i], df.sc1_pos_2[i], df.sc1_pos_3[i])
+    vel(i) = SVector{3, Float64}(df.sc1_vel_1[i], df.sc1_vel_2[i], df.sc1_vel_3[i])
+    per_row(i) = TV._telemetry_altitude_km(pos(i), vel(i), planet, :oblate;
+        ephemerides_model=spice, et=et0 + df.time[i])
+
+    RS.reset_native_lock_stats!()
+    plain = [per_row(i) for i in 1:n]
+    @test RS.native_lock_stats_snapshot().sites.spice_frame.acquisitions == n
+
+    RS.reset_native_lock_stats!()
+    batched = Vector{Float64}(undef, n)
+    TV._foreach_row_under_frame_lock(i -> batched[i] = per_row(i), 1:n, spice)
+    @test RS.native_lock_stats_snapshot().sites.spice_frame.acquisitions == cld(n, TV._FRAME_LOCK_BLOCK_ROWS)
+    @test batched == plain  # bitwise, not approximate
+
+    # The extractor needs altitudes only at rows next to a sign change of the
+    # radial velocity, and takes them at the same values as the per-row loop.
+    RS.reset_native_lock_stats!()
+    ex = TV._extract_extrema_series(df, planet, :oblate; ephemerides_model=spice, et_start=et0)
+    @test RS.native_lock_stats_snapshot().sites.spice_frame.acquisitions < n
+    rdot = [dot(pos(i), vel(i)) / norm(pos(i)) for i in 1:n]
+    i = findfirst(k -> rdot[k] < 0 && rdot[k + 1] >= 0, 1:(n - 1))
+    w = abs(rdot[i]) / (abs(rdot[i]) + abs(rdot[i + 1]))
+    @test ex.peri.altitude[1] == (1.0 - w) * plain[i] + w * plain[i + 1]
 end
 
 end

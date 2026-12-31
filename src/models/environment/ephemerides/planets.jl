@@ -560,10 +560,20 @@ module Planets
     # which build a fresh mission config (and therefore a fresh planet) per trial, all
     # serialized on the same global lock when run multi-threaded.
     #
-    # NOTE: this assumes the returned planet is never mutated after construction. If
+    # NOTE: this assumes the cached planet is never mutated after construction (callers get
+    # copies that own their `L_PI`, below). If
     # `TopographyHarmonicsWorkspace!` is ever wired back up for a real caller, this cache
     # needs revisiting — every consumer of a given key would be sharing one mutable
     # workspace.
+    # A run writes its planet's `L_PI` at every accepted step (the planet-frame
+    # callback) and later code reads it, so two runs that share one planet
+    # corrupt each other's frame when they overlap, as threads of one process do.
+    # Every call therefore returns a planet of its own that shares everything
+    # with the cached one except `L_PI`; the cached planet itself is never handed out.
+    function _planet_with_own_frame(planet::T) where {T}
+        return T(ntuple(i -> fieldname(T, i) === :L_PI ? copy(getfield(planet, i)) : getfield(planet, i), fieldcount(T))...)
+    end
+
     const _EARTH_CACHE = Dict{Tuple{String, String}, Earth}()
     const _MARS_CACHE  = Dict{Tuple{String, String}, Mars}()
     const _VENUS_CACHE = Dict{Tuple{String, String}, Venus}()
@@ -578,7 +588,7 @@ module Planets
             _check_pck_override_policy!(spice_path)
             if haskey(_EARTH_CACHE, key)
                 _furnsh_pck_overrides(spice_path)
-                return _EARTH_CACHE[key]
+                return _planet_with_own_frame(_EARTH_CACHE[key])
             end
             _furnsh_required(spice_path, "pck/pck00011.tpc")
             _furnsh_required(spice_path, "lsk/naif0012.tls")
@@ -604,7 +614,7 @@ module Planets
             earth = Earth(; μ=_gm_or_fallback("Earth"))
             # TopographyHarmonicsWorkspace!(topo_harmonics_file, earth)
             _EARTH_CACHE[key] = earth
-            return earth
+            return _planet_with_own_frame(earth)
         end
     end
 
@@ -614,7 +624,7 @@ module Planets
             _check_pck_override_policy!(spice_path)
             if haskey(_MARS_CACHE, key)
                 _furnsh_pck_overrides(spice_path)
-                return _MARS_CACHE[key]
+                return _planet_with_own_frame(_MARS_CACHE[key])
             end
             _furnsh_mars_pck(spice_path)
             _furnsh_required(spice_path, "lsk/naif0012.tls")
@@ -625,7 +635,7 @@ module Planets
             mars = Mars(; _spice_backed_planet_kwargs("Mars")...)
             # TopographyHarmonicsWorkspace!(topo_harmonics_file, mars)
             _MARS_CACHE[key] = mars
-            return mars
+            return _planet_with_own_frame(mars)
         end
     end
 
@@ -635,7 +645,7 @@ module Planets
             _check_pck_override_policy!(spice_path)
             if haskey(_VENUS_CACHE, key)
                 _furnsh_pck_overrides(spice_path)
-                return _VENUS_CACHE[key]
+                return _planet_with_own_frame(_VENUS_CACHE[key])
             end
             _furnsh_required(spice_path, "pck/pck00011.tpc")
             _furnsh_required(spice_path, "lsk/naif0012.tls")
@@ -645,7 +655,7 @@ module Planets
             venus = Venus(; _spice_backed_planet_kwargs("Venus")...)
             # TopographyHarmonicsWorkspace!(topo_harmonics_file, venus)
             _VENUS_CACHE[key] = venus
-            return venus
+            return _planet_with_own_frame(venus)
         end
     end
 
@@ -655,7 +665,7 @@ module Planets
             _check_pck_override_policy!(spice_path)
             if haskey(_TITAN_CACHE, key)
                 _furnsh_pck_overrides(spice_path)
-                return _TITAN_CACHE[key]
+                return _planet_with_own_frame(_TITAN_CACHE[key])
             end
             # Share the modern PCK used by the other planet constructors. Loading
             # 00010 after 00011 partially overwrites Mars's nutation/precession
@@ -669,7 +679,7 @@ module Planets
             titan = Titan(; _spice_backed_planet_kwargs("Titan")...)
             # TopographyHarmonicsWorkspace!(topo_harmonics_file, titan)
             _TITAN_CACHE[key] = titan
-            return titan
+            return _planet_with_own_frame(titan)
         end
     end
 
@@ -727,7 +737,7 @@ module Planets
             _check_pck_override_policy!(spice_path)
             if haskey(_MOON_CACHE, key)
                 _furnsh_pck_overrides(spice_path)
-                return _MOON_CACHE[key]
+                return _planet_with_own_frame(_MOON_CACHE[key])
             end
             _furnsh_required(spice_path, "pck/pck00011.tpc")
             _furnsh_required(spice_path, "lsk/naif0012.tls")
@@ -737,7 +747,7 @@ module Planets
             _furnsh_pck_overrides(spice_path)
             moon = Moon(; _spice_backed_planet_kwargs("Moon")...)
             _MOON_CACHE[key] = moon
-            return moon
+            return _planet_with_own_frame(moon)
         end
     end
 

@@ -107,19 +107,55 @@ end
                                        "SPACEAGORA_GRAM_EPHEMERIS_TABLE" => "maybe")
 end
 
-@testset "table spacing follows the measured error" begin
+# A campaign that disperses the epoch runs samples with different start epochs side by
+# side; each keeps its table, so alternating between them must not rebuild anything.
+@testset "sampled epoch table: one table per start epoch, cleared with the cache" begin
     SpaceAGORA.TelemetryVerification._planet_from_name("earth")
-    start = SM.InitialTime(year=2020, month=1, day=1, hour=0, minute=0, second=0.0)
-    initial = EM.GRAMAtmosphereModel(planet_name="earth", initial_time=start).core.initial_time
     EXT = Base.get_extension(SpaceAGORA, :SpaceAGORAGRAMSuiteExt)
-    et0 = EXT._gram_et0(EXT._gram_utc_string(initial))
-    step(target) = lock(() -> EXT._gram_table_step("EARTH", et0; target_rel=target), SpaceAGORA.RuntimeServices.SPICE_LOCK)
-    @test step(1.0e-12) in EXT._GRAM_TABLE_SPAN_S ./ EXT._GRAM_TABLE_SPLITS
-    @test step(1.0e-3) == EXT._GRAM_TABLE_SPAN_S                 # a loose target keeps the coarsest spacing
-    # A target below CSPICE's own noise cannot be met by finer nodes; the rule stops where
-    # halving no longer helps instead of falling to the finest spacing.
-    @test step(1.0e-30) >= step(1.0e-12) / 2^6
-    @test step(1.0e-12) == step(1.0e-12)                          # deterministic: processes agree on the table
+    hook = GRAMSuite._GRAM_EPHEMERIS_STATE_FN[]
+    initial_at(minute) = EM.GRAMAtmosphereModel(planet_name="earth",
+        initial_time=SM.InitialTime(year=2020, month=1, day=1, hour=0, minute=minute, second=0.0)).core.initial_time
+    a, b = initial_at(0), initial_at(8)
+    times = (100.0, 1900.0)                      # two spans
+    run(start, t) = hook("earth", start, t, 10.0, 20.0)
+    tables() = EXT._GRAM_TABLE_SLOTS["EARTH"].set.tables
+
+    EXT.clear_gram_ephemeris_cache!()
+    @test isempty(tables())                      # the cleared tables are dropped
+    alone_a = [run(a, t) for t in times]
+    EXT.clear_gram_ephemeris_cache!()
+    alone_b = [run(b, t) for t in times]
+    @test !isempty(tables())                     # a query builds a table
+    EXT.clear_gram_ephemeris_cache!()
+    @test isempty(tables())
+
+    for t in times, s in (a, b); run(s, t); end  # build both spans of both starts
+    @test !takes_spice_lock(() -> for _ in 1:4, t in times, s in (a, b); run(s, t + 1.0); end)
+    @test [run(a, t) for t in times] == alone_a
+    @test [run(b, t) for t in times] == alone_b
+end
+
+# A start epoch whose table would miss the error target takes the exact path, whichever
+# sample asks first: the choice is made once per start epoch and stored in its table.
+@testset "start epoch that misses the table's error target uses the exact path" begin
+    SpaceAGORA.TelemetryVerification._planet_from_name("earth")
+    EXT = Base.get_extension(SpaceAGORA, :SpaceAGORAGRAMSuiteExt)
+    hook = GRAMSuite._GRAM_EPHEMERIS_STATE_FN[]
+    initial_at(minute) = EM.GRAMAtmosphereModel(planet_name="earth",
+        initial_time=SM.InitialTime(year=2020, month=1, day=1, hour=0, minute=minute, second=0.0)).core.initial_time
+    exact(initial, t) = withenv("SPACEAGORA_GRAM_EPHEMERIS_TABLE" => "off", "SPACEAGORA_GRAM_EPHEMERIS_CACHE" => "off") do
+        hook("earth", initial, t, 10.0, 20.0)
+    end
+    EXT.clear_gram_ephemeris_cache!()
+    @test EXT._gram_table_ephemeris("EARTH", initial_at(3), 100.0) !== nothing
+    missed = initial_at(11)
+    @test EXT._gram_table_ephemeris("EARTH", missed, 100.0; target_rel=1.0e-30) === nothing
+    for t in (100.0, 777.7, 5400.5)              # later queries with the default target stay on the exact path
+        @test hook("earth", missed, t, 10.0, 20.0) == exact(missed, t)
+    end
+    SpaceAGORA.TelemetryVerification._planet_from_name("mars")
+    @test EXT._gram_table_ephemeris("MARS", missed, 100.0) !== nothing   # a planet in the table set
+    @test EXT._gram_table_ephemeris("JUPITER", missed, 100.0) === nothing # a planet outside it
 end
 
 # The hook leaves oneWayLightTime at 0 instead of calling SPICE's ltime. GRAM skips its own

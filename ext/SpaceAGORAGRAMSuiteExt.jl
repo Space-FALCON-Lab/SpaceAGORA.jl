@@ -312,7 +312,7 @@ end
 """
     clear_gram_ephemeris_cache!()
 
-Drop the cached epoch-level ephemeris and start-epoch lookups. Managed
+Drop the cached epoch-level ephemeris, start-epoch lookups and sampled ephemeris tables. Managed
 planet kernel changes invalidate them automatically. Call this after changing
 kernels directly through SPICE rather than the planet constructors.
 """
@@ -322,6 +322,9 @@ function clear_gram_ephemeris_cache!()
         empty!(_GRAM_ET0_CACHE)
         for slot in values(_GRAM_EPOCH_SLOTS)
             @atomic slot.entry = nothing
+        end
+        for slot in values(_GRAM_TABLE_SLOTS)
+            @atomic slot.set = _empty_gram_table_set()
         end
         _GRAM_EPHEM_GENERATION[] = SpaceAGORA.SimulationModel.Planets._SPICE_KERNEL_POOL_GENERATION[]
     end
@@ -391,40 +394,50 @@ end
 # Runge-Kutta stage is a new epoch, so the one-entry cache above misses on almost
 # every call of an independent sample and the miss runs three CSPICE calls under
 # the process-wide SPICE lock (about 15 us per call, held ~40% of a six-thread
-# solve). The quantities vary slowly: the table samples them from CSPICE once
-# at a spacing chosen from the quantities' own fourth differences
-# (`_gram_table_step`), for the whole process, and the lookup interpolates with a
-# cubic, so samples that share a start epoch also share the table and a lookup
-# takes no lock. The values are NOT bit-identical to the exact CSPICE ones (they
-# differ by the interpolation error, about 1e-10 deg, CSPICE's own noise level);
-# SPACEAGORA_GRAM_EPHEMERIS_TABLE=off restores the exact path.
+# solve). The quantities vary slowly: a table samples them from CSPICE every
+# `_GRAM_TABLE_SPAN_S` and the lookup interpolates with a cubic, taking no lock once
+# its span is built. There is one table per planet and start epoch. The values are NOT
+# bit-identical to the exact CSPICE ones: against them the largest differences measured
+# were 1.8e-9 deg (Earth) and 1.3e-9 deg (Mars) in subsolar longitude, starts 2001 to 2031, and
+# 2e-10 deg in the other quantities. The longitude error is CSPICE's own: its subsolar
+# longitude is quantized by the rounding of the epoch (adjacent doubles near 2031 differ
+# by 8e-10 deg, near 2001 by 1.6e-10 deg). A start epoch whose fourth-
+# difference estimate misses the target uses the exact path, as does
+# SPACEAGORA_GRAM_EPHEMERIS_TABLE=off.
 # ---------------------------------------------------------------------------
 
-const _GRAM_TABLE_SPAN_S = 1800.0
-# Node spacings tried, coarsest first: the span split into this many intervals.
-const _GRAM_TABLE_SPLITS = (1, 2, 4, 8, 15, 30, 60)
+const _GRAM_TABLE_SPAN_S = 1800.0   # node spacing, and the span a chunk covers
 const _GRAM_TABLE_TARGET_REL = 1.0e-12
+# The planets whose table error was measured against CSPICE; the others take the exact path.
+const _GRAM_TABLE_PLANETS = ("EARTH", "MARS", "VENUS")
 
-# Nodes of one span, with the two nodes before it and two after it, so every query
-# in the span has the four-node window around it. Angles are unwrapped.
+# The four nodes around one span, at -1, 0, 1 and 2 spans from its start. Angles are unwrapped.
 struct _GramTableChunk
     longitude_sun::Vector{Float64}
     subsolar_lat::Vector{Float64}
     subsolar_lon::Vector{Float64}
     radius_au::Vector{Float64}
 end
+# `usable` depends on the start epoch alone, so every route and process agrees on the path.
 mutable struct _GramTable
-    const generation::UInt
-    const start::NTuple{6, Float64}
     const et0::Float64
-    const step_s::Float64
+    const usable::Bool
     @atomic chunks::Dict{Int, _GramTableChunk}
 end
-mutable struct _GramTableSlot
-    @atomic table::Union{Nothing, _GramTable}
+# The tables of one planet under one kernel generation, keyed by start epoch. Replaced whole
+# (copy on write) under the SPICE lock, so readers need no lock; a new generation starts empty.
+struct _GramTableSet
+    generation::UInt
+    tables::Dict{NTuple{6, Float64}, _GramTable}
 end
+mutable struct _GramTableSlot
+    @atomic set::_GramTableSet
+end
+# Bound on start epochs per planet; reaching it drops the set, and rebuilt tables give the same values.
+const _GRAM_TABLE_MAX_STARTS = 4096
+_empty_gram_table_set() = _GramTableSet(UInt(0), Dict{NTuple{6, Float64}, _GramTable}())
 const _GRAM_TABLE_SLOTS = Dict{String, _GramTableSlot}(
-    name => _GramTableSlot(nothing) for name in keys(_GRAM_SECONDS_PER_SOL)
+    name => _GramTableSlot(_empty_gram_table_set()) for name in _GRAM_TABLE_PLANETS
 )
 
 @inline function _gram_ephemeris_table_enabled()::Bool
@@ -443,69 +456,59 @@ function _unwrap_degrees(values::Vector{Float64})::Vector{Float64}
     return values
 end
 
-# Worst error estimate of the cubic interpolation over `target` at node spacing `step_s`,
-# from the fourth difference of five exact nodes around `et`: the cubic's error between
-# the middle nodes is at most 3/128 times the fourth difference. Angles are compared
-# with `target_rel * 360` degrees, the radius with `target_rel` of its own value.
-function _gram_table_error_ratio(naif_name::String, et::Float64, step_s::Float64, target_rel::Float64)::Float64
-    v = [_gram_body_ephemeris_uncached(naif_name, et + (i - 3) * step_s) for i in 1:5]
-    d4(q) = abs(q[1] - 4q[2] + 6q[3] - 4q[4] + q[5])
-    angles = (_unwrap_degrees([x[1] for x in v]), [x[2] for x in v], _unwrap_degrees([x[3] for x in v]))
-    ratio = maximum(3 / 128 * d4(q) / (target_rel * 360.0) for q in angles)
+# Whether the cubic over `_GRAM_TABLE_SPAN_S` nodes meets `target_rel` at `et`, estimated
+# from the fourth difference of five exact nodes: the cubic's error between the middle
+# nodes is at most 3/128 times it. Angles are compared with `target_rel * 360` degrees,
+# the radius with `target_rel` of its own value. An estimate at the start epoch, not a
+# bound at every later epoch. Run under the SPICE lock.
+function _gram_table_usable(naif_name::String, et::Float64; target_rel::Float64=_GRAM_TABLE_TARGET_REL)::Bool
+    v = [_gram_body_ephemeris_uncached(naif_name, et + (i - 3) * _GRAM_TABLE_SPAN_S) for i in 1:5]
+    d4(q) = 3 / 128 * abs(q[1] - 4q[2] + 6q[3] - 4q[4] + q[5])
     radius = [x[4] for x in v]
-    return max(ratio, 3 / 128 * d4(radius) / (target_rel * abs(radius[3])))
-end
-
-# The coarsest node spacing whose error estimate meets the target, or the coarsest one
-# beyond which halving the spacing no longer cuts the estimate in half, which means the
-# estimate is CSPICE's own evaluation noise and finer nodes buy nothing. Taken at the
-# start epoch so every process of a campaign builds the same table; the quantities are
-# periodic and their derivatives do not drift over a mission. Run under the SPICE lock.
-function _gram_table_step(naif_name::String, et0::Float64; target_rel::Float64=_GRAM_TABLE_TARGET_REL)::Float64
-    previous = Inf
-    for (i, splits) in enumerate(_GRAM_TABLE_SPLITS)
-        step_s = _GRAM_TABLE_SPAN_S / splits
-        ratio = _gram_table_error_ratio(naif_name, et0, step_s, target_rel)
-        ratio <= 1.0 && return step_s
-        i > 1 && ratio > previous / 2 && return _GRAM_TABLE_SPAN_S / _GRAM_TABLE_SPLITS[i - 1]
-        previous = ratio
-    end
-    return _GRAM_TABLE_SPAN_S / last(_GRAM_TABLE_SPLITS)
+    return d4(radius) <= target_rel * abs(radius[3]) &&
+        all(d4(q) <= target_rel * 360.0 for q in
+            (_unwrap_degrees([x[1] for x in v]), [x[2] for x in v], _unwrap_degrees([x[3] for x in v])))
 end
 
 # Computed under the SPICE lock; the chunk is immutable once published.
-function _gram_table_chunk(naif_name::String, et0::Float64, step_s::Float64, k::Int)::_GramTableChunk
-    n = round(Int, _GRAM_TABLE_SPAN_S / step_s) + 5
-    first_t = k * _GRAM_TABLE_SPAN_S - 2 * step_s
-    ls = Vector{Float64}(undef, n)
-    lat = similar(ls); lon = similar(ls); rad = similar(ls)
-    for i in 1:n
-        v = _gram_body_ephemeris_uncached(naif_name, et0 + first_t + (i - 1) * step_s)
-        ls[i], lat[i], lon[i], rad[i] = v[1], v[2], v[3], v[4]
-    end
-    return _GramTableChunk(_unwrap_degrees(ls), lat, _unwrap_degrees(lon), rad)
+function _gram_table_chunk(naif_name::String, et0::Float64, k::Int)::_GramTableChunk
+    nodes = [_gram_body_ephemeris_uncached(naif_name, et0 + (k + i) * _GRAM_TABLE_SPAN_S) for i in -1:2]
+    return _GramTableChunk(_unwrap_degrees([v[1] for v in nodes]), [v[2] for v in nodes],
+                           _unwrap_degrees([v[3] for v in nodes]), [v[4] for v in nodes])
 end
 
-@inline function _lagrange4_uniform(v::Vector{Float64}, j::Int, s::Float64)::Float64
-    # Nodes j..j+3 sit at -1, 0, 1, 2; the query is at s in [0, 1) after node j+1.
-    return (-s * (s - 1.0) * (s - 2.0) * v[j] / 6.0 +
-            (s + 1.0) * (s - 1.0) * (s - 2.0) * v[j + 1] / 2.0 -
-            (s + 1.0) * s * (s - 2.0) * v[j + 2] / 2.0 +
-            (s + 1.0) * s * (s - 1.0) * v[j + 3] / 6.0)
+@inline function _lagrange4_uniform(v::Vector{Float64}, s::Float64)::Float64
+    # Nodes 1..4 sit at -1, 0, 1, 2; the query is at s in [0, 1).
+    return (-s * (s - 1.0) * (s - 2.0) * v[1] / 6.0 +
+            (s + 1.0) * (s - 1.0) * (s - 2.0) * v[2] / 2.0 -
+            (s + 1.0) * s * (s - 2.0) * v[3] / 2.0 +
+            (s + 1.0) * s * (s - 1.0) * v[4] / 6.0)
 end
 
-function _gram_table_ephemeris(naif_name::String, initial_time, el_time::Float64)::NTuple{6, Float64}
+# The table's answer, or `nothing` when this start epoch's table is not accurate enough.
+function _gram_table_ephemeris(naif_name::String, initial_time, el_time::Float64;
+                               target_rel::Float64=_GRAM_TABLE_TARGET_REL)
+    (slot = get(_GRAM_TABLE_SLOTS, naif_name, nothing)) === nothing && return nothing
     start = (Float64(initial_time.year), Float64(initial_time.month), Float64(initial_time.day),
         Float64(initial_time.hour), Float64(initial_time.minute), Float64(initial_time.second))
-    slot = _GRAM_TABLE_SLOTS[naif_name]
     generation = SpaceAGORA.SimulationModel.Planets._SPICE_KERNEL_POOL_GENERATION[]
-    table = @atomic :acquire slot.table
-    if table === nothing || table.generation != generation || table.start !== start
+    set = @atomic :acquire slot.set
+    table = set.generation == generation ? get(set.tables, start, nothing) : nothing
+    if table === nothing
         et0 = _gram_et0(_gram_utc_string(initial_time))
-        step_s = lock(() -> _gram_table_step(naif_name, et0), _tl(:spice_ephemeris))
-        table = _GramTable(generation, start, et0, step_s, Dict{Int, _GramTableChunk}())
-        @atomic :release slot.table = table
+        lock(_tl(:spice_ephemeris)) do
+            current = @atomic :acquire slot.set
+            tables = current.generation == generation ? current.tables : empty(current.tables)
+            table = get(tables, start, nothing)
+            if table === nothing
+                table = _GramTable(et0, _gram_table_usable(naif_name, et0; target_rel), Dict{Int, _GramTableChunk}())
+                grown = length(tables) >= _GRAM_TABLE_MAX_STARTS ? empty(tables) : copy(tables)
+                grown[start] = table
+                @atomic :release slot.set = _GramTableSet(generation, grown)
+            end
+        end
     end
+    table.usable || return nothing
     k = floor(Int, el_time / _GRAM_TABLE_SPAN_S)
     chunk = get(@atomic(:acquire, table.chunks), k, nothing)
     if chunk === nothing
@@ -513,23 +516,18 @@ function _gram_table_ephemeris(naif_name::String, initial_time, el_time::Float64
             current = @atomic :acquire table.chunks
             chunk = get(current, k, nothing)
             if chunk === nothing
-                chunk = _gram_table_chunk(naif_name, table.et0, table.step_s, k)
+                chunk = _gram_table_chunk(naif_name, table.et0, k)
                 grown = copy(current)
                 grown[k] = chunk
                 @atomic :release table.chunks = grown
             end
         end
     end
-    # Node i sits at k*SPAN + (i - 3)*step, so the query lies between nodes m+3 and m+4
-    # and the window starts one node before that.
-    x = (el_time - k * _GRAM_TABLE_SPAN_S) / table.step_s
-    m = clamp(floor(Int, x), 0, length(chunk.longitude_sun) - 6)
-    j = m + 2
-    u = x - m
-    ls = mod(_lagrange4_uniform(chunk.longitude_sun, j, u), 360.0)
-    lat = _lagrange4_uniform(chunk.subsolar_lat, j, u)
-    lon = mod(_lagrange4_uniform(chunk.subsolar_lon, j, u), 360.0)
-    rad = _lagrange4_uniform(chunk.radius_au, j, u)
+    u = el_time / _GRAM_TABLE_SPAN_S - k
+    ls = mod(_lagrange4_uniform(chunk.longitude_sun, u), 360.0)
+    lat = _lagrange4_uniform(chunk.subsolar_lat, u)
+    lon = mod(_lagrange4_uniform(chunk.subsolar_lon, u), 360.0)
+    rad = _lagrange4_uniform(chunk.radius_au, u)
     return (ls, lat, lon, rad, 0.0, _GRAM_SECONDS_PER_SOL[naif_name])
 end
 
@@ -538,7 +536,8 @@ end
 # is answered without a lock.
 function _gram_epoch_ephemeris(naif_name::String, initial_time, el_time::Float64)::NTuple{6, Float64}
     if isfinite(el_time) && 0.0 <= el_time < 1.0e9 && _gram_ephemeris_table_enabled()
-        return _gram_table_ephemeris(naif_name, initial_time, el_time)
+        values = _gram_table_ephemeris(naif_name, initial_time, el_time)
+        values === nothing || return values
     end
     if _gram_ephemeris_cache_enabled()
         # Keyed by value, not by the InitialTime object: callers hand over either

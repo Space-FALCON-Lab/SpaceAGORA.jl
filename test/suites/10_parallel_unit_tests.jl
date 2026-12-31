@@ -10,7 +10,7 @@
         "contention_inputs_tests.jl",
         "cost_robust_timing_tests.jl",
         "flat_queue_predicates_tests.jl",
-        "lock_width_cap_tests.jl",
+        "solve_budget_clamp_tests.jl",
         "mixed_dispatch_tests.jl",
         "native_lock_stats_tests.jl",
         "nested_inner_threading_tests.jl",

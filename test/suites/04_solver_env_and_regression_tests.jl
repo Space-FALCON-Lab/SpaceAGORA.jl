@@ -60,12 +60,6 @@
     withenv("SPACEAGORA_EFFECTOR_MAX_THREADS" => "oops") do
         @test_throws ArgumentError _effector_max_threads()
     end
-    withenv("SPACEAGORA_EFFECTOR_LONG_MISSION_THRESHOLD_S" => "10.0") do
-        @test _effector_long_mission_threshold_s() == 10.0
-    end
-    withenv("SPACEAGORA_EFFECTOR_LONG_MISSION_THRESHOLD_S" => "0.0") do
-        @test_throws ArgumentError _effector_long_mission_threshold_s()
-    end
     withenv("SPACEAGORA_EFFECTOR_COST_NS_PER_ITEM_DEFAULT" => "12345.0") do
         @test _effector_cost_ns_per_item_default() == 12345.0
     end
@@ -1037,9 +1031,6 @@
     end
     withenv("SPACEAGORA_EPHEMERIS_CACHE_REUSE_MAX_ENTRIES" => "-1") do
         @test_throws ArgumentError _ephemeris_reuse_max_entries()
-    end
-    withenv("SPACEAGORA_EFFECTOR_LONG_ORBIT_THRESHOLD" => "9") do
-        @test _effector_long_orbit_threshold() == 9
     end
     @test _has_active_srp_effector((SolarRadiationPressureModel(1.2, 10.0),))
     @test _has_active_srp_effector((SolarRadiationPressureModel(1.2, 10.0; direct=false, albedo=true),))

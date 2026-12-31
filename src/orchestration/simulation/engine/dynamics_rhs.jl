@@ -1270,104 +1270,17 @@ const _RHS_REDUCTION_SERIAL_FLOOR = 1_000_000_000
     return max(1, v)
 end
 
-# ── Per-region width ─────────────────────────────────────────────────────────
-#
-# One RHS evaluation opens several parallel regions, and each costs a wake and a
-# join that grows with its width, against work that shrinks as 1/width. The
-# plan's allotment is one width for all of them, and no single width suits
-# every region: at 4096 spacecraft on 32 threads the harmonics pass wants all
-# 32 while the force reduction does 1-2 us of work per call and pays 60-220 us
-# to dispatch it (logs: thread ceiling 2026-10-06, thread scaling 2026-10-10).
-#
-# So under the adaptive policy each region searches its own width, measured in
-# place, where the wake latency it pays is the real one rather than a hot-loop
-# microbenchmark's. Starting at the allotment, the width halves while that
-# keeps the region's median call time within STOP of the best seen, and the
-# fastest is kept; a narrower width displaces the allotment only if it is
-# faster by MARGIN. The search re-runs every REPROBE calls, since a region's
-# work can change during a solve (drag passes, the active set).
-#
-# Only regions whose result does not depend on the width are routed here: each
-# writes per-spacecraft (or per-item) slots in a fixed order, so the final
-# state is bit-identical at any width, including a width that changes mid-solve.
-#
-# Unset = off (the search lost to the static routes in measurement).
-# SPACEAGORA_RHS_REGION_WIDTH=auto turns it on under the adaptive policy only
-# (the former default); =on forces it on anywhere; =off disables it.
-const _REGION_SAMPLES = 3
-const _REGION_STOP = 1.25
-const _REGION_MARGIN = 0.05
-const _REGION_REPROBE = 1024
-
-function _rhs_region_width_enabled()::Bool
-    raw = lowercase(strip(_engine_env_get("SPACEAGORA_RHS_REGION_WIDTH", "off")))
-    raw in ("off", "0", "false", "no") && return false
-    raw in ("on", "1", "true", "yes") && return true
-    raw == "auto" || throw(ArgumentError(
-        "SPACEAGORA_RHS_REGION_WIDTH must be auto, on, or off; got '$raw'"
-    ))
-    return SimulationModel.ParallelPolicy.adaptive_policy_enabled()
-end
-
-# Advance a tuner by one timed call at `t.width`.
-function _region_tuner_observe!(t::SimulationModel.RhsRegionTuner, elapsed_ns::Int64)::Nothing
-    if !t.searching
-        t.calls += 1
-        if t.calls >= _REGION_REPROBE
-            t.width = t.allotment; t.best_width = t.allotment
-            t.best_ns = Inf; t.full_ns = Inf; t.searching = true; t.calls = 0
-        end
-        return nothing
-    end
-    push!(t.samples, elapsed_ns)
-    length(t.samples) < _REGION_SAMPLES && return nothing
-    ns = Float64(sort!(t.samples)[(_REGION_SAMPLES + 1) ÷ 2])
-    empty!(t.samples)
-    t.width == t.allotment && (t.full_ns = ns)
-    if ns < t.best_ns
-        t.best_ns = ns
-        t.best_width = t.width
-    end
-    if t.width > 1 && ns <= _REGION_STOP * t.best_ns
-        t.width = max(1, t.width ÷ 2)
-        return nothing
-    end
-    t.width = t.best_ns < (1.0 - _REGION_MARGIN) * t.full_ns ? t.best_width : t.allotment
-    t.searching = false
-    t.calls = 0
-    return nothing
-end
-
-# Run `f(width)` for one call of the region `source`, at the searched width when
-# the search is on and at `allotment` otherwise.
-@inline function _rhs_region(f::F, p, source::Symbol, allotment::Int) where {F}
+# Whether the latest RHS call measured the solve's own configuration, so the
+# cost model and the policy may record it. Not while the spin-barrier probe
+# runs the other arm: that call measured a dispatch (and route) the solve is not
+# using.
+@inline function _rhs_call_ran_incumbent(p)::Bool
     sb = p.shared_buffers
-    (allotment > 1 && sb.rhs_region_tuning[]) || return f(allotment)
-    t = get!(() -> SimulationModel.RhsRegionTuner(allotment), sb.rhs_region_tuners, source)
-    if t.allotment != allotment
-        sb.rhs_region_tuners[source] = t = SimulationModel.RhsRegionTuner(allotment)
-    end
-    started = time_ns()
-    t.last_width = t.width
-    result = f(t.width)
-    _region_tuner_observe!(t, Int64(time_ns() - started))
-    return result
-end
-
-# Whether the latest call of region `source` ran at the allotment it was given.
-# The cost model and the policy record observations under the plan's allotment,
-# so a call the search ran narrower must not be recorded as one at full width.
-@inline function _rhs_region_ran_full(p, source::Symbol)::Bool
-    sb = p.shared_buffers
-    # Nor as the solve's configuration while the spin-barrier probe runs the
-    # other arm: that call measured a dispatch (and route) the solve is not using.
     if hasproperty(sb, :spin_barrier_tuner)
         sbt = sb.spin_barrier_tuner
         sbt.enabled && sbt.on != sbt.incumbent && return false
     end
-    sb.rhs_region_tuning[] || return true
-    t = get(sb.rhs_region_tuners, source, nothing)
-    return t === nothing || t.last_width >= t.allotment
+    return true
 end
 
 # ── Spin barrier, auto ──────────────────────────────────────────────────────
@@ -1380,7 +1293,7 @@ end
 # 64 spacecraft in 27.5 s with it and 3.0 s without, and 1024 spacecraft in
 # 1.64 s with it and 1.83-1.99 s without.
 #
-# Under `auto` each solve measures it in place, as _rhs_region does widths. It
+# Under `auto` each solve measures it in place. It
 # starts on the barrier off. A probe times RHS call intervals (start to next
 # start, so work between calls counts) on the incumbent arm, then on the other,
 # after discarding the first SETTLE calls past a switch (pool start-up, route
@@ -1934,7 +1847,7 @@ function _accumulate_harmonics_flat_batch!(
     needs_timing = plan.policy_applied
     started_ns = needs_timing ? time_ns() : UInt64(0)
 
-    _rhs_region(p, region, capped_allotment) do allotment
+    let allotment = capped_allotment
         workers = SimulationModel.ParallelPolicy.thread_worker_count(active_sats, allotment)
         n_workers = min(workers, n_items)
         batch_size = cld(n_items, max(1, n_workers))
@@ -1976,7 +1889,7 @@ function _accumulate_harmonics_flat_batch!(
             end
         end
     end
-    if needs_timing && _rhs_region_ran_full(p, region)
+    if needs_timing && _rhs_call_ran_incumbent(p)
         elapsed_ns = Int64(time_ns() - started_ns)
         _update_effector_cost_model!(p.shared_buffers, max(1, active_sats), elapsed_ns, plan.allotment)
         SimulationModel.ParallelPolicy.record_policy_observation!(
@@ -2243,7 +2156,7 @@ function _accumulate_aero_flat_batch!(
         after_slice === nothing || after_slice(item_start, item_end, n_items)
         return nothing
     end
-    n_workers = _rhs_region(p, :rhs_aero_batch, plan.allotment) do allotment
+    n_workers = let allotment = plan.allotment
         workers = SimulationModel.ParallelPolicy.thread_worker_count(n_items, allotment)
         nw = max(1, min(workers, n_items))
         batch_size = cld(n_items, nw)
@@ -2265,7 +2178,7 @@ function _accumulate_aero_flat_batch!(
         end
         nw
     end
-    if needs_timing && _rhs_region_ran_full(p, :rhs_aero_batch)
+    if needs_timing && _rhs_call_ran_incumbent(p)
         elapsed_ns = Int64(time_ns() - started_ns)
         _update_effector_cost_model!(p.shared_buffers, max(1, n_items), elapsed_ns, plan.allotment)
         SimulationModel.ParallelPolicy.record_policy_observation!(
@@ -2362,21 +2275,15 @@ function _reduce_flat_effector_slots!(
         _reduce_flat_effector_slots_range!(totals, slots, dynamic_effectors, partition, is_active, 1, num_sats)
         return nothing
     end
-    _rhs_region(p, :rhs_flat_reduce, reduce_workers) do w
-        if w <= 1
-            _reduce_flat_effector_slots_range!(totals, slots, dynamic_effectors, partition, is_active, 1, num_sats)
-            return nothing
-        end
-        chunk = cld(num_sats, w)
-        _rhs_foreach_worker(p,
-            :rhs_flat_reduce, w, w; scheduler = :static
-        ) do _worker_id, slice_idx
-            lo = (slice_idx - 1) * chunk + 1
-            hi = min(num_sats, slice_idx * chunk)
-            lo > num_sats && return nothing
-            _reduce_flat_effector_slots_range!(totals, slots, dynamic_effectors, partition, is_active, lo, hi)
-            return nothing
-        end
+    chunk = cld(num_sats, reduce_workers)
+    _rhs_foreach_worker(p,
+        :rhs_flat_reduce, reduce_workers, reduce_workers; scheduler = :static
+    ) do _worker_id, slice_idx
+        lo = (slice_idx - 1) * chunk + 1
+        hi = min(num_sats, slice_idx * chunk)
+        lo > num_sats && return nothing
+        _reduce_flat_effector_slots_range!(totals, slots, dynamic_effectors, partition, is_active, lo, hi)
+        return nothing
     end
     return nothing
 end
@@ -2565,7 +2472,7 @@ function _accumulate_dynamic_effectors_flat_slots!(
         end
         n_packets = packet_count   # assigned once, so the closure below does not box it
 
-        _rhs_region(p, :rhs_flat_queue_packets, plan.allotment) do allotment
+        let allotment = plan.allotment
             _rhs_foreach_worker(p,
                 :rhs_flat_queue_packets, n_packets, allotment; scheduler=_dispatch_scheduler(p, plan)
             ) do worker_id, packet_idx
@@ -2596,7 +2503,7 @@ function _accumulate_dynamic_effectors_flat_slots!(
             end
         end
     else
-        _rhs_region(p, :rhs_flat_queue, plan.allotment) do allotment
+        let allotment = plan.allotment
             _rhs_foreach_worker(p,
                 :rhs_flat_queue, count_items, allotment; scheduler=_dispatch_scheduler(p, plan)
             ) do worker_id, item_idx
@@ -2644,7 +2551,7 @@ function _accumulate_dynamic_effectors_flat_slots!(
     # access sequential.
     if needs_timing
         elapsed_ns = Int64(time_ns() - started_ns)
-        if _rhs_region_ran_full(p, exec_plan.use_packets ? :rhs_flat_queue_packets : :rhs_flat_queue)
+        if _rhs_call_ran_incumbent(p)
             _update_effector_cost_model!(
                 p.shared_buffers,
                 max(1, count_items),
@@ -2876,7 +2783,7 @@ function _try_assign_flat_translational_rhs_direct_layout!(
     u_data = ComponentArrays.getdata(u)
     du_data = ComponentArrays.getdata(du)
     active_flags = p.is_active
-    _rhs_region(p, :rhs_assembly_direct, assembly_allotment) do w
+    let w = assembly_allotment
         _rhs_foreach_worker(p,
             :rhs_assembly_direct, length(u.sc), w
         ) do _, sat_idx
@@ -2970,7 +2877,7 @@ function _prefill_environment_samples!(p, t::Float64, sc_state; atmosphere::Bool
     # is not sampled here, as the per-satellite route does not sample it.
     scopes = _effector_scopes(p)
 
-    _rhs_region(p, :rhs_atmosphere, worker_allotment) do w
+    let w = worker_allotment
         _rhs_foreach_worker(p, :rhs_atmosphere, num_sats, w) do _, sat_idx
             if p.is_active[sat_idx]
                 @views sc_view = sc_state[sat_idx]
@@ -3135,7 +3042,7 @@ function _spacecraft_dynamics_flat_constellation_effector_queue!(
         else
             _accumulate_dynamic_effectors_flat_batch!(sc_state, p, t, dynamic_effectors, plan; partition=partition)
             totals = p.shared_buffers.rhs_flat_effector_totals[]
-            _rhs_region(p, :rhs_assembly, plan.allotment) do w
+            let w = plan.allotment
                 _rhs_foreach_worker(p,
                     :rhs_assembly, length(sc_state), w
                 ) do _, i
@@ -3180,7 +3087,7 @@ function _spacecraft_dynamics_flat_batchable_only!(
     mass_buffers = shared_buffers.rhs_flat_state_mass_kg[]
     scopes = _effector_scopes(p)
     contexts = _batchable_contexts(dynamic_effectors, p, t)
-    _rhs_region(p, :rhs_assembly, plan.allotment) do w
+    let w = plan.allotment
         _rhs_foreach_worker(p, :rhs_assembly, num_sats, w) do _, i
             _accumulate_batchable_range!(
                 slots, dynamic_effectors, contexts, 1, pos_buffers, mass_buffers, scopes, p, i, i)

@@ -118,6 +118,13 @@ and `SPACEAGORA_RHS_LOCK_CAP_FLOOR_RHO`. The sweep is unchanged at defaults.
 Setting one warns once per process and is ignored. Calibration stores that
 carry the `sweep_seeded` field still load; the field is not written again.
 
+### Per-region width search removed
+
+The opt-in search for a thread count per parallel region of the right-hand
+side is gone; it lost to the static routes in measurement.
+`SPACEAGORA_RHS_REGION_WIDTH` and `SPACEAGORA_RHS_REGION_WIDTH_TRACE` warn once
+per process and are ignored.
+
 ### A solve finds its own thread count
 
 A solve that has the process to itself now tries thread counts and right-hand

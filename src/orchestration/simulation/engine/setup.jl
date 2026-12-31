@@ -673,14 +673,6 @@ end
     return _parse_positive_float_env("SPACEAGORA_EFFECTOR_OUTER_WORK_SCALE", 1.5)
 end
 
-@inline function _effector_long_mission_threshold_s()::Float64
-    return _parse_positive_float_env("SPACEAGORA_EFFECTOR_LONG_MISSION_THRESHOLD_S", 5400.0)
-end
-
-@inline function _effector_long_orbit_threshold()::Int
-    return SimulationModel.ParallelPolicy.parse_thread_threshold_env("SPACEAGORA_EFFECTOR_LONG_ORBIT_THRESHOLD", 8)
-end
-
 const _CB = SimulationModel.SimulationCallbacks
 
 # The original declaration for dynamic effectors, kept so existing
@@ -1396,26 +1388,16 @@ end
 # instead of re-deriving it (active-satellite count, effector cost decision,
 # routing heuristics) on every single stage call. See rhs_plan_step_cache's
 # docstring (runtime_types.jl) for how/when the cache is invalidated.
-# Clamp an inner width to what the native lock admits.
-#
-# A lock caps achievable speedup at 1/rho however wide the split, so width above
-# that ceiling buys no throughput and adds contention. This is an Amdahl bound
-# rather than a preference: it does not choose a width, it removes widths that
-# cannot pay. Whatever chose the plan -- heuristic, sweep, or a pinned override
-# -- keeps its choice below the ceiling.
+# While a solve-width trial has narrowed the thread budget, a pinned allotment
+# stays what calibration measured but never runs wider than that budget; it
+# comes back when the budget does.
 #
 # `satellite_batch` is exempt: its allotment of 1 means the whole inner budget
-# (a sentinel, not a width), so writing a ceiling of 1 into it would widen the
-# plan rather than clamp it; a calibrated batch rung above 1 is already the
-# measured width and needs no ceiling.
-@inline function _clamp_plan_to_lock_ceiling(plan, p)::SimulationModel.RhsExecutionPlan
+# (a sentinel, not a width), so clamping it would widen the plan.
+@inline function _clamp_plan_to_solve_budget(plan, p)::SimulationModel.RhsExecutionPlan
     (p !== nothing && hasproperty(p, :shared_buffers)) || return plan
-    ceiling = p.shared_buffers.rhs_width_ceiling[]
-    # A pinned allotment stays what calibration measured, but never runs wider
-    # than the solve's budget while a trial has narrowed it; it comes back when
-    # the budget does.
-    p.shared_buffers.solve_width[] === nothing ||
-        (ceiling = min(ceiling, _policy_env_config(p).inner_thread_budget))
+    p.shared_buffers.solve_width[] === nothing && return plan
+    ceiling = _policy_env_config(p).inner_thread_budget
     ceiling >= plan.allotment && return plan
     plan.mode === :satellite_batch && return plan
     return merge(plan, (allotment = max(1, ceiling),))
@@ -1430,12 +1412,12 @@ end
     if p !== nothing && hasproperty(p, :shared_buffers) && _rhs_env_config(p).plan_step_cache
         cached = p.shared_buffers.rhs_plan_step_cache[]
         cached === nothing || return cached
-        plan = _articulated_plan_guard(_clamp_plan_to_lock_ceiling(
+        plan = _articulated_plan_guard(_clamp_plan_to_solve_budget(
             _rhs_execution_plan_uncached(args, p, dynamic_effectors, num_sats), p), p)
         p.shared_buffers.rhs_plan_step_cache[] = plan
         return plan
     end
-    return _articulated_plan_guard(_clamp_plan_to_lock_ceiling(
+    return _articulated_plan_guard(_clamp_plan_to_solve_budget(
         _rhs_execution_plan_uncached(args, p, dynamic_effectors, num_sats), p), p)
 end
 
@@ -2983,10 +2965,6 @@ function _prepare_run_execution_policy!(p, u_start, args)
     _spin_barrier_tuner_reset!(p.shared_buffers.spin_barrier_tuner, false)
     # The whole-solve search tries the routes on real steps instead, and stores no verdict.
     (_solve_width_eligible(p) && !_rhs_precompile_plans_requested()) || _calibrate_rhs_plan_if_needed!(p, u_start, args)
-    # Per-region widths are searched during the solve, never during the sweep
-    # above, which times whole plans and would read a search in progress.
-    empty!(p.shared_buffers.rhs_region_tuners)
-    p.shared_buffers.rhs_region_tuning[] = _rhs_region_width_enabled()
     # Spin-barrier probe (auto): fresh per solve, after the sweep for the same
     # reason, and only where there is more than one thread to dispatch to.
     _spin_barrier_start_solve!(p, p.shared_buffers.spin_barrier_tuner,

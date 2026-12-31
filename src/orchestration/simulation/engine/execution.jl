@@ -1428,13 +1428,6 @@ function run_simulation(
     # ~0.1 s sweep is worth paying. Placed here rather than at the end of the
     # function so results/telemetry work is not counted as solve cost.
     _rhs_calib_record_solve_time!()
-    if !isempty(p.shared_buffers.rhs_region_tuners) &&
-       lowercase(strip(_engine_env_get("SPACEAGORA_RHS_REGION_WIDTH_TRACE", "0"))) in ("1", "true", "yes", "on")
-        println("[SpaceAGORA] RHS region widths: " * join(
-            ("$(k)=$(t.width)/$(t.allotment)(best $(t.best_width) $(round(t.best_ns / 1e3; digits=1))us, " *
-             "full $(round(t.full_ns / 1e3; digits=1))us$(t.searching ? ", searching" : ""))"
-             for (k, t) in sort!(collect(p.shared_buffers.rhs_region_tuners); by=first)), " "))
-    end
     if lowercase(strip(_engine_env_get("SPACEAGORA_REGION_WIDTH_TRACE", "0"))) in ("1", "true", "yes", "on")
         _print_region_width_trace(p)
         _print_solve_width_trace(p)
@@ -1442,7 +1435,7 @@ function run_simulation(
     sbt = p.shared_buffers.spin_barrier_tuner
     _spin_barrier_finish_solve!(sbt, _spin_barrier_workload_key(p))
     if sbt.enabled &&
-       lowercase(strip(_engine_env_get("SPACEAGORA_RHS_REGION_WIDTH_TRACE", "0"))) in ("1", "true", "yes", "on")
+       lowercase(strip(_engine_env_get("SPACEAGORA_REGION_WIDTH_TRACE", "0"))) in ("1", "true", "yes", "on")
         println("[SpaceAGORA] spin barrier auto: $(sbt.incumbent ? "on" : "off") " *
                 "(probes $(sbt.probes), switches $(sbt.switches))")
     end

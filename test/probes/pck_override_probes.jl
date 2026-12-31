@@ -78,7 +78,11 @@ end
                     @test SPICE.pxform("J2000", "MOON_PA_DE421", 0.5) == expected_moon
                     @test SPICE.gdpool("XVAL_TEST_PRIORITY"; start=1, room=1) == [9.0]
                     @test P.Moon("", root).μ == 999e9
-                    @test order[1]("", root) === first_body
+                    # Each call returns a planet of its own frame, so compare by constants.
+                    again = order[1]("", root)
+                    @test typeof(again) === typeof(first_body) &&
+                          all(f -> f === :L_PI || isequal(getfield(again, f), getfield(first_body, f)),
+                              fieldnames(typeof(again)))
                     count = SPICE.ktotal("ALL")
                     for _ in 1:20
                         P.Earth("", root); P.Moon("", root)

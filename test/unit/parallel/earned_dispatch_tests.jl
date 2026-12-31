@@ -324,9 +324,9 @@ process_features(samples=128) = SC.campaign_route_features(
     @test cold.route === :process
     @test cold.serialized
     @test (cold.locals, cold.workers, cold.slots) ==
-          let cores = PP._outer_process_core_cap(), cap = PP.process_memory_cap(f, tuning),
-              bound = cap < min(cores, tuning.process_max_workers),
-              c = SC._campaign_layout(128, T, bound ? cores : tuning.process_max_workers, true, 0, 1, false;
+          let cap = PP.process_memory_cap(f, tuning),
+              bound = cap < tuning.process_max_workers,
+              c = SC._campaign_layout(128, T, tuning.process_max_workers, true, 0, 1, false;
                                       serialized=true, memory_workers=bound ? cap : typemax(Int))
               (c.locals, c.workers, c.slots)
           end
@@ -344,6 +344,56 @@ end
     @test one.workers < SC._min_pool_workers(SC.campaign_process_pool(), one.slots)
     four = SC._router_layout(128, f, with(process_max_workers=4, memory_aware=false), 0, 1, false)
     @test (four.workers, four.slots) == (4, 1)
+end
+
+# The memory cap and the caller's limit each bind alone, both bind, are equal, or
+# neither binds. When memory binds the pool keeps the allowed concurrency (cores
+# or caller's limit) as hybrid workers; a caller's limit stays the number of concurrent samples, even when
+# memory allows exactly that many.
+@testset "the layout tells a memory bound from a caller's limit that equals it" begin
+    T > 1 || return
+    f = process_features(18)
+    # No per-spacecraft term, so the coordinator-level cap that the tuning's
+    # default once folded in equals the workload's memory cap (the measured case).
+    per = PP.worker_memory_estimate_bytes()
+    layout(; limit, memory_workers) = withenv(
+        "SPACEAGORA_CORE_BUDGET" => "12",
+        "SPACEAGORA_MEMORY_BUDGET_GB" => "1048576",
+        "SPACEAGORA_GRAM_SAT_MEMORY_MB" => "0",
+        "SPACEAGORA_MEMORY_AVAILABLE_GB" => string((memory_workers + 0.5) * per / (1 << 30))) do
+        PP.refresh_machine_topology!()
+        # Built under the environment above, so an unset limit is the default one.
+        tuning = PP.OuterRouteTuning(; memory_aware=true,
+                                     (limit === nothing ? (;) : (process_max_workers=limit,))...)
+        @test PP.process_memory_cap(f, tuning) == memory_workers
+        r = SC._router_layout(18, f, tuning, 0, 1, false)
+        @test r.route === :process
+        (r.workers, r.slots)
+    end
+    # Workers x slots is the number of concurrent samples; how it splits into
+    # workers and slots is the earn rule's choice, so only its product and the
+    # memory limit on workers are fixed.
+    try
+        # Memory binds alone: 6 processes fit, the cores allow 12 samples.
+        w, s = layout(limit=nothing, memory_workers=6)
+        @test w <= 6 && w * s == 12
+        # The caller binds alone: a limit of 4 is 4 concurrent samples.
+        w, s = layout(limit=4, memory_workers=100)
+        @test w * s == 4
+        # Equal: a caller's limit of 6 is not a memory bound, so memory does
+        # not raise it to the cores.
+        w, s = layout(limit=6, memory_workers=6)
+        @test w * s == 6
+        # Both bind, memory tighter: 6 processes hold the caller's 8 samples,
+        # not the cores' 12.
+        w, s = layout(limit=8, memory_workers=6)
+        @test w <= 6 && w * s == 8
+        # Neither binds: the cores' 12.
+        w, s = layout(limit=nothing, memory_workers=100)
+        @test w * s == 12
+    finally
+        PP.refresh_machine_topology!()
+    end
 end
 
 @testset "an early pool start does nothing a campaign would not do" begin

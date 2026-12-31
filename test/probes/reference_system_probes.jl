@@ -133,11 +133,36 @@ end
     @test SVector{3, Float64}(state_mars_back[1], state_mars_back[2], state_mars_back[3]) ≈ r_i rtol = 1e-9
     @test SVector{3, Float64}(state_mars_back[4], state_mars_back[5], state_mars_back[6]) ≈ v_i rtol = 1e-9
 
-    # Moon special-case frame: MOON_PA_DE421 has no loaded frame kernel/orientation
-    # data in the vendored kernel set, so the (non-Earth) SPICE call must throw.
+    # SPICE error path: a body whose IAU_<NAME> frame can never exist must throw.
+    nowhere_nt = (name = "NoSuchBody",)
+    @test_throws SPICE.SpiceError _j2000_to_body_fixed_state(r_i, v_i, nowhere_nt, et)
+    @test_throws SPICE.SpiceError _body_fixed_to_j2000_state(r_i, v_i, nowhere_nt, et)
+
+    # Moon special-case frame (MOON_PA_DE421): whether its orientation data is loaded
+    # depends on whether an earlier test built a Moon, so accept either outcome but
+    # require the transform to round-trip when loaded and to throw when not.
     moon_nt = (name = "Moon",)
-    @test_throws SPICE.SpiceError _j2000_to_body_fixed_state(r_i, v_i, moon_nt, et)
-    @test_throws SPICE.SpiceError _body_fixed_to_j2000_state(r_i, v_i, moon_nt, et)
+    moon_loaded = try
+        pxform("J2000", SimulationModel.Planets.MOON_BODY_FIXED_FRAME[], et)
+        true
+    catch err
+        err isa SPICE.SpiceError || rethrow()
+        false
+    end
+    if moon_loaded
+        state_moon = _j2000_to_body_fixed_state(r_i, v_i, moon_nt, et)
+        state_moon_back = _body_fixed_to_j2000_state(
+            SVector{3, Float64}(state_moon[1], state_moon[2], state_moon[3]),
+            SVector{3, Float64}(state_moon[4], state_moon[5], state_moon[6]),
+            moon_nt,
+            et
+        )
+        @test SVector{3, Float64}(state_moon_back[1], state_moon_back[2], state_moon_back[3]) ≈ r_i rtol = 1e-9
+        @test SVector{3, Float64}(state_moon_back[4], state_moon_back[5], state_moon_back[6]) ≈ v_i rtol = 1e-9
+    else
+        @test_throws SPICE.SpiceError _j2000_to_body_fixed_state(r_i, v_i, moon_nt, et)
+        @test_throws SPICE.SpiceError _body_fixed_to_j2000_state(r_i, v_i, moon_nt, et)
+    end
 
     # ------------------------------------------------------------------
     # Earth fallback paths: strip kernels so ITRF93 (and then everything) fails.

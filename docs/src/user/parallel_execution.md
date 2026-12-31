@@ -125,7 +125,8 @@ using SpaceAGORA
 spec = MonteCarloSpec(seeds=1:100, threads=8)
 result = run_monte_carlo(spec) do seed
     args = make_config_for_seed(seed)
-    run_simulation(args; return_solution=true)
+    sol = run_simulation(args; return_solution=true)
+    (seed=seed, retcode=sol.retcode, final_state=sol.u[end])
 end
 
 println("successful samples: $(length(result.successful))")
@@ -146,6 +147,12 @@ result = run_monte_carlo(spec) do seed
     run_simulation(args)
 end
 ```
+
+The result keeps every sample's return value until the campaign ends, so a
+sample function should return a small summary rather than the whole
+`run_simulation` result, which holds that sample's solution history. To keep
+only the end state, call `run_simulation(args; return_solution=true,
+save_trajectory=false)`.
 
 By default, failed samples are collected in `result.failed` and do not stop
 the rest of the campaign. Set `fail_fast=true` to have the runner rethrow the

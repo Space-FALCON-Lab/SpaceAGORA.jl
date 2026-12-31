@@ -665,7 +665,7 @@ function _run_campaign_earned(f, seeds::Vector, features::OuterRouteFeatures,
     end
     # Slots round up across workers (6 workers of 11 slots for 64 cores), so the pool can
     # hold a few more samples than there are cores; the cores it uses are capped by the budget.
-    _note_pool_cores((held > 0 || route === :process) ? min(pool_cap * slots, usable_core_budget()) : 0, nthreads)
+    _note_pool_cores((held > 0 || route === :process) ? min(pool_cap * slots, n, usable_core_budget()) : 0, nthreads)
     if _starts_on_warm_pool(route, pool_cap, _pool_startup_estimate(pool, pool_cap), _min_pool_workers(pool, slots))
         # The static runner reads `threads` as concurrent samples and converts
         # back to workers itself.

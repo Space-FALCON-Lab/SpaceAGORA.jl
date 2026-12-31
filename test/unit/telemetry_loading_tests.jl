@@ -292,4 +292,45 @@ end
     end
 end
 
+# Taking the SPICE frame lock once per block of rows is a change in locking, not
+# in values: the batch must reproduce a plain per-row loop to the last bit, and a
+# long extraction must not take the lock once per row.
+@testset "frame lock is held per block of rows, with per-row values unchanged" begin
+    RS = SpaceAGORA.RuntimeServices
+    # Building the planet furnishes the Earth kernels the SPICE frame needs.
+    planet = SM.Planets.Earth("", joinpath(@__DIR__, "..", "..", "data", "GRAMSuite.jl", "GRAM Suite 2.0", "SPICE"))
+    spice = SM.SpiceEphemeridesModel()
+    et0 = 6.31e8  # early 2020, inside the kernel coverage
+    n = 3 * TV._FRAME_LOCK_BLOCK_ROWS + 7
+    E = range(0.0, 6pi; length=n)
+    a, b = 8.0e6, 7.0e6
+    df = DataFrame(time=collect(range(0.0, 3.0e4; length=n)),
+        sc1_pos_1=a .* cos.(E), sc1_pos_2=b .* sin.(E), sc1_pos_3=0.1 .* b .* sin.(E),
+        sc1_vel_1=-a .* sin.(E), sc1_vel_2=b .* cos.(E), sc1_vel_3=zeros(n))
+    pos(i) = SVector{3, Float64}(df.sc1_pos_1[i], df.sc1_pos_2[i], df.sc1_pos_3[i])
+    vel(i) = SVector{3, Float64}(df.sc1_vel_1[i], df.sc1_vel_2[i], df.sc1_vel_3[i])
+    per_row(i) = TV._telemetry_altitude_km(pos(i), vel(i), planet, :oblate;
+        ephemerides_model=spice, et=et0 + df.time[i])
+
+    RS.reset_native_lock_stats!()
+    plain = [per_row(i) for i in 1:n]
+    @test RS.native_lock_stats_snapshot().sites.spice_frame.acquisitions == n
+
+    RS.reset_native_lock_stats!()
+    batched = Vector{Float64}(undef, n)
+    TV._foreach_row_under_frame_lock(i -> batched[i] = per_row(i), 1:n, spice)
+    @test RS.native_lock_stats_snapshot().sites.spice_frame.acquisitions == cld(n, TV._FRAME_LOCK_BLOCK_ROWS)
+    @test batched == plain  # bitwise, not approximate
+
+    # The extractor needs altitudes only at rows next to a sign change of the
+    # radial velocity, and takes them at the same values as the per-row loop.
+    RS.reset_native_lock_stats!()
+    ex = TV._extract_extrema_series(df, planet, :oblate; ephemerides_model=spice, et_start=et0)
+    @test RS.native_lock_stats_snapshot().sites.spice_frame.acquisitions < n
+    rdot = [dot(pos(i), vel(i)) / norm(pos(i)) for i in 1:n]
+    i = findfirst(k -> rdot[k] < 0 && rdot[k + 1] >= 0, 1:(n - 1))
+    w = abs(rdot[i]) / (abs(rdot[i]) + abs(rdot[i + 1]))
+    @test ex.peri.altitude[1] == (1.0 - w) * plain[i] + w * plain[i + 1]
+end
+
 end

@@ -55,6 +55,14 @@ end
     return l_pi
 end
 
+"""
+    r_intor_p!(r_i, v_i, planet)
+
+Rotate an inertial state into the planet-fixed frame using `planet.L_PI`, the
+frame the last solve on this planet wrote. Throws an `ErrorException` when
+`L_PI` was never set (all zeros), instead of returning a zero position. Outside
+a solve use `r_intor_p!(r_i, v_i, planet, et, ephemerides_model)`.
+"""
 function r_intor_p!(r_i::SVector{3, Float64}, v_i::SVector{3, Float64}, planet::T)::Tuple{SVector{3, Float64}, SVector{3, Float64}} where T
     # Legacy fallback when the caller does not have an explicit ephemeris time.
     # From J2000 inertial to PCPF (planet centered/planet fixed).
@@ -66,6 +74,13 @@ function r_intor_p!(r_i::SVector{3, Float64}, v_i::SVector{3, Float64}, planet::
     return r_p, v_p
 end
 
+"""
+    r_pintor_i(r_p, v_p, planet)
+
+Inverse of the 3-argument [`r_intor_p!`](@ref): planet-fixed to inertial using
+`planet.L_PI`. Throws an `ErrorException` when `L_PI` was never set. Outside a
+solve use `r_pintor_i(r_p, v_p, planet, et)`.
+"""
 function r_pintor_i(r_p::SVector{3, Float64}, v_p::SVector{3, Float64}, planet::T)::Tuple{SVector{3, Float64}, SVector{3, Float64}} where T
     # From PCPF (planet centered/planet fixed) to J2000 inertial.
     l_pi = _set_frame(planet)

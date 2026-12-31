@@ -201,7 +201,7 @@ function _time_aligned_rows_errors(
     sim_y_km = sim_y_m .* 1e-3 .+ get(bias_by_event, "state_y_time", 0.0)
     sim_z_km = sim_z_m .* 1e-3 .+ get(bias_by_event, "state_z_time", 0.0)
     sim_altitude_km = Vector{Float64}(undef, length(sim_time))
-    @inbounds for i in eachindex(sim_time)
+    _foreach_row_under_frame_lock(eachindex(sim_time), args.environment_model.ephemerides_model) do i
         sim_altitude_km[i] = _telemetry_altitude_km(
             SVector{3, Float64}(sim_x_m[i], sim_y_m[i], sim_z_m[i]),
             SVector{3, Float64}(sim_vx_mps[i], sim_vy_mps[i], sim_vz_mps[i]),

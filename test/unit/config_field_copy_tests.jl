@@ -39,7 +39,7 @@ const ODD = (
         control=ControlModel((:c,), [4.0]), attachments=SM.CompliantAttachment[], n_terminal=2,
         battery_energy_index=3.5, tempurature_index=4.5, constellation_slot=ConstellationSlot(2, 3)),
     MonteCarloSampleResult=(index=3, seed=17, success=false, elapsed_s=1.25, value=:value, error=:error,
-        backtrace=:backtrace, finished_ns=99.0),
+        backtrace=:backtrace, finished_ns=99.0, gc_s=0.5),
 )
 const TYPES = (SimulationSettings=SimulationSettings, MissionConfiguration=MissionConfiguration,
     EnvironmentModel=EnvironmentModel, SpacecraftModel=SpacecraftModel,

@@ -25,8 +25,26 @@ end
 # articulated spacecraft, which reaches it only through `link_wrench`.
 _force_torque_without_wrench(effector, sc_view, p, sat_idx::Int) = throw(ArgumentError(
     "$(nameof(typeof(effector))) has no method wrench(model, x::StateSample, env::EnvironmentSample, t::Float64)."))
-@inline _force_torque_without_wrench(effector::SimulationModel.GravitationalHarmonicsModel, sc_view, p, sat_idx::Int) =
-    SimulationModel.DynamicEffectors.PerturbationEffectors._harmonics_force_torque(effector, sc_view, p, sat_idx)
+@inline function _force_torque_without_wrench(effector::SimulationModel.GravitationalHarmonicsModel, sc_view, p, sat_idx::Int)
+    prefilled = _prefilled_harmonics_force(effector, p, sat_idx)
+    prefilled === nothing || return (prefilled, SVector{3, Float64}(0.0, 0.0, 0.0))
+    return SimulationModel.DynamicEffectors.PerturbationEffectors._harmonics_force_torque(effector, sc_view, p, sat_idx)
+end
+
+@inline _harmonics_prefill_published(model_id::UInt)::Bool = model_id != UInt(0)
+
+# The force `_prefill_harmonics_forces!` computed for spacecraft `sat_idx`, or
+# `nothing` outside its window or for a model it did not compute.
+@inline function _prefilled_harmonics_force(effector, p, sat_idx::Int)
+    p === nothing && return nothing
+    model_id, eff_idx = p.shared_buffers.rhs_harmonics_prefill[]
+    # `objectid` of a harmonics model costs about 200 ns, paid per spacecraft per
+    # RHS call, so the scalar path (no prefill published) must not reach it.
+    _harmonics_prefill_published(model_id) || return nothing
+    model_id == objectid(effector) || return nothing
+    forces = p.shared_buffers.rhs_harmonics_prefill_forces[]
+    return @inbounds SVector{3, Float64}(forces[1, eff_idx, sat_idx], forces[2, eff_idx, sat_idx], forces[3, eff_idx, sat_idx])
+end
 
 # One effector's force on spacecraft `sat_idx` in the inertial frame, by the
 # route `_evaluate_dynamic_effector` takes (`wrench`, or the harmonics kernel),
@@ -1599,39 +1617,24 @@ const _GRAVITY_EFFECTORS = SimulationModel.DynamicEffectors.GravityEffectors
 const _AERODYNAMIC_EFFECTORS = SimulationModel.DynamicEffectors.AerodynamicEffectors
 const _batchable_effector = SimulationModel.EffectorRouting.batchable_effector
 
-@inline function _has_any_batchable_effector(effectors::Tuple)::Bool
-    @inbounds for e in effectors
-        _batchable_effector(e) && return true
-    end
-    return false
-end
+# The queries below peel the effector tuple (`_any_effector`, `_count_effectors`):
+# a `for` loop over it boxes each effector, which the flat route paid on every RHS call.
 
-@inline function _count_non_batchable_effectors(effectors::Tuple)::Int
-    count = 0
-    @inbounds for e in effectors
-        _batchable_effector(e) || (count += 1)
-    end
-    return count
-end
+@inline _has_any_batchable_effector(effectors::Tuple)::Bool = _any_effector(_batchable_effector, effectors)
+
+@inline _count_non_batchable_effectors(effectors::Tuple)::Int = _count_effectors(!_batchable_effector, effectors)
 
 # Harmonics has its own SIMD pre-pass (different from the batchable trait because
 # it uses mutable LPI matrix state and requires sc_state rather than pos_buffers).
 const _harmonics_prepass_effector = SimulationModel.EffectorRouting.harmonics_prepass_effector
 
 @inline function _has_any_harmonics_effector(effectors::Tuple)::Bool
-    @inbounds for e in effectors
-        _harmonics_prepass_effector(e) && return true
-    end
-    return false
+    return _any_effector(_harmonics_prepass_effector, effectors)
 end
 
 # Effectors that still need flat queue dispatch (not handled by any pre-pass).
 @inline function _count_flat_queue_only_effectors(effectors::Tuple)::Int
-    count = 0
-    @inbounds for e in effectors
-        _batchable_effector(e) || _harmonics_prepass_effector(e) || _aero_prepass_effector(e) || (count += 1)
-    end
-    return count
+    return _count_effectors(e -> !(_batchable_effector(e) || _harmonics_prepass_effector(e) || _aero_prepass_effector(e)), effectors)
 end
 
 # Aerodynamics has its own pre-pass too. Unlike the batchable kernels it needs
@@ -1642,13 +1645,7 @@ end
 # warning whose firing order would become worker-dependent in a slice.
 const _aero_prepass_effector = SimulationModel.EffectorRouting.aero_prepass_effector
 
-@inline function _count_aero_prepass_effectors(effectors::Tuple)::Int
-    count = 0
-    @inbounds for e in effectors
-        _aero_prepass_effector(e) && (count += 1)
-    end
-    return count
-end
+@inline _count_aero_prepass_effectors(effectors::Tuple)::Int = _count_effectors(_aero_prepass_effector, effectors)
 
 # The reduction and assembly can ride on the last pre-pass when every effector
 # has one and that pass is unambiguous: harmonics, or exactly one aero effector.
@@ -1656,12 +1653,7 @@ end
     _count_flat_queue_only_effectors(effectors) == 0 &&
     (_has_any_harmonics_effector(effectors) || _count_aero_prepass_effectors(effectors) == 1)
 
-@inline function _has_any_aero_prepass_effector(effectors::Tuple)::Bool
-    @inbounds for e in effectors
-        _aero_prepass_effector(e) && return true
-    end
-    return false
-end
+@inline _has_any_aero_prepass_effector(effectors::Tuple)::Bool = _any_effector(_aero_prepass_effector, effectors)
 
 # The batchable kernels fill the slots of spacecraft `lo:hi` only, from a
 # context computed once per RHS call on one thread (`_batchable_context`): the
@@ -1999,6 +1991,118 @@ function _accumulate_harmonics_flat_batch!(
     end
     return nothing
 end
+
+# The per-spacecraft routes (serial, satellite_batch, per_satellite_effector_reduce)
+# evaluate the harmonics model one spacecraft at a time, through the scalar
+# kernel. The batch kernel gives the same bits and runs faster once its batch
+# fills a vector register: on a Ryzen 9 9900X (AVX-512, 8 doubles), L50, it ran
+# at 0.44x the scalar kernel's speed at a batch of 1, 0.82x at 4, 0.99x at 7,
+# then 1.87x at 8, 2.25x at 16 and 2.47x at 32. So when one worker does the
+# whole prefill and there are at least as many spacecraft as vector lanes, the
+# harmonics of every active spacecraft are computed up front in one batch, and
+# the per-spacecraft loop reads its result (see `_prefilled_harmonics_force`)
+# where it would have called the scalar kernel. The batch size and the host's
+# vector width are the only inputs: nothing is timed.
+#
+# A prefill split over several workers is not taken. The gain was measured with
+# one worker (RHS time per call down 35.8% for 8 spacecraft); with 64 workers
+# and 8 spacecraft each (449 spacecraft) it was not measured to help, so that
+# case keeps the scalar loop.
+
+# Float64 lanes the batch kernel fills a vector with, from the host CPU's
+# features: avx512f 8, avx2 4, anything else (no x86 feature found, another
+# architecture, or a lookup that fails) 8. Width 2 was never measured, and
+# batching below the width loses to the scalar kernel, so reading too wide only
+# delays batching while reading too narrow batches too early. The same holds for
+# a process started with a narrower `-C` target: the features describe the host,
+# so it batches later than it could, never earlier. `has_feature(name)` looks up
+# a CPUID feature by constant name and throws if it cannot; it is an argument so
+# a test can make it fail.
+function _simd_width_from(has_feature::F)::Int where {F}
+    try
+        has_feature(:JL_X86_avx512f) && return 8
+        has_feature(:JL_X86_avx2) && return 4
+    catch
+    end
+    return 8
+end
+
+# `Base.BinaryPlatforms.CPUID` is a private Base module (Pkg selects artifacts with it).
+function _cpuid_has_feature(name::Symbol)::Bool
+    isdefined(Base.BinaryPlatforms, :CPUID) || error("Base.BinaryPlatforms.CPUID is missing")
+    C = Base.BinaryPlatforms.CPUID
+    (isdefined(C, :test_cpu_feature) && isdefined(C, name)) || error("CPUID.$name is missing")
+    return C.test_cpu_feature(getfield(C, name))
+end
+
+# Read on first use in each process, and cleared by `_reset_process_local_state!`,
+# so a precompiling host's answer never reaches the image.
+const _FLOAT64_SIMD_WIDTH = Ref(0)
+function _float64_simd_width()::Int
+    w = _FLOAT64_SIMD_WIDTH[]
+    w == 0 || return w
+    return _FLOAT64_SIMD_WIDTH[] = _simd_width_from(_cpuid_has_feature)
+end
+
+# Workers for the prefill: 1 when a single loop thread would run `n_items`
+# spacecraft and they fill one vector of `width` doubles, else 0 (scalar loop).
+@inline function _harmonics_prefill_workers(n_items::Int, loop_threads::Int, width::Int=_float64_simd_width())::Int
+    min(loop_threads, n_items) == 1 && n_items >= width && return 1
+    return 0
+end
+
+# Compute the first harmonics model's force on every active spacecraft it applies
+# to, with the batch kernel, and publish it in `rhs_harmonics_prefill` for the
+# per-spacecraft routes to read. Returns whether it did; the caller must clear
+# the publication (`_clear_harmonics_prefill!`) when the RHS call ends, since the
+# forces belong to this call's state. A second harmonics model, and any
+# spacecraft the model does not cover, go through the scalar kernel as before.
+function _prefill_harmonics_forces!(p, t::Float64, sc_state, dynamic_effectors::Tuple, use_rhs_batch::Bool)::Bool
+    # Skipped while the spin pool is active: the prefill was not measured with it.
+    _spin_barrier_active(p, _rhs_env_config(p)) && return false
+    return _prefill_first_harmonics!(dynamic_effectors, 1, length(dynamic_effectors), p, t, sc_state, use_rhs_batch)
+end
+
+# Peels the effector tuple so the model reaches `_prefill_harmonics_model!` at its
+# concrete type: a runtime index into the tuple would box it on every RHS call.
+@inline _prefill_first_harmonics!(::Tuple{}, eff_idx::Int, n_effectors::Int, p, t, sc_state, use_rhs_batch) = false
+@inline function _prefill_first_harmonics!(effectors::Tuple, eff_idx::Int, n_effectors::Int, p, t, sc_state, use_rhs_batch)
+    model = first(effectors)
+    model isa SimulationModel.GravitationalHarmonicsModel ||
+        return _prefill_first_harmonics!(Base.tail(effectors), eff_idx + 1, n_effectors, p, t, sc_state, use_rhs_batch)
+    return _prefill_harmonics_model!(model, eff_idx, n_effectors, p, t, sc_state, use_rhs_batch)
+end
+
+function _prefill_harmonics_model!(model, eff_idx::Int, n_effectors::Int, p, t::Float64, sc_state, use_rhs_batch::Bool)::Bool
+    # The loop finds a prefilled force by model identity alone, so a model object
+    # listed twice (with different scopes) would hand its second entry the
+    # first entry's slot. The scalar loop serves such a model correctly.
+    _count_effectors(e -> e === model, p.args.dynamics_model.dynamic_effectors) == 1 || return false
+    num_sats = length(sc_state)
+    work_items = p.shared_buffers.rhs_flat_work_items[]
+    length(work_items) < num_sats && resize!(work_items, num_sats)
+    scopes = _effector_scopes(p)
+    n_items = 0
+    @inbounds for sat_idx in 1:num_sats
+        (p.is_active[sat_idx] && _effector_applies(scopes, eff_idx, sat_idx)) || continue
+        n_items += 1
+        work_items[n_items] = sat_idx
+    end
+    _harmonics_prefill_workers(n_items, use_rhs_batch ? _rhs_batch_workers(p) : 1) == 0 && return false
+
+    forces_ref = p.shared_buffers.rhs_harmonics_prefill_forces
+    if size(forces_ref[]) != (3, n_effectors, num_sats)
+        forces_ref[] = zeros(Float64, 3, n_effectors, num_sats)
+    end
+    forces = forces_ref[]
+    lpi = _PERTURBATION_EFFECTORS._harmonics_lpi_at!(model, p, p.shared_buffers.et_start[] + t)
+    pool = _PERTURBATION_EFFECTORS._get_harmonics_batch_pool_cached!(p.shared_buffers.rhs_harmonics_batch_pool, model, 1, n_items)
+    _PERTURBATION_EFFECTORS._harmonics_flat_batch_kernel!(forces, eff_idx, model, sc_state, work_items, 1, n_items, lpi, pool[1])
+    p.shared_buffers.rhs_harmonics_prefill[] = (objectid(model), eff_idx)
+    return true
+end
+
+_clear_harmonics_prefill!(p) = (p.shared_buffers.rhs_harmonics_prefill[] = (UInt(0), 0); nothing)
 
 # One spacecraft of the aero pre-pass. Kept a separate, concretely typed
 # function rather than a closure body so every argument arrives with its own
@@ -4228,23 +4332,31 @@ function _spacecraft_dynamics_dispatch!(du::AbstractVector, u::AbstractVector, p
     if use_rhs_batch
         _prefill_shared_body_samples!(p, t, sc_state, dynamic_effectors)
     end
-    atmosphere_prefilled = _density_service_prefill!(p, t, sc_state, dynamic_effectors)
-    # Only the threaded loop folds the interlink term in; the serial loop gains
-    # nothing from it.
-    interlink = use_rhs_batch ? _interlink_fold_pass(du, u, p, t) : nothing
-    try
+    atmosphere_prefilled = false
+    harmonics_prefilled = false
+    # Everything published below is cleared in the `finally`, and each publication
+    # is made inside the `try`: a throw in a later prefill or in the interlink
+    # pass must not leave an earlier one set for the next call to read.
+    interlink = try
+        atmosphere_prefilled = _density_service_prefill!(p, t, sc_state, dynamic_effectors)
+        harmonics_prefilled = _prefill_harmonics_forces!(p, t, sc_state, dynamic_effectors, use_rhs_batch)
+        # Only the threaded loop folds the interlink term in; the serial loop gains
+        # nothing from it.
+        pass = use_rhs_batch ? _interlink_fold_pass(du, u, p, t) : nothing
         if use_rhs_batch
             minbatch = _rhs_batch_minbatch(p, length(spacecraft))
             @batch minbatch=minbatch for i in eachindex(sc_state)
                 _spacecraft_full_rhs!(sc_du, sc_state, p, i, t, spacecraft, dynamic_effectors, effector_decision, debug_control)
-                _apply_interlink_to_spacecraft!(interlink, p, i)
+                _apply_interlink_to_spacecraft!(pass, p, i)
             end
         else
             @inbounds for i in eachindex(sc_state)
                 _spacecraft_full_rhs!(sc_du, sc_state, p, i, t, spacecraft, dynamic_effectors, effector_decision, debug_control)
             end
         end
+        pass
     finally
+        harmonics_prefilled && _clear_harmonics_prefill!(p)
         if atmosphere_prefilled
             p.shared_buffers.rhs_planet_frame_prefilled[] = false
             p.shared_buffers.rhs_atmosphere_prefilled[] = false

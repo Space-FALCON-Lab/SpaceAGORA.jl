@@ -10,9 +10,11 @@
 # in the scalar kernel's order regardless of vectorisation. This file pins that
 # with two complementary checks `test/unit/simulation/harmonics_batch_parity_tests.jl`
 # does not already cover: batch sizes straddling common SIMD lane widths
-# (2/4/8 doubles), and a full end-to-end trajectory compared between the flat
-# (batch/SIMD) and per-satellite (scalar) RHS routes rather than just the raw
-# kernel call.
+# (2/4/8 doubles), and a full end-to-end trajectory compared across every RHS
+# route (flat, serial, satellite_batch, per_satellite_effector_reduce) rather
+# than just the raw kernel call. The per-spacecraft routes read their harmonics
+# from the batch kernel once each worker's batch fills a vector, and from the
+# scalar kernel below that, so the sizes below straddle that floor too.
 module HarmonicsKernelIdentityTests
 
 using Test
@@ -191,21 +193,184 @@ function hki_run(args, mode::String)
     return (times=collect(trajectory_times(recorder)), rows=trajectory_save_data(recorder))
 end
 
-@testset "a harmonics-only constellation's flat and per-satellite routes agree bit for bit" begin
-    planet = SM_HKI.Earth()
-    # 33 clears the default flat-route admission floor and straddles the 32
-    # doubles/4-double-lane boundary the kernel-level tests above target.
-    for (n_sats, L, M) in ((33, 30, 15), (8, 50, 6))
-        args = hki_configuration(planet, n_sats, L, M)
-        flat = hki_run(args, "flat")
-        satellite = hki_run(args, "satellite")
-        @test hki_bits(flat.times) == hki_bits(satellite.times)
-        @test length(flat.rows) == length(satellite.rows)
-        @test all(zip(satellite.rows, flat.rows)) do (a, b)
+# Every route against the flat one. 7 spacecraft is below the batch floor of the
+# per-spacecraft routes on an 8-lane target (they stay scalar), 8 and 11 are one batch, and 33 clears
+# the flat route's admission floor and splits over several batches.
+function hki_routes_agree(args, n_sats::Int)
+    flat = hki_run(args, "flat")
+    @test any(row -> norm(row[:pos][1]) > 0.0, flat.rows)   # the constellation moved
+    for mode in ("serial", "satellite", "per_satellite")
+        other = hki_run(args, mode)
+        @test hki_bits(flat.times) == hki_bits(other.times)
+        @test length(flat.rows) == length(other.rows)
+        @test all(zip(other.rows, flat.rows)) do (a, b)
             all(key -> all(i -> hki_bits(a[key][i]) == hki_bits(b[key][i]), 1:n_sats), keys(a))
         end
-        # The comparison is meaningful only if the constellation actually moved.
-        @test any(row -> norm(row[:pos][1]) > 0.0, flat.rows)
+    end
+end
+
+@testset "a harmonics-only constellation agrees bit for bit on every route" begin
+    planet = SM_HKI.Earth()
+    for (n_sats, L, M) in ((7, 20, 10), (8, 50, 6), (11, 20, 10), (33, 30, 15))
+        hki_routes_agree(hki_configuration(planet, n_sats, L, M), n_sats)
+    end
+end
+
+# Spacecraft the harmonics model does not cover (a scope) are skipped by the
+# batch; they must still get their other gravity, and the covered ones the same
+# bits as on the flat route.
+@testset "a scoped harmonics model agrees bit for bit on every route" begin
+    planet = SM_HKI.Earth()
+    args = hki_configuration(planet, 12, 30, 15)
+    harmonics = args.dynamics_model.dynamic_effectors[1]
+    effectors = (InverseSquaredGravityModel(), scoped(harmonics, BoundSpacecraft((1, 2, 3, 4, 5, 6, 7, 8, 9, 10))))
+    scoped_args = SM_HKI.SimConfig._with_configuration(args; dynamics_model=DynamicsModel(args.dynamics_model.spacecraft, effectors))
+    hki_routes_agree(scoped_args, 12)
+end
+
+# The window in which the per-spacecraft routes read precomputed forces: it
+# serves the first harmonics model to the spacecraft in its scope, bit for bit
+# what the scalar kernel gives, and no other model or call.
+@testset "the harmonics prefill serves only its model, inside its window" begin
+    planet = SM_HKI.Earth()
+    args = hki_configuration(planet, 12, 30, 15)
+    first_model = args.dynamics_model.dynamic_effectors[1]
+    second_model = GravitationalHarmonicsModel(12, 6, HKI_GRAVITY_FILE, planet)
+    effectors = (scoped(first_model, BoundSpacecraft((1, 2, 3, 4, 5, 6, 7, 8, 9, 10))),
+                 scoped(second_model, BoundSpacecraft((11, 12))))
+    two = SM_HKI.SimConfig._with_configuration(args; dynamics_model=DynamicsModel(args.dynamics_model.spacecraft, effectors))
+    sol = SpaceAGORA.ParallelProfiles.with_forced_plan(; rhs_mode=:serial) do
+        run_simulation(two; return_solution=true, visualization=false)
+    end
+    p, t = sol.prob.p, sol.t[end]
+    u = SE_HKI.state_view(copy(sol.u[end]), p)
+    p.shared_buffers.current_time[] = t   # the scalar kernel reads the run's current time
+    resolved = p.args.dynamics_model.dynamic_effectors
+    first_resolved = resolved[findfirst(e -> e isa GravitationalHarmonicsModel && e.L == 30, resolved)]
+    second_resolved = resolved[findfirst(e -> e isa GravitationalHarmonicsModel && e.L == 12, resolved)]
+    scalar = [SE_HKI._force_torque_without_wrench(first_resolved, u.sc[i], p, i)[1] for i in 1:10]
+    # The scalar path publishes nothing, and the per-spacecraft lookup stops at
+    # that check rather than computing `objectid` for every spacecraft.
+    published() = SE_HKI._harmonics_prefill_published(p.shared_buffers.rhs_harmonics_prefill[][1])
+    @test !published()
+    @test SE_HKI._prefilled_harmonics_force(first_resolved, p, 1) === nothing   # no window yet
+    @test SE_HKI._prefill_harmonics_forces!(p, t, u.sc, resolved, false)
+    @test published()
+    try
+        for i in 1:10
+            served = SE_HKI._force_torque_without_wrench(first_resolved, u.sc[i], p, i)[1]
+            @test hki_bits(served) == hki_bits(scalar[i])
+        end
+        @test SE_HKI._prefilled_harmonics_force(second_resolved, p, 11) === nothing
+    finally
+        SE_HKI._clear_harmonics_prefill!(p)
+    end
+    @test SE_HKI._prefilled_harmonics_force(first_resolved, p, 1) === nothing
+    @test !published()
+    # A prefill that would be split over several workers is not taken: the loop
+    # keeps the scalar kernel and nothing is published.
+    if SE_HKI._rhs_batch_workers(p) > 1
+        @test !SE_HKI._prefill_harmonics_forces!(p, t, u.sc, resolved, true)
+        @test !published()
+    end
+end
+
+# A throw after the prefill is published must not leave it published: the next
+# call would read this call's forces. The throw is injected in the loop (a
+# spacecraft marked as externally propagated whose runtime does not exist), after
+# the prefill has run. The window between the prefills and the `try` (the
+# interlink pass) cannot be reached without an interlink model; the dispatch now
+# has no statement there.
+@testset "a throw inside the RHS leaves no harmonics prefill published" begin
+    planet = SM_HKI.Earth()
+    args = hki_configuration(planet, 12, 30, 15)
+    sol = SpaceAGORA.ParallelProfiles.with_forced_plan(; rhs_mode=:serial) do
+        run_simulation(args; return_solution=true, visualization=false)
+    end
+    p, t = sol.prob.p, sol.t[end]
+    u = SE_HKI.state_view(copy(sol.u[end]), p)
+    du = SE_HKI.state_view(zero(copy(sol.u[end])), p)
+    published() = SE_HKI._harmonics_prefill_published(p.shared_buffers.rhs_harmonics_prefill[][1])
+    buffers = p.shared_buffers
+    @test !published()
+    buffers.external_present[] = true
+    buffers.external_owner[12] = 1          # the last spacecraft, so the others have been served first
+    try
+        SpaceAGORA.ParallelProfiles.with_forced_plan(; rhs_mode=:serial) do
+            @test_throws BoundsError SE_HKI._spacecraft_dynamics_dispatch!(du, u, p, t)
+        end
+    finally
+        buffers.external_present[] = false
+        buffers.external_owner[12] = 0
+    end
+    @test !published()
+end
+
+# The loop finds a prefilled force by model identity, so one model object listed
+# twice (with different scopes) is left to the scalar loop.
+@testset "a harmonics model listed twice is not prefilled" begin
+    planet = SM_HKI.Earth()
+    args = hki_configuration(planet, 12, 30, 15)
+    model = args.dynamics_model.dynamic_effectors[1]
+    effectors = (scoped(model, BoundSpacecraft((1, 2, 3, 4, 5, 6, 7, 8, 9))),
+                 scoped(model, BoundSpacecraft((10, 11, 12))))
+    twice = SM_HKI.SimConfig._with_configuration(args; dynamics_model=DynamicsModel(args.dynamics_model.spacecraft, effectors))
+    sol = SpaceAGORA.ParallelProfiles.with_forced_plan(; rhs_mode=:serial) do
+        run_simulation(twice; return_solution=true, visualization=false)
+    end
+    p, t = sol.prob.p, sol.t[end]
+    u = SE_HKI.state_view(copy(sol.u[end]), p)
+    resolved = p.args.dynamics_model.dynamic_effectors
+    @test count(e -> e isa GravitationalHarmonicsModel, resolved) == 2
+    @test resolved[1] === resolved[2]               # the premise: one object, two scopes
+    @test !SE_HKI._prefill_harmonics_forces!(p, t, u.sc, resolved, false)
+    @test !SE_HKI._harmonics_prefill_published(p.shared_buffers.rhs_harmonics_prefill[][1])
+end
+
+# One batch is taken only when a single worker does the whole prefill and the
+# spacecraft fill a vector of the host's width; a prefill split over several
+# workers is not taken. No timing and no CPU-specific constant.
+@testset "the harmonics prefill is taken for one worker with a full vector" begin
+    workers = SE_HKI._harmonics_prefill_workers
+    @test workers(7, 1, 8) == 0                  # under one 8-lane vector
+    @test workers(8, 1, 8) == 1
+    @test workers(64, 1, 8) == 1                 # a serial loop batches however many spacecraft
+    @test workers(8, 12, 8) == 0                 # 12 threads, one spacecraft each
+    @test workers(95, 12, 8) == 0                # several workers: scalar, even at slice 8
+    @test workers(449, 64, 8) == 0
+    @test workers(36, 12, 4) == 0
+    @test workers(3, 4, 4) == 0
+    @test workers(4, 1, 4) == 1 && workers(3, 1, 4) == 0   # 4-lane target
+    @test workers(0, 4, 8) == 0 && workers(0, 1, 8) == 0
+    width = SE_HKI._float64_simd_width()
+    @test width in (4, 8)
+    @test SE_HKI._float64_simd_width() == width   # cached
+    SE_HKI._FLOAT64_SIMD_WIDTH[] = 0              # what the precompile reset leaves
+    @test SE_HKI._float64_simd_width() == width
+    @test workers(width, 1) == 1
+end
+
+# Width from CPU features: avx512f 8, avx2 4, anything else 8 (too wide only
+# delays batching), including a lookup that fails.
+@testset "the vector width comes from CPU features and falls back to 8" begin
+    from = SE_HKI._simd_width_from
+    @test from(name -> name in (:JL_X86_avx512f, :JL_X86_avx2)) == 8
+    @test from(name -> name == :JL_X86_avx2) == 4
+    @test from(name -> false) == 8
+    @test from(name -> error("lookup failed")) == 8
+    @test from(name -> name == :JL_X86_avx512f ? error("lookup failed") : true) == 8
+end
+
+# The private Base lookup the width relies on; if a Julia version moves it, this
+# fails here instead of the width silently falling back to 8.
+@testset "the private CPUID lookup exists on x86" begin
+    if Sys.ARCH in (:x86_64, :i686)
+        C = Base.BinaryPlatforms.CPUID
+        @test isdefined(C, :test_cpu_feature)
+        @test isdefined(C, :JL_X86_avx512f) && isdefined(C, :JL_X86_avx2)
+        @test SE_HKI._cpuid_has_feature(:JL_X86_avx2) isa Bool
+        @test SE_HKI._float64_simd_width() == (SE_HKI._cpuid_has_feature(:JL_X86_avx512f) ? 8 :
+                                               SE_HKI._cpuid_has_feature(:JL_X86_avx2) ? 4 : 8)
     end
 end
 
@@ -228,7 +393,7 @@ function hki_rhs_bytes(n_sats::Int, mode::String)
 end
 
 @testset "RHS allocation does not grow with the number of spacecraft" begin
-    for mode in ("flat", "satellite", "serial")
+    for mode in ("flat", "satellite", "serial", "per_satellite")
         small = hki_rhs_bytes(33, mode)
         large = hki_rhs_bytes(66, mode)
         @info "RHS bytes per call" mode small large
@@ -237,6 +402,18 @@ end
         # strict `large <= small` flakes. The slack is below 33 extra
         # spacecraft times the 64 bytes of an escaped force/torque pair.
         @test large <= small + 1024 skip=!_HKI_ALLOC_CHECKS
+    end
+end
+
+# The flat route asks these of the effector tuple on every RHS call; a loop over
+# a heterogeneous tuple boxes each effector, so they must stay free of allocation.
+@testset "the flat route's effector queries do not allocate" begin
+    effectors = (GravitationalHarmonicsModel(8, 8, HKI_GRAVITY_FILE, SM_HKI.Earth()), AerodynamicCoefficientfM())
+    for query in (SE_HKI._has_any_batchable_effector, SE_HKI._count_non_batchable_effectors,
+                  SE_HKI._has_any_harmonics_effector, SE_HKI._count_flat_queue_only_effectors,
+                  SE_HKI._count_aero_prepass_effectors, SE_HKI._has_any_aero_prepass_effector)
+        query(effectors)
+        @test (@allocated query(effectors)) == 0 skip=!_HKI_ALLOC_CHECKS
     end
 end
 

@@ -255,6 +255,16 @@ chooses between threads and processes like any other Monte Carlo workload.
 Process-based campaigns (separate workers started with
 `addprocs`) each have their own lock and are unaffected.
 
+GRAM's epoch-level ephemeris (solar longitude, subsolar point, orbital radius)
+for Earth, Mars and Venus is answered from a table sampled from SPICE every
+1800 s and interpolated, so a query takes no SPICE lock once its span is built.
+The values differ from the exact SPICE ones by up to about 3e-9 deg (subsolar
+longitude, which is SPICE's own epoch rounding) and by less in the other
+quantities. A start epoch whose estimated error is above the target, or whose
+kernel coverage ends within the table's nodes, uses the exact path.
+`SPACEAGORA_GRAM_EPHEMERIS_TABLE=off` selects the exact path, as does
+`SPACEAGORA_GRAM_EPHEMERIS_CACHE=off`, which also disables the one-entry cache.
+
 ### Automatic native GRAM pooling and wind histories
 
 The density callback's isolated pool, which spreads native GRAM queries across

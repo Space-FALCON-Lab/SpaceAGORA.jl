@@ -122,11 +122,11 @@ function main()
     # put the whole difference between locked and pooled inside the noise.
     print("warm-up ... "); flush(stdout)
     gts_solve(minimum(GTS_SIZES), GTS_WARMUP_S,
-              vcat(gts_density_env("freeze", GTS_WARMUP_S), gts_pool_env(0), GTS_WIDTH_ENV))
+              vcat(gts_density_env("freeze", GTS_WARMUP_S), gts_pool_env(0)))
     gts_solve(minimum(GTS_SIZES), GTS_WARMUP_S,
-              vcat(gts_density_env("freeze", GTS_WARMUP_S), gts_pool_env(2), GTS_WIDTH_ENV))
+              vcat(gts_density_env("freeze", GTS_WARMUP_S), gts_pool_env(2)))
     gts_solve(minimum(GTS_SIZES), GTS_WARMUP_S,
-              vcat(gts_density_env("lookahead", GTS_WARMUP_S), gts_pool_env(0), GTS_WIDTH_ENV))
+              vcat(gts_density_env("lookahead", GTS_WARMUP_S), gts_pool_env(0)))
     println("done")
 
     for n in GTS_SIZES, path in GTS_DENSITY
@@ -136,7 +136,7 @@ function main()
         # of them instead of on whichever ran last. The reported ratio is taken
         # from each arm's minimum, which is the least contaminated repeat.
         for rep in 1:GTS_REPEATS, pool in GTS_POOL
-            env = vcat(gts_density_env(path, GTS_MISSION), gts_pool_env(pool), GTS_WIDTH_ENV)
+            env = vcat(gts_density_env(path, GTS_MISSION), gts_pool_env(pool))
             r = gts_solve(n, GTS_MISSION, env)
             push!(get!(group, pool, Float64[]), r.wall_s)
             push!(rows, join((nthreads, n, GTS_EI_KM, path, pool, rep,

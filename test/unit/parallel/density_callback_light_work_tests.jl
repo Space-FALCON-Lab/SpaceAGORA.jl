@@ -80,8 +80,6 @@ const WIDE_ENV = [
     "SPACEAGORA_INNER_THREAD_BUDGET" => nothing,
     "SPACEAGORA_DENSITY_CALLBACK_PARALLEL" => "auto",
     "SPACEAGORA_DENSITY_CALLBACK_THREAD_THRESHOLD" => "1",
-    "SPACEAGORA_DENSITY_CALLBACK_AUTO_THREAD_MIN_BUDGET" => "2",
-    "SPACEAGORA_DENSITY_CALLBACK_LOCKFREE_AUTO_THREAD_MIN_BUDGET" => "2",
 ]
 
 const OFF_ENV = vcat(WIDE_ENV, ["SPACEAGORA_DENSITY_CALLBACK_PARALLEL" => "off"])
@@ -130,30 +128,6 @@ end
         withenv_plan(vcat(WIDE_ENV, ["SPACEAGORA_DENSITY_CALLBACK_PARALLEL" => "on"])...) do
             forced = CB._density_callback_thread_decision(args, N_SATS; heavy_work=false)
             @test forced.use_threads == true
-        end
-    end
-end
-
-# The pre-solve width sweep times the callback with GRAM serial, so its pin
-# must not set the width of the isolated GRAM pool (the lock-free caller): a
-# pin of 1 would switch the pool and its trial off for the whole run.
-@testset "the pinned callback width leaves the lock-free pool width alone" begin
-    if Threads.nthreads() < 2
-        @test_skip "needs julia --threads>=2 to exercise the threaded dispatch"
-    else
-        args = light_work_config(N_SATS)
-        withenv_plan(WIDE_ENV...) do
-            p = light_work_params(args)
-            unpinned = CB._density_callback_thread_decision(p, args, N_SATS; heavy_work=true, lock_free=true)
-            @test unpinned.allotment > 1
-            p.shared_buffers.density_callback_width[] = 1
-            pooled = CB._density_callback_thread_decision(p, args, N_SATS; heavy_work=true, lock_free=true)
-            @test pooled.allotment == unpinned.allotment
-            @test pooled.use_threads == unpinned.use_threads
-            # The staging loop still follows the pin.
-            staging = CB._density_callback_thread_decision(p, args, N_SATS; heavy_work=true)
-            @test staging.allotment == 1
-            @test !staging.use_threads
         end
     end
 end
@@ -233,7 +207,7 @@ end
         PP._width_cost_cache[7] = PP.WidthCost([2, 4, 7], [10e3, 20e3, 30e3], [10e3, 20e3, 30e3], 200_000)
         args = light_work_config(N_SATS)
         p = light_work_params(args)
-        p.shared_buffers.policy_env_config[] = SpaceAGORA.SimulationModel.PolicyDecisionEnvConfig(7, false, 4, 16, 4, 16, true, true)
+        p.shared_buffers.policy_env_config[] = SpaceAGORA.SimulationModel.PolicyDecisionEnvConfig(7, false, true, true)
         work = PP.ItemWork()
         for _ in 1:(PP.ITEM_WORK_WARMUP + PP.ITEM_WORK_SAMPLES)
             fill!(PP.item_ns_scratch!(work, 2), 1e6)

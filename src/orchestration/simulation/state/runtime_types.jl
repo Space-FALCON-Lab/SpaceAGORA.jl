@@ -252,10 +252,6 @@ export RhsEffectorDecision, RhsExecutionPlan
     struct PolicyDecisionEnvConfig
         inner_thread_budget::Int
         outer_parallel_active::Bool
-        auto_min_budget_default::Int
-        auto_min_budget_density::Int
-        auto_min_budget_density_lockfree::Int
-        auto_min_budget_thermal::Int
         adaptive_enabled::Bool
         # SPACEAGORA_PARALLEL_POLICY_V2: the revised nested-inner gate, set by
         # R7.
@@ -353,7 +349,6 @@ export RhsEffectorDecision, RhsExecutionPlan
         flat_work_ns_threshold::Float64
         flat_work_per_worker_ns_threshold::Float64
         flat_cost_heterogeneity_threshold::Float64
-        flat_min_thread_budget::Int
         harmonics_batch_enabled::Bool
         harmonics_batch_min_sats_per_worker::Int
         # Routing only: satellites per worker before the default plan opens a
@@ -738,13 +733,6 @@ export RhsEffectorDecision, RhsExecutionPlan
         # hint-layer gate -- reading the scoped context -- could never see it.
         policy_context::Base.RefValue{Union{Nothing, AbstractPolicyContext}} =
             Ref{Union{Nothing, AbstractPolicyContext}}(nothing)
-        # Pre-solve calibrated width for the density callback (V2 only; see
-        # _calibrate_density_callback_width! in rhs_calibration.jl). 0 means no
-        # override: the per-call decision runs as usual. A positive value is
-        # returned by _density_callback_thread_decision without consulting the
-        # policy, with policy_applied=false since nothing was decided per call.
-        # The lock-free caller (the GRAM isolated pool) ignores it.
-        density_callback_width::Base.RefValue{Int} = Ref{Int}(0)
         rhs_env_config::Base.RefValue{Union{Nothing, RhsPlanEnvConfig}} = Ref{Union{Nothing, RhsPlanEnvConfig}}(nothing)
         callback_env_config::Base.RefValue{Union{Nothing, CallbackEnvConfig}} = Ref{Union{Nothing, CallbackEnvConfig}}(nothing)
         # Set when a resumed run restored the callbacks' run state from its

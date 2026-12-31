@@ -35,7 +35,9 @@ The other `SPACEAGORA_*` parallelism variables of earlier releases
 (`SPACEAGORA_PARALLEL_PROFILE`, the `*_PARALLEL` surface modes,
 `SPACEAGORA_RHS_EXECUTION_MODE`, `SPACEAGORA_PARALLEL_POLICY_*`, the
 `SPACEAGORA_PREDICTIVE_*` tuning, the outer-route, regret and GRAM pool
-threshold variables) are removed. They warn once per process, naming each, and
+threshold variables, and the fixed minimum thread budgets
+`SPACEAGORA_*AUTO_THREAD_MIN_BUDGET` and
+`SPACEAGORA_EFFECTOR_FLAT_MIN_THREAD_BUDGET`) are removed. They warn once per process, naming each, and
 are ignored; the list is in `routing/removed_settings.jl`.
 
 ## How a run is told what to do
@@ -192,9 +194,7 @@ force `adaptive=false`, so a paired comparison of `outer_inner_static` against
   on long solves instead of re-running the sweep in every process.
 - Callback and effector widths take the static `min(items, budget)`, and an
   inner split nested under an outer split is declined when its budget cannot
-  cover the items. The density callback also gets a short pre-solve width
-  sweep, and a narrower width is pinned only if the same paired
-  confidence-interval comparison shows it faster than the static one.
+  cover the items.
 - The coordinator collects garbage before dispatching a campaign, so a
   threaded campaign's heap does not stall the next campaign's process
   dispatch.

@@ -69,11 +69,10 @@ proves it by exporting `gram_thread_safe_instances` returning 1;
 `SPACEAGORA_GRAM_MARS_THREAD_SAFE_LIB=1` asserts it for a library that does
 not. Other planets need nothing.
 
-The density callback asks for the pool's width with `lock_free=true`. That
-skips the 16-thread minimum budget the shared-lock path uses for native GRAM
-(`SPACEAGORA_DENSITY_CALLBACK_AUTO_THREAD_MIN_BUDGET`), so the pool is
-reachable with fewer than 16 threads. It is still bounded by the available
-thread budget and its other eligibility checks.
+The density callback asks for the pool's width with `lock_free=true`, so the
+width is not taken from the shared instance's measured work, which includes the
+queueing on its lock. The pool is bounded by the available thread budget and its
+other eligibility checks.
 
 ## Wind history and identity
 

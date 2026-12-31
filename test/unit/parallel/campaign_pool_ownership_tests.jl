@@ -7,6 +7,7 @@ module CampaignPoolOwnershipTests
 
 using Test
 using Distributed
+using Logging
 using SpaceAGORA
 
 const SC = SpaceAGORA.SimulationCampaigns
@@ -20,6 +21,17 @@ const SAMPLE_DEFINITION = quote
     (::PoolOwnershipSolve)(seed) = (sleep(0.2); 2seed)
 end
 Core.eval(Main, SAMPLE_DEFINITION)
+
+# A sample function, defined only here, whose samples after the first `free` wait
+# on `gate`. A worker that never evaluated this cannot read it either, and the
+# held samples keep the queue open until the test releases the gate.
+Core.eval(Main, quote
+    struct PoolOwnershipGatedSolve
+        gate::Base.Event
+        free::Int
+    end
+    (g::PoolOwnershipGatedSolve)(seed) = (sleep(0.2); seed > g.free && wait(g.gate); 2seed)
+end)
 
 function start_worker(; with_sample::Bool)
     flags = ["--threads=2", "--startup-file=no", "--project=$(Base.active_project())"]
@@ -60,10 +72,11 @@ end
 const FEATURES = SC.campaign_route_features(samples=24, density_family="exponential", mission_time_s=1000.0)
 const TUNING = PP.OuterRouteTuning(process_max_workers=4)
 
-dispatch(seeds, pool_cap) = Base.invokelatest() do
-    SC._dispatch_earned(Main.PoolOwnershipSolve(), seeds, min(length(seeds), Threads.nthreads()), pool_cap,
+dispatch(f, seeds, pool_cap) = Base.invokelatest() do
+    SC._dispatch_earned(f, seeds, min(length(seeds), Threads.nthreads()), pool_cap,
                         FEATURES, TUNING; fail_fast=false)
 end
+dispatch(seeds, pool_cap) = dispatch(Main.PoolOwnershipSolve(), seeds, pool_cap)
 
 @testset "campaign pool ownership" begin
 
@@ -98,10 +111,31 @@ end
 end
 
 @testset "workers that cannot read the sample function leave the campaign to the threads" begin
+    # The pool's probe of its workers runs in a task the campaign does not wait
+    # for, and it is that probe that warns. So the samples after the first wave
+    # are held until the warning has been logged: the campaign cannot finish
+    # first, however slow the machine, and nothing here depends on a duration.
     seeds = collect(1:24)
-    r = with_caller_pool([start_worker(with_sample=false), start_worker(with_sample=false)]) do pool
-        within(() -> @test_logs((:warn, r"process-pool worker failed"), match_mode=:any, dispatch(seeds, 2)); seconds=240)
+    gate = Base.Event()
+    f = Main.PoolOwnershipGatedSolve(gate, Threads.nthreads())
+    logger = Test.TestLogger(min_level=Logging.Warn)
+    warned() = lock(logger.lock) do
+        any(l -> occursin("process-pool worker failed", string(l.message)), logger.logs)
     end
+    r = with_caller_pool([start_worker(with_sample=false), start_worker(with_sample=false)]) do pool
+        # Released by the warning; the timeout only ends a run that never warns,
+        # which then fails the test below instead of hanging.
+        releaser = @async (timedwait(warned, 120) ; notify(gate))
+        out = within(seconds=240) do
+            with_logger(logger) do
+                dispatch(f, seeds, 2)
+            end
+        end
+        notify(gate)
+        wait(releaser)
+        out
+    end
+    @test warned()
     @test r !== nothing
     @test [s.value for s in r.samples] == 2 .* seeds
     @test r.route !== :process

@@ -16,17 +16,13 @@
 #              shape the other WS11 workstreams dump. Note what it does NOT do:
 #              every member starts above the 120 km entry interface, so
 #              `in_atmosphere` is false for all of them and the look-ahead cache
-#              never builds; and the density callback's automatic minimum thread
-#              budget of 16 keeps the pool from engaging on an 8-thread machine.
-#              So on this configuration the pool is expected to change nothing
-#              because it never runs -- which is worth recording, and is not
-#              evidence about the pool.
+#              never builds. So on this configuration the pool is expected to
+#              change nothing because it never evaluates GRAM -- which is worth
+#              recording, and is not evidence about the pool.
 #
 #   engaged    the configuration under which the pool actually evaluates GRAM:
 #              the low constellation from `run_scaling.jl`, entry interface
-#              above it, and the density callback's minimum thread budget
-#              lowered so the pooled batch call clears its `workers > 1` guard.
-#              This is the dump that carries the bit-identity claim.
+#              above it. This is the dump that carries the bit-identity claim.
 #
 # Usage:
 #   julia --project=. --threads=4 \
@@ -85,9 +81,6 @@ end
 function gtsd_env(pool::Int)
     env = gts_density_env(GTSD_DENSITY, GTSD_MISSION)
     append!(env, gts_pool_env(pool))
-    # The width override is for the study's own arms only. A "default" dump
-    # (pool < 0) must see exactly what a user sees, overrides included.
-    GTSD_CONFIG == "engaged" && pool >= 0 && append!(env, GTS_WIDTH_ENV)
     return env
 end
 

@@ -124,9 +124,8 @@ end
 
 @testset "a threaded satellite batch does not nest a threaded effector team" begin
     if Threads.nthreads() < 4
-        # Below 4 threads the effector-flat-queue's own thread-budget floor
-        # (_rhs_flat_min_thread_budget, default 4) routes to :satellite_batch
-        # before the nested-route split this file is testing is even reached.
+        # Measured at 2 threads: the plan does not take the nested route this
+        # file tests (the preconditions below fail), so it needs 4.
         @test_skip "needs julia --threads>=4 to exercise the nested route"
     else
         probe = guard_plan(NESTING_ENV)

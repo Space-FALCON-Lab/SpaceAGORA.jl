@@ -339,39 +339,6 @@ end
     end
 end
 
-@testset "R6 coverage: density callback width calibration" begin
-    args_c, p_c, u_c = _r6_fixture(n_sats = 8, mission_time = 3600.0)
-    dir = mktempdir()
-    try
-        withenv_plan("SPACEAGORA_CALLBACK_WIDTH_CALIBRATE" => "1", "SPACEAGORA_CALLBACK_WIDTH_CALIBRATE_MIN_STEPS" => "0", "SPACEAGORA_CALLBACK_WIDTH_CALIBRATE_N_TIMED" => "2", "SPACEAGORA_RHS_CALIBRATION_PATH" => joinpath(dir, "cbw.toml")) do
-            @test _R6_SE._callback_width_calibrate_enabled()
-            @test _R6_SE._callback_width_n_timed() == 2
-            @test _R6_SE._callback_width_min_steps() == 0.0
-            @test _R6_SE._callback_width_candidates(1) == [1]
-            @test _R6_SE._callback_width_candidates(6) == [1, 2, 4, 6]
-            @test _R6_SE._choose_callback_width(Dict(1 => 10.0, 2 => 4.0), 2) == 2
-            @test _R6_SE._choose_callback_width(Dict(1 => 4.0, 2 => 10.0), 2) == 1
-            @test _R6_SE._choose_callback_width(Dict(1 => 4.0), 2) == 1
-            @test _R6_SE._estimated_accepted_steps(p_c) > 0.0
-            _R6_SE._initialize_runtime_env_config!(p_c)
-            penv = p_c.shared_buffers.policy_env_config[]
-            @test penv !== nothing && penv.policy_v2
-            _R6_SE._calibrate_density_callback_width!(p_c, u_c, args_c)
-            @test p_c.shared_buffers.density_callback_width[] >= 0
-        end
-        withenv("SPACEAGORA_CALLBACK_WIDTH_CALIBRATE_N_TIMED" => "abc") do
-            @test _R6_SE._callback_width_n_timed() == 4
-        end
-        withenv("SPACEAGORA_CALLBACK_WIDTH_CALIBRATE_MIN_STEPS" => "-3") do
-            @test _R6_SE._callback_width_min_steps() == 200.0
-        end
-    finally
-        p_c.shared_buffers.density_callback_width[] = 0
-        _R6_SE._initialize_runtime_env_config!(p_c)
-        _r6_reset_calib_cache!()
-    end
-end
-
 @testset "R6 coverage: identification inside a solve" begin
     args_s, _, _ = _r6_fixture(mission_time = 60.0)
     dir = mktempdir()

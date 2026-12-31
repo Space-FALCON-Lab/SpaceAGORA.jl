@@ -419,7 +419,7 @@ end
         # the thread each ran on (0: not ticked).
         function tick_due(due_set)
             model = ThreadedGd(n)
-            withenv_plan("SPACEAGORA_CONTROL_CALLBACK_THREAD_THRESHOLD" => "8", "SPACEAGORA_AUTO_THREAD_MIN_BUDGET" => "2";
+            withenv_plan("SPACEAGORA_CONTROL_CALLBACK_THREAD_THRESHOLD" => "8";
                          control=:auto) do
                 CB._gnc_tick_scope!(SpaceAGORA.update_guidance!, model, nothing, stand_in, 0.0, n, slot, in(due_set))
             end
@@ -486,7 +486,7 @@ end
         # each spacecraft times itself; once it has, the slot sizes the ticks itself.
         slot = SM.GNCScopeSlot("test", AllSpacecraft(), collect(1:n))
         model = CheapGd(n)
-        withenv_plan("SPACEAGORA_CONTROL_CALLBACK_THREAD_THRESHOLD" => "8", "SPACEAGORA_AUTO_THREAD_MIN_BUDGET" => "2";
+        withenv_plan("SPACEAGORA_CONTROL_CALLBACK_THREAD_THRESHOLD" => "8";
                      control=:auto) do
             for _ in 1:(PP.ITEM_WORK_WARMUP + PP.ITEM_WORK_SAMPLES + 3)
                 CB._gnc_tick_scope!(SpaceAGORA.update_guidance!, model, nothing, stand_in, 0.0, n, slot, in((2, 3)))
@@ -494,17 +494,6 @@ end
         end
         @test PP.item_work_ready(CB._slot_site(slot).work)
         @test findall(>(0), model.threads) == [2, 3]
-    end
-
-    @testset "the step estimate counts the GNC ticks, which are solver stops" begin
-        estimate(rates; dt_max=20.0, mission_time=16392.0) = SpaceAGORA.SimulationEngine._estimated_accepted_steps((;
-            args=(; mission_configuration=(; mission_time),
-                integration_tolerances=(; dt_max_orbit=dt_max),
-                guidance_model=(; guidance_rates=rates[1]), navigation_model=(; navigation_rates=rates[2]),
-                control_model=(; control_rates=rates[3]))))
-        @test estimate(([1 / 3], Float64[], [1 / 3])) ≈ 16392 * 3     # the ticks: 49176, not mission / dt_max = 819.6
-        @test estimate((Float64[], Float64[], [1.0, 0.5])) ≈ 16392 * 2  # the fastest clock counts
-        @test estimate((Float64[], Float64[], Float64[])) ≈ 16392 / 20.0   # no clocks: the step bound
     end
 
     @testset "two due ticks leave a live spin pool alone" begin

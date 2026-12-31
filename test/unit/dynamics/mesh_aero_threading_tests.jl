@@ -96,7 +96,7 @@ end
     if Threads.nthreads()<2
         @test_skip Threads.nthreads()>=2
     else
-        withenv_plan("SPACEAGORA_INNER_THREAD_BUDGET"=>"2", "SPACEAGORA_EFFECTOR_PARALLEL_HEAVY_ONLY"=>"0", "SPACEAGORA_EFFECTOR_THREAD_THRESHOLD"=>"1", "SPACEAGORA_EFFECTOR_MAX_THREADS"=>"2", "SPACEAGORA_EFFECTOR_FLAT_MIN_SATS"=>"2", "SPACEAGORA_EFFECTOR_FLAT_MIN_THREAD_BUDGET"=>"2", "SPACEAGORA_EFFECTOR_FLAT_WORK_NS_THRESHOLD"=>"1", "SPACEAGORA_RHS_FLAT_WORK_PER_WORKER_NS_THRESHOLD"=>"1"; outer_active=false, effector=:on) do
+        withenv_plan("SPACEAGORA_INNER_THREAD_BUDGET"=>"2", "SPACEAGORA_EFFECTOR_PARALLEL_HEAVY_ONLY"=>"0", "SPACEAGORA_EFFECTOR_THREAD_THRESHOLD"=>"1", "SPACEAGORA_EFFECTOR_MAX_THREADS"=>"2", "SPACEAGORA_EFFECTOR_FLAT_MIN_SATS"=>"2", "SPACEAGORA_EFFECTOR_FLAT_WORK_NS_THRESHOLD"=>"1", "SPACEAGORA_RHS_FLAT_WORK_PER_WORKER_NS_THRESHOLD"=>"1"; outer_active=false, effector=:on) do
             for orientation in (false,true)
                 args=configuration(;orientation)
                 before=deepcopy(args.dynamics_model.dynamic_effectors[2].surrogates[1].coeff_a)

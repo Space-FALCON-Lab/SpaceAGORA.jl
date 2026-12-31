@@ -6,8 +6,8 @@ using SpaceAGORA.SimulationModel
 include(joinpath(@__DIR__, "..", "..", "helpers", "withenv_plan.jl"))
 
 # The callback sites (control ticks, thermal, density) size a threaded region
-# from the per-item work they measured, in place of the item thresholds, the
-# minimum budgets and the nested-split gate they used before. These tests give
+# from the per-item work they measured, in place of the item thresholds and
+# the nested-split gate they used before. These tests give
 # the model synthetic work and start-and-join costs, so what they pin does not
 # depend on the machine running them.
 
@@ -33,7 +33,7 @@ function measured_work(item_ns; items=4, heaviest_ns=item_ns)
     return work
 end
 
-const ENV7 = SpaceAGORA.SimulationModel.PolicyDecisionEnvConfig(BUDGET, false, 4, 16, 4, 16, true, true)
+const ENV7 = SpaceAGORA.SimulationModel.PolicyDecisionEnvConfig(BUDGET, false, true, true)
 
 decide(items, work; env=ENV7, kwargs...) = PP.thread_policy_decision(
     items, env; mode=:auto, threshold=8, source=:thermal_callback, work, kwargs...)
@@ -73,7 +73,7 @@ end
     @test @allocated(PP.predicted_widths(work, 64, BUDGET)) == 0
 end
 
-@testset "a site with measured work threads without the item threshold, minimum budget or nested gate" begin
+@testset "a site with measured work threads without the item threshold or nested gate" begin
     if Threads.nthreads() < 2
         @test_skip "needs julia --threads>=2"
     else
@@ -83,10 +83,8 @@ end
         @test !decide(2, unmeasured).use_threads                      # 2 < threshold 8
         @test !decide(2, unmeasured).modeled
         @test decide(64, unmeasured).budget == BUDGET
-        @test !decide(64, unmeasured; env=SpaceAGORA.SimulationModel.PolicyDecisionEnvConfig(
-            BUDGET, false, 4, 16, 4, 16, true, true)).use_threads     # budget 7 < thermal minimum 16
-        # Measured: the item threshold (2 items, below 8) and the minimum budget (7, below
-        # 16) no longer keep 1 ms items serial ...
+        # Measured: the item threshold (2 items, below 8) no longer keeps 1 ms items
+        # serial ...
         d = decide(2, heavy)
         @test d.modeled && d.use_threads && d.allotment == 2
         # ... and many cheap items no longer thread because there are many.
@@ -113,7 +111,7 @@ end
         d = decide(16, heavy; heavy_only=true, heavy_work=false)
         @test d.modeled && d.use_threads
         # Not under the policy that sizes by model.
-        legacy = SpaceAGORA.SimulationModel.PolicyDecisionEnvConfig(BUDGET, false, 4, 16, 4, 16, true, false)
+        legacy = SpaceAGORA.SimulationModel.PolicyDecisionEnvConfig(BUDGET, false, true, false)
         @test !decide(2, heavy; env=legacy).modeled
     end
 end

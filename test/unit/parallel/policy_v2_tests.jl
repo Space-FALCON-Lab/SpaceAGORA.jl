@@ -339,20 +339,27 @@ end
     end
 end
 
-@testset "Density callback width ladder and finalist" begin
-    SE = SpaceAGORA.SimulationEngine
-    @test SE._callback_width_candidates(12) == [1, 2, 4, 8, 12]
-    @test SE._callback_width_candidates(8) == [1, 2, 4, 8]
-    @test SE._callback_width_candidates(1) == [1]
-    @test SE._callback_width_candidates(3) == [1, 2, 3]
-    # The screen returns the finalist; whether it replaces the static width is
-    # the confidence-interval comparison's decision, not this function's.
-    @test SE._choose_callback_width(Dict(1 => 100.0, 2 => 60.0, 4 => 40.0, 8 => 50.0), 8) == 4
-    @test SE._choose_callback_width(Dict(1 => 100.0, 2 => 60.0, 4 => 46.0, 8 => 50.0), 8) == 4
-    # Static fastest: it is its own finalist.
-    @test SE._choose_callback_width(Dict(1 => 100.0, 4 => 60.0, 8 => 50.0), 8) == 8
-    # Static unmeasurable: the best measured candidate is taken.
-    @test SE._choose_callback_width(Dict(1 => 100.0, 4 => 60.0, 8 => Inf), 8) == 4
-    # Ties resolve to the narrower width.
-    @test SE._choose_callback_width(Dict(2 => 40.0, 4 => 40.0, 8 => 50.0), 8) == 2
+@testset "A site that has not measured its work threads at any budget above one" begin
+    # The fixed minimum budgets (4, and 16 for the GRAM density and thermal
+    # callbacks) used to answer "no" here. Now the item threshold decides.
+    if Base.Threads.nthreads() < 2
+        @test_skip "needs julia --threads>=2"
+    else
+        PolicyEnv = SpaceAGORA.SimulationModel.PolicyDecisionEnvConfig
+        for source in (:other, :density_callback, :thermal_callback, :dynamic_effectors)
+            for budget in (2, 3)
+                env = PolicyEnv(budget, false, true, true)
+                d = PP.thread_policy_decision(8, env; mode = :auto, threshold = 4, source = source)
+                @test !d.modeled
+                @test d.use_threads
+                @test d.allotment == budget
+                # Below the item threshold the site still stays serial.
+                below = PP.thread_policy_decision(3, env; mode = :auto, threshold = 4, source = source)
+                @test !below.use_threads
+            end
+            # One thread of budget is never threaded.
+            @test !PP.thread_policy_decision(
+                8, PolicyEnv(1, false, true, true); mode = :auto, threshold = 4, source = source).use_threads
+        end
+    end
 end

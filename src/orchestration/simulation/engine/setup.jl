@@ -1041,8 +1041,8 @@ end
 #                             0.26 s  0.26 s  0.40 s  flat route
 #
 # (gravity_<n>sat_l50_vacuum_100000s and mcgrid_<n>sat_8mc_long, predictive.)
-# Above one thread the default floor stays: it gates the flat route's worker
-# team, which this measurement does not cover.
+# Above one thread the satellites-per-worker admission checks stay: they gate the
+# flat route's worker team, which this measurement does not cover.
 const _RHS_HARMONICS_FLAT_MIN_SATS_ONE_THREAD = 8
 
 @inline function _rhs_flat_min_sats_at_budget(env, dynamic_effectors::Tuple, budget::Int)::Int
@@ -1064,13 +1064,6 @@ end
 
 @inline function _rhs_flat_cost_heterogeneity_threshold()::Float64
     return _parse_positive_float_env("SPACEAGORA_EFFECTOR_FLAT_COST_HETEROGENEITY_THRESHOLD", 3.0)
-end
-
-@inline function _rhs_flat_min_thread_budget()::Int
-    return SimulationModel.ParallelPolicy.parse_thread_threshold_env(
-        "SPACEAGORA_EFFECTOR_FLAT_MIN_THREAD_BUDGET",
-        SimulationModel.ParallelPolicy.auto_thread_min_budget(),
-    )
 end
 
 @inline function _rhs_harmonics_flat_experimental_enabled()::Bool
@@ -1179,7 +1172,6 @@ function _snapshot_rhs_plan_env_config()::SimulationModel.RhsPlanEnvConfig
         _rhs_flat_work_ns_threshold(),
         _rhs_flat_work_per_worker_ns_threshold(),
         _rhs_flat_cost_heterogeneity_threshold(),
-        _rhs_flat_min_thread_budget(),
         _rhs_harmonics_batch_enabled(),
         _rhs_harmonics_batch_min_sats_per_worker(),
         _rhs_harmonics_flat_min_sats_per_worker(),
@@ -1690,26 +1682,6 @@ end
             dominant_axis=:satellite,
             policy_applied=inner_ed.policy_applied,
             effector_decision=inner_ed,
-        )
-    end
-
-    # Flat queue requires a minimum thread budget to amortize channel/worker overhead.
-    #
-    # A pre-pass-only stack is exempt, for the reason the budget-one branch
-    # above takes the flat route: its effectors are all served by the flat
-    # route's pre-passes, so the per-(satellite, effector) queue whose overhead
-    # this floor exists for is never built. The exemption keeps those batched
-    # kernels available below the queue's thread floor. The stack still has to
-    # pass the generic branch's work and satellites-per-worker admission checks.
-    # See docs/architecture/rhs_heuristic_defaults.md for the current controls.
-    if budget < env.flat_min_thread_budget && !_rhs_all_prepass_effectors(dynamic_effectors)
-        return (
-            mode=:satellite_batch,
-            allotment=1,
-            scheduler=:static,
-            dominant_axis=:satellite,
-            policy_applied=true,
-            effector_decision=_with_serial_effector_decision(effector_decision),
         )
     end
 
@@ -3011,7 +2983,6 @@ function _prepare_run_execution_policy!(p, u_start, args)
     _spin_barrier_tuner_reset!(p.shared_buffers.spin_barrier_tuner, false)
     # The whole-solve search tries the routes on real steps instead, and stores no verdict.
     (_solve_width_eligible(p) && !_rhs_precompile_plans_requested()) || _calibrate_rhs_plan_if_needed!(p, u_start, args)
-    _calibrate_density_callback_width!(p, u_start, args)
     # Per-region widths are searched during the solve, never during the sweep
     # above, which times whole plans and would read a search in progress.
     empty!(p.shared_buffers.rhs_region_tuners)

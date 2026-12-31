@@ -33,13 +33,10 @@ generic branch, or when the opt-in spin-barrier dispatch is active
 checks. The floor is a heuristic, not a guarantee that the chosen route is the
 fastest on every machine or workload.
 
-The generic flat branch also requires `SPACEAGORA_EFFECTOR_FLAT_MIN_THREAD_BUDGET`
-threads (default `SPACEAGORA_AUTO_THREAD_MIN_BUDGET`, itself 4 by default), to
-amortize the overhead of its work queue. A stack whose effectors are all served
-by pre-passes (`_rhs_all_prepass_effectors`) never builds that queue and is
-exempt from this floor, though it still has to pass the generic branch's work
-and spacecraft-per-worker checks. A stack with any queue-only effector keeps
-the floor.
+The generic flat branch has no minimum thread count of its own: at a budget of
+two or more it admits a stack by the work and spacecraft-per-worker checks
+above. Earlier releases also required four threads
+(`SPACEAGORA_EFFECTOR_FLAT_MIN_THREAD_BUDGET`, removed in 0.8.0).
 
 At a budget of one, a supported pre-pass-only stack with at least
 `SPACEAGORA_EFFECTOR_FLAT_MIN_SATS` spacecraft (default 24) takes the flat route

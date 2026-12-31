@@ -463,4 +463,10 @@ end
     @test !d.samples[1].success
 end
 
+@testset "a campaign says once when its pool uses more cores than Julia has threads" begin
+    @test_logs (:info, r"will use 16 cores, more than Julia's 4 threads.*SPACEAGORA_PERF_PROCS") SC._note_pool_cores(16, 4)
+    @test_logs SC._note_pool_cores(4, 4)       # as many cores as threads: nothing to say
+    @test_logs SC._note_pool_cores(0, 4)       # no pool
+end
+
 end # module

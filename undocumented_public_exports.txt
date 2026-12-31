@@ -1,5 +1,5 @@
 SpaceAGORA undocumented public exports report
-generated_utc=2026-12-31T19:24:23.840
+generated_utc=2026-12-31T21:04:04.366
 
 Known placeholder docs (listed in docs/public_api_symbols.jl): SpaceAGORA.ApoapsisTargetPeriapsisRaiseGuidanceModel, SpaceAGORA.load_rpo_station_cad_pointcloud, SpaceAGORA.load_rpo_station_cad_triangles, SpaceAGORA.load_rpo_station_pointcloud, SpaceAGORA.station_cad_path, SpaceAGORA.station_geometry_path, SpaceAGORA.thin_panel_inertia
 

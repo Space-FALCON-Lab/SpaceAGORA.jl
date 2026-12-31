@@ -10,7 +10,7 @@
 # the hook's one-way light time, which GRAM does not read from an injected state, does
 # not change what GRAM returns.
 module GRAMEphemerisHookProbes
-using Test, SpaceAGORA
+using Test, SpaceAGORA, Dates
 if Base.find_package("GRAMSuite") === nothing
     pushfirst!(LOAD_PATH, joinpath(dirname(dirname(pathof(SpaceAGORA))), "data", "GRAMSuite.jl"))
 end
@@ -156,6 +156,84 @@ end
     SpaceAGORA.TelemetryVerification._planet_from_name("mars")
     @test EXT._gram_table_ephemeris("MARS", missed, 100.0) !== nothing   # a planet in the table set
     @test EXT._gram_table_ephemeris("JUPITER", missed, 100.0) === nothing # a planet outside it
+end
+
+# A kernel reload bumps the generation; the old tables must go, not pile up beside the new ones.
+@testset "sampled epoch table: a kernel generation change drops the tables" begin
+    SpaceAGORA.TelemetryVerification._planet_from_name("earth")
+    EXT = Base.get_extension(SpaceAGORA, :SpaceAGORAGRAMSuiteExt)
+    hook = GRAMSuite._GRAM_EPHEMERIS_STATE_FN[]
+    initial_at(minute) = EM.GRAMAtmosphereModel(planet_name="earth",
+        initial_time=SM.InitialTime(year=2020, month=1, day=1, hour=0, minute=minute, second=0.0)).core.initial_time
+    set() = EXT._GRAM_TABLE_SLOTS["EARTH"].set
+    EXT.clear_gram_ephemeris_cache!()
+    hook("earth", initial_at(0), 100.0, 10.0, 20.0); hook("earth", initial_at(8), 100.0, 10.0, 20.0)
+    @test length(set().tables) == 2
+    SM.Planets._SPICE_KERNEL_POOL_GENERATION[] += UInt(1)
+    hook("earth", initial_at(8), 100.0, 10.0, 20.0)
+    @test set().generation == SM.Planets._SPICE_KERNEL_POOL_GENERATION[]
+    @test length(set().tables) == 1
+end
+
+# SPACEAGORA_GRAM_EPHEMERIS_CACHE=off asks for the exact, uncached computation, so it
+# bypasses the table too.
+@testset "sampled epoch table: the cache switch off answers exactly" begin
+    SpaceAGORA.TelemetryVerification._planet_from_name("earth")
+    hook = GRAMSuite._GRAM_EPHEMERIS_STATE_FN[]
+    initial = EM.GRAMAtmosphereModel(planet_name="earth", initial_time=SM.InitialTime(
+        year=2020, month=1, day=1, hour=0, minute=0, second=0.0)).core.initial_time
+    for t in (100.0, 777.7, 5400.5)
+        exact = withenv(() -> hook("earth", initial, t, 10.0, 20.0),
+                        "SPACEAGORA_GRAM_EPHEMERIS_TABLE" => "off", "SPACEAGORA_GRAM_EPHEMERIS_CACHE" => "off")
+        @test withenv(() -> hook("earth", initial, t, 10.0, 20.0), "SPACEAGORA_GRAM_EPHEMERIS_CACHE" => "off") == exact
+    end
+end
+
+spice_failed() = ccall((:failed_c, Base.get_extension(SpaceAGORA, :SpaceAGORAGRAMSuiteExt).SPICE.libcspice), Bool, ())
+
+# Mars' satellite kernel starts at 2000-01-01 00:00 UTC, so a start there has no nodes
+# before it, and a start near the end of coverage has none after it. Those spans answer
+# from the exact path; the rest of the table still works.
+@testset "sampled epoch table: edges of kernel coverage" begin
+    SpaceAGORA.TelemetryVerification._planet_from_name("mars")
+    EXT = Base.get_extension(SpaceAGORA, :SpaceAGORAGRAMSuiteExt)
+    hook = GRAMSuite._GRAM_EPHEMERIS_STATE_FN[]
+    SPICE = EXT.SPICE
+    spice(f) = lock(f, SPICE_LOCK)
+    covered(et) = try spice(() -> EXT._gram_body_ephemeris_uncached("MARS", et)); true
+                  catch e; e isa SPICE.SpiceError ? false : rethrow() end
+    initial_at(et) = (t = Dates.DateTime(spice(() -> SPICE.et2utc(et, "ISOC", 0)));
+        EM.GRAMAtmosphereModel(planet_name="mars", initial_time=SM.InitialTime(year=Dates.year(t),
+            month=Dates.month(t), day=Dates.day(t), hour=Dates.hour(t), minute=Dates.minute(t),
+            second=Float64(Dates.second(t)))).core.initial_time)
+    et_of(s) = spice(() -> SPICE.utc2et(s))
+    exact(initial, t) = withenv("SPACEAGORA_GRAM_EPHEMERIS_TABLE" => "off", "SPACEAGORA_GRAM_EPHEMERIS_CACHE" => "off") do
+        hook("mars", initial, t, 10.0, 20.0)
+    end
+    near(a, b) = all(isapprox.(a, b; atol=1e-7))
+    state_clean() = !spice_failed()
+
+    first_et = et_of("2000-01-01 00:00:00")
+    @test covered(first_et) && !covered(first_et - 3600)      # the edge this test is about
+    start = initial_at(first_et)
+    @test hook("mars", start, 100.0, 10.0, 20.0) == exact(start, 100.0)            # first span: exact path
+    later = 3 * 1800.0 + 100.0
+    @test near(hook("mars", start, later, 10.0, 20.0), exact(start, later))        # later span: table
+    @test !takes_spice_lock(() -> hook("mars", start, later + 100.0, 10.0, 20.0))
+    @test state_clean()
+
+    lo, hi = et_of("2060-01-01 00:00:00"), et_of("2100-01-01 00:00:00")             # bracket the end
+    @test covered(lo) && !covered(hi)
+    while hi - lo > 1.0
+        mid = (lo + hi) / 2
+        covered(mid) ? (lo = mid) : (hi = mid)
+    end
+    last_start = initial_at(lo - 1800.0)                                           # the start check needs 4 spans
+    @test hook("mars", last_start, 100.0, 10.0, 20.0) == exact(last_start, 100.0)
+    nearer = initial_at(lo - 3 * 3600.0)
+    @test near(hook("mars", nearer, 100.0, 10.0, 20.0), exact(nearer, 100.0))      # table
+    @test hook("mars", nearer, 2.8 * 3600.0, 10.0, 20.0) == exact(nearer, 2.8 * 3600.0)   # span past the end: exact
+    @test state_clean()
 end
 
 # The hook leaves oneWayLightTime at 0 instead of calling SPICE's ltime. GRAM skips its own

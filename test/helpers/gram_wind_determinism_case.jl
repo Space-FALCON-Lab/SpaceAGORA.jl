@@ -63,7 +63,9 @@ function wind_case_kernel_refresh()
     ext = Base.get_extension(SpaceAGORA, :SpaceAGORAGRAMSuiteExt)
     planets = SM.Planets
     epoch = SM.InitialTime(year=2020, month=1, day=1, hour=0, minute=0, second=0.0)
-    return withenv("SPACEAGORA_GRAM_EPHEMERIS_CACHE" => "on") do
+    # The epoch cache is under test, and its reference is the exact computation, so the
+    # sampled table (which is not bit-identical to it) is off here.
+    return withenv("SPACEAGORA_GRAM_EPHEMERIS_CACHE" => "on", "SPACEAGORA_GRAM_EPHEMERIS_TABLE" => "off") do
         ephemeris() = ext._gram_spice_ephemeris_state(
             "earth", epoch, 0.0, rad2deg(0.3), rad2deg(-1.2))
         before = ephemeris()

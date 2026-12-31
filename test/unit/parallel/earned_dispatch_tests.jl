@@ -261,7 +261,7 @@ end
     @test d.phase === :final
 end
 
-@testset "the threads' rate is kept while a pool started at once is starting" begin
+@testset "the threads' rate is refreshed while a pool that began on threads is starting" begin
     d = SC._EarnedDispatch(collect(1:20), 4)
     d.phase = :starting
     sleep(0.2)

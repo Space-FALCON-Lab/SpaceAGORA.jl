@@ -101,6 +101,11 @@ end
     file = joinpath(pkgdir(SpaceAGORA), "data", "planets", "gravity", "EarthGGM05C.csv")
     first_model = GravitationalHarmonicsModel(4, 4, file, Earth(""))
     @test GravitationalHarmonicsModel(4, 4, file, Earth("")) === first_model
-    @test GravitationalHarmonicsModel(4, 4, file, Mars("")) !== first_model
+    # A planet whose constants differ gets its own model, whatever its constants hash to.
+    other = Earth(μ=Earth("").μ * 1.001)
+    other_model = GravitationalHarmonicsModel(4, 4, file, other)
+    @test other_model !== first_model
+    @test other_model.planet.μ == other.μ
+    @test GravitationalHarmonicsModel(4, 4, file, Earth("")).planet.μ == Earth("").μ
 end
 end

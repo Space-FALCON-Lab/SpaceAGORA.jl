@@ -1847,6 +1847,7 @@ function _accumulate_harmonics_flat_batch!(
     needs_timing = plan.policy_applied
     started_ns = needs_timing ? time_ns() : UInt64(0)
 
+    # The let scopes the locals below, which the worker closure captures, away from the rest of the function.
     let allotment = capped_allotment
         workers = SimulationModel.ParallelPolicy.thread_worker_count(active_sats, allotment)
         n_workers = min(workers, n_items)
@@ -2156,6 +2157,7 @@ function _accumulate_aero_flat_batch!(
         after_slice === nothing || after_slice(item_start, item_end, n_items)
         return nothing
     end
+    # Scoped as above: `workers`, `nw` and `batch_size` are the closure's own.
     n_workers = let allotment = plan.allotment
         workers = SimulationModel.ParallelPolicy.thread_worker_count(n_items, allotment)
         nw = max(1, min(workers, n_items))
@@ -2472,47 +2474,17 @@ function _accumulate_dynamic_effectors_flat_slots!(
         end
         n_packets = packet_count   # assigned once, so the closure below does not box it
 
-        let allotment = plan.allotment
-            _rhs_foreach_worker(p,
-                :rhs_flat_queue_packets, n_packets, allotment; scheduler=_dispatch_scheduler(p, plan)
-            ) do worker_id, packet_idx
-                packet_started_ns = needs_timing ? time_ns() : UInt64(0)
-                @inbounds for item_idx in packet_starts[packet_idx]:packet_ends[packet_idx]
-                    item = work_items[item_idx]
-                    sat_idx = _constellation_node_sat_idx(item, exec_plan.n_effectors)
-                    eff_idx = _constellation_node_eff_idx(item, exec_plan.n_effectors)
-                    effector = dynamic_effectors[eff_idx]
-                    partition === nothing && (_batchable_effector(effector) || _harmonics_prepass_effector(effector) ||
-                                                      _aero_prepass_effector(effector)) && continue
-                    @views sc_view = sc_state[sat_idx]
-                    state_sample = _wrench_method_available(effector) ?
-                        _rhs_flat_state_sample_from_buffers(p.shared_buffers, spacecraft, sat_idx, orientation_sim) :
-                        nothing
-                    force, torque = _evaluate_dynamic_effector(effector, sc_view, state_sample, p, sat_idx, t)
-                    slots[1, eff_idx, sat_idx] = force[1]
-                    slots[2, eff_idx, sat_idx] = force[2]
-                    slots[3, eff_idx, sat_idx] = force[3]
-                    slots[4, eff_idx, sat_idx] = torque[1]
-                    slots[5, eff_idx, sat_idx] = torque[2]
-                    slots[6, eff_idx, sat_idx] = torque[3]
-                end
-                if needs_timing
-                    @inbounds packet_elapsed_ns[packet_idx] = Int64(time_ns() - packet_started_ns)
-                end
-                return nothing
-            end
-        end
-    else
-        let allotment = plan.allotment
-            _rhs_foreach_worker(p,
-                :rhs_flat_queue, count_items, allotment; scheduler=_dispatch_scheduler(p, plan)
-            ) do worker_id, item_idx
+        _rhs_foreach_worker(p,
+            :rhs_flat_queue_packets, n_packets, plan.allotment; scheduler=_dispatch_scheduler(p, plan)
+        ) do worker_id, packet_idx
+            packet_started_ns = needs_timing ? time_ns() : UInt64(0)
+            @inbounds for item_idx in packet_starts[packet_idx]:packet_ends[packet_idx]
                 item = work_items[item_idx]
                 sat_idx = _constellation_node_sat_idx(item, exec_plan.n_effectors)
                 eff_idx = _constellation_node_eff_idx(item, exec_plan.n_effectors)
                 effector = dynamic_effectors[eff_idx]
                 partition === nothing && (_batchable_effector(effector) || _harmonics_prepass_effector(effector) ||
-                                          _aero_prepass_effector(effector)) && return nothing
+                                                  _aero_prepass_effector(effector)) && continue
                 @views sc_view = sc_state[sat_idx]
                 state_sample = _wrench_method_available(effector) ?
                     _rhs_flat_state_sample_from_buffers(p.shared_buffers, spacecraft, sat_idx, orientation_sim) :
@@ -2524,8 +2496,34 @@ function _accumulate_dynamic_effectors_flat_slots!(
                 slots[4, eff_idx, sat_idx] = torque[1]
                 slots[5, eff_idx, sat_idx] = torque[2]
                 slots[6, eff_idx, sat_idx] = torque[3]
-                return nothing
             end
+            if needs_timing
+                @inbounds packet_elapsed_ns[packet_idx] = Int64(time_ns() - packet_started_ns)
+            end
+            return nothing
+        end
+    else
+        _rhs_foreach_worker(p,
+            :rhs_flat_queue, count_items, plan.allotment; scheduler=_dispatch_scheduler(p, plan)
+        ) do worker_id, item_idx
+            item = work_items[item_idx]
+            sat_idx = _constellation_node_sat_idx(item, exec_plan.n_effectors)
+            eff_idx = _constellation_node_eff_idx(item, exec_plan.n_effectors)
+            effector = dynamic_effectors[eff_idx]
+            partition === nothing && (_batchable_effector(effector) || _harmonics_prepass_effector(effector) ||
+                                      _aero_prepass_effector(effector)) && return nothing
+            @views sc_view = sc_state[sat_idx]
+            state_sample = _wrench_method_available(effector) ?
+                _rhs_flat_state_sample_from_buffers(p.shared_buffers, spacecraft, sat_idx, orientation_sim) :
+                nothing
+            force, torque = _evaluate_dynamic_effector(effector, sc_view, state_sample, p, sat_idx, t)
+            slots[1, eff_idx, sat_idx] = force[1]
+            slots[2, eff_idx, sat_idx] = force[2]
+            slots[3, eff_idx, sat_idx] = force[3]
+            slots[4, eff_idx, sat_idx] = torque[1]
+            slots[5, eff_idx, sat_idx] = torque[2]
+            slots[6, eff_idx, sat_idx] = torque[3]
+            return nothing
         end
     end
 
@@ -2783,13 +2781,11 @@ function _try_assign_flat_translational_rhs_direct_layout!(
     u_data = ComponentArrays.getdata(u)
     du_data = ComponentArrays.getdata(du)
     active_flags = p.is_active
-    let w = assembly_allotment
-        _rhs_foreach_worker(p,
-            :rhs_assembly_direct, length(u.sc), w
-        ) do _, sat_idx
-            _assign_rhs_direct_satellite!(du_data, u_data, totals, active_flags, stride, sat_idx)
-            return nothing
-        end
+    _rhs_foreach_worker(p,
+        :rhs_assembly_direct, length(u.sc), assembly_allotment
+    ) do _, sat_idx
+        _assign_rhs_direct_satellite!(du_data, u_data, totals, active_flags, stride, sat_idx)
+        return nothing
     end
     return true
 end
@@ -2877,21 +2873,19 @@ function _prefill_environment_samples!(p, t::Float64, sc_state; atmosphere::Bool
     # is not sampled here, as the per-satellite route does not sample it.
     scopes = _effector_scopes(p)
 
-    let w = worker_allotment
-        _rhs_foreach_worker(p, :rhs_atmosphere, num_sats, w) do _, sat_idx
-            if p.is_active[sat_idx]
-                @views sc_view = sc_state[sat_idx]
-                planet_frame = sample_planet_frame_with_lpi(sc_view, planet, l_pi)
-                @inbounds begin
-                    planet_pos[sat_idx] = planet_frame.pos_pp
-                    planet_vel[sat_idx] = planet_frame.vel_pp
-                    planet_alt[sat_idx] = planet_frame.alt_m
-                    planet_lat[sat_idx] = planet_frame.lat_rad
-                    planet_lon[sat_idx] = planet_frame.lon_rad
-                end
-                if per_sat_atmosphere && _atmosphere_wanted(scopes, sat_idx)
-                    _sample_atmosphere_from_planet_frame(sc_view, planet_frame, p, sat_idx, t; write_buffers=true)
-                end
+    _rhs_foreach_worker(p, :rhs_atmosphere, num_sats, worker_allotment) do _, sat_idx
+        if p.is_active[sat_idx]
+            @views sc_view = sc_state[sat_idx]
+            planet_frame = sample_planet_frame_with_lpi(sc_view, planet, l_pi)
+            @inbounds begin
+                planet_pos[sat_idx] = planet_frame.pos_pp
+                planet_vel[sat_idx] = planet_frame.vel_pp
+                planet_alt[sat_idx] = planet_frame.alt_m
+                planet_lat[sat_idx] = planet_frame.lat_rad
+                planet_lon[sat_idx] = planet_frame.lon_rad
+            end
+            if per_sat_atmosphere && _atmosphere_wanted(scopes, sat_idx)
+                _sample_atmosphere_from_planet_frame(sc_view, planet_frame, p, sat_idx, t; write_buffers=true)
             end
         end
     end
@@ -3042,16 +3036,14 @@ function _spacecraft_dynamics_flat_constellation_effector_queue!(
         else
             _accumulate_dynamic_effectors_flat_batch!(sc_state, p, t, dynamic_effectors, plan; partition=partition)
             totals = p.shared_buffers.rhs_flat_effector_totals[]
-            let w = plan.allotment
-                _rhs_foreach_worker(p,
-                    :rhs_assembly, length(sc_state), w
-                ) do _, i
-                    _assemble_flat_satellite!(
-                        sc_du, sc_state, du_data, u_data, p, t, totals, spacecraft,
-                        debug_control, direct_stride, rhs_kind, i,
-                    )
-                    _apply_interlink_to_spacecraft!(interlink, p, i)
-                end
+            _rhs_foreach_worker(p,
+                :rhs_assembly, length(sc_state), plan.allotment
+            ) do _, i
+                _assemble_flat_satellite!(
+                    sc_du, sc_state, du_data, u_data, p, t, totals, spacecraft,
+                    debug_control, direct_stride, rhs_kind, i,
+                )
+                _apply_interlink_to_spacecraft!(interlink, p, i)
             end
         end
     finally
@@ -3087,17 +3079,15 @@ function _spacecraft_dynamics_flat_batchable_only!(
     mass_buffers = shared_buffers.rhs_flat_state_mass_kg[]
     scopes = _effector_scopes(p)
     contexts = _batchable_contexts(dynamic_effectors, p, t)
-    let w = plan.allotment
-        _rhs_foreach_worker(p, :rhs_assembly, num_sats, w) do _, i
-            _accumulate_batchable_range!(
-                slots, dynamic_effectors, contexts, 1, pos_buffers, mass_buffers, scopes, p, i, i)
-            _reduce_flat_effector_slots_range!(totals, slots, dynamic_effectors, nothing, p.is_active, i, i)
-            _assemble_flat_satellite!(
-                sc_du, sc_state, du_data, u_data, p, t, totals, spacecraft,
-                debug_control, direct_stride, rhs_kind, i,
-            )
-            _apply_interlink_to_spacecraft!(interlink, p, i)
-        end
+    _rhs_foreach_worker(p, :rhs_assembly, num_sats, plan.allotment) do _, i
+        _accumulate_batchable_range!(
+            slots, dynamic_effectors, contexts, 1, pos_buffers, mass_buffers, scopes, p, i, i)
+        _reduce_flat_effector_slots_range!(totals, slots, dynamic_effectors, nothing, p.is_active, i, i)
+        _assemble_flat_satellite!(
+            sc_du, sc_state, du_data, u_data, p, t, totals, spacecraft,
+            debug_control, direct_stride, rhs_kind, i,
+        )
+        _apply_interlink_to_spacecraft!(interlink, p, i)
     end
     return nothing
 end

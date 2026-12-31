@@ -100,6 +100,11 @@ end
     r_i = SVector{3, Float64}(EARTH.Rp_e + 500e3, 1.0e5, 2.0e5)
     v_i = SVector{3, Float64}(10.0, 7.6e3, 12.0)
 
+    # A planet no solve has written holds a zero frame: an error, not a zero position.
+    unset = (L_PI=zeros(3, 3), ω=EARTH.ω)
+    @test_throws ErrorException r_intor_p!(r_i, v_i, unset)
+    @test_throws ErrorException r_pintor_i(r_i, v_i, unset)
+
     r_p_legacy, v_p_legacy = r_intor_p!(r_i, v_i, EARTH)
     @test norm(r_p_legacy) ≈ norm(r_i) rtol = 1e-12
     @test r_p_legacy ≈ SVector{3, Float64}(EARTH.L_PI * r_i) rtol = 1e-12

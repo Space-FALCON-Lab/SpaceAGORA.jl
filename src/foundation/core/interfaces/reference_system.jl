@@ -44,20 +44,33 @@ end
 
 # eop_iau2000a = fetch_iers_eop(Val(:IAU2000A))
 
+# A planet's `L_PI` is written by the solve that owns it; a planet that never ran
+# still holds zeros, and a rotation never has a zero row, so one row is enough to
+# tell. Raising here keeps a read outside a solve from returning a zero position.
+@inline function _set_frame(planet)
+    l_pi = planet.L_PI
+    (iszero(l_pi[1, 1]) && iszero(l_pi[1, 2]) && iszero(l_pi[1, 3])) &&
+        error("planet.L_PI was never set: it is written by a solve on this planet. " *
+              "Outside a solve use the epoch-aware r_intor_p!(r, v, planet, et, ephemerides_model).")
+    return l_pi
+end
+
 function r_intor_p!(r_i::SVector{3, Float64}, v_i::SVector{3, Float64}, planet::T)::Tuple{SVector{3, Float64}, SVector{3, Float64}} where T
     # Legacy fallback when the caller does not have an explicit ephemeris time.
     # From J2000 inertial to PCPF (planet centered/planet fixed).
     # planet.ω is the spin vector in planet-fixed axes (pole = +z), so the
     # transport term is applied after rotating into that frame.
-    r_p = SVector{3, Float64}(planet.L_PI * r_i)
-    v_p = SVector{3, Float64}(planet.L_PI * v_i - cross(planet.ω, r_p))
+    l_pi = _set_frame(planet)
+    r_p = SVector{3, Float64}(l_pi * r_i)
+    v_p = SVector{3, Float64}(l_pi * v_i - cross(planet.ω, r_p))
     return r_p, v_p
 end
 
 function r_pintor_i(r_p::SVector{3, Float64}, v_p::SVector{3, Float64}, planet::T)::Tuple{SVector{3, Float64}, SVector{3, Float64}} where T
     # From PCPF (planet centered/planet fixed) to J2000 inertial.
-    r_j2000 = SVector{3, Float64}(planet.L_PI' * r_p)
-    v_j2000 = SVector{3, Float64}(planet.L_PI' * (v_p + cross(planet.ω, r_p)))
+    l_pi = _set_frame(planet)
+    r_j2000 = SVector{3, Float64}(l_pi' * r_p)
+    v_j2000 = SVector{3, Float64}(l_pi' * (v_p + cross(planet.ω, r_p)))
     return r_j2000, v_j2000
 end
 

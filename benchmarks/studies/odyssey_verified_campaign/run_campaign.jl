@@ -103,7 +103,7 @@ ENV["SPACEAGORA_SOLVER_MODE"] = SOLVER_MODE
 ENV["SPACEAGORA_SOLVER_MAXITERS"] = string(TV._telemetry_solver_maxiters(:full))
 # The campaign never reads the per-step solver record (only the telemetry runner's
 # fallback_used flag does), so the history stays off unless set in ENV or kept with
-# --keep-history; it cuts the per-sample solve time 16-24% with identical outputs.
+# --keep-history. The outputs are identical either way.
 for name in ("SPACEAGORA_SOLVER_SAVE_EVERYSTEP", "SPACEAGORA_SOLVER_SAVE_ON")
     ENV[name] = OPTS["keep-history"] == "true" ? TV._telemetry_solver_save_env(name, SOLVER_MODE) :
                 isempty(strip(get(ENV, name, ""))) ? "false" : strip(ENV[name])

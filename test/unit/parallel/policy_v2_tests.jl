@@ -174,15 +174,15 @@ end
         withenv("SPACEAGORA_CORE_BUDGET" => "3", "SPACEAGORA_MEMORY_BUDGET_GB" => "0.001") do
             PPr.refresh_machine_topology!()
             @test PPr.memory_worker_cap() == 0
-            # Memory is applied before the request: a request of two cannot
-            # raise a cap that memory has already cut to the one-worker floor.
+            # The tuning's worker limit does not include memory: that is
+            # `process_memory_cap`, so the layout can tell the two apart.
             withenv_plan("SPACEAGORA_PERF_PROCS" => "2") do
-                @test PPr.OuterRouteTuning().process_max_workers == 1
+                @test PPr.OuterRouteTuning().process_max_workers == 2
             end
             withenv_plan("SPACEAGORA_PERF_PROCS" => "junk") do
-                @test PPr.OuterRouteTuning().process_max_workers == 1
+                @test PPr.OuterRouteTuning().process_max_workers == 3
             end
-            # And without V2 memory is not consulted at all.
+            # And without V2 the request is not consulted.
             withenv_plan("SPACEAGORA_PERF_PROCS" => "2"; adaptive = false) do
                 @test PPr.OuterRouteTuning().process_max_workers == 3
             end

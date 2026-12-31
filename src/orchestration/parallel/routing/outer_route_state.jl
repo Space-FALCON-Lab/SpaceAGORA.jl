@@ -67,10 +67,12 @@ Base.@kwdef struct OuterRouteTuning
     # more parallelism than the machine could deliver.
     # Pool workers already alive when this tuning was built. Their memory is
     # spent; the memory-aware caps charge them only their workload term. The
-    # campaign runner sets it from its pool (_campaign_route_tuning). Declared
-    # before process_max_workers, whose default reads it.
+    # campaign runner sets it from its pool (_campaign_route_tuning).
     process_workers_resident::Int = 0
-    process_max_workers::Int = _outer_process_worker_cap(process_workers_resident)
+    # Core and caller limit only (SPACEAGORA_PERF_PROCS included). Memory is not
+    # folded in: `process_memory_cap` reports it, so the layout can tell a memory
+    # bound from a caller's limit that happens to equal it.
+    process_max_workers::Int = _outer_process_core_cap()
     # V2: the process route is sized by memory as well as cores. Each worker is
     # priced at this process's resident set (never under 1.5 GB) plus native
     # GRAM's per-spacecraft footprint, against the memory budget less what this
@@ -119,13 +121,4 @@ end
     v = tryparse(Int, raw)
     (v === nothing || v <= 0) && return cap
     return max(1, min(cap, v))
-end
-
-@inline function _outer_process_worker_cap(resident::Int = 0)::Int
-    cap = _outer_process_core_cap()
-    outer_route_policy_v2() || return cap
-    # Memory binds here too, at the coordinator's footprint before any workload
-    # is built; effective_process_workers re-checks per workload. `resident`
-    # pool workers are already paid for (memory_worker_cap).
-    return max(1, min(cap, memory_worker_cap(resident=resident)))
 end

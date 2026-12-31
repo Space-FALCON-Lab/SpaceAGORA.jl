@@ -634,6 +634,15 @@ function _await_early_pool_start!()
     return nothing
 end
 
+# The pool is sized by the usable cores, not by Julia's thread count, so a
+# campaign that will use more cores than there are threads says so once, with the
+# setting that limits it. An `@info`, so the usual log filters silence it.
+function _note_pool_cores(pool_cores::Int, nthreads::Int)
+    pool_cores > nthreads && @info "This campaign's worker processes will use $pool_cores cores, more than Julia's $nthreads threads; " *
+        "limit them with SPACEAGORA_PERF_PROCS, taskset or a cgroup quota."
+    return nothing
+end
+
 function _run_campaign_earned(f, seeds::Vector, features::OuterRouteFeatures,
                               tuning::OuterRouteTuning; fail_fast::Bool)::MonteCarloResult
     n = length(seeds)
@@ -653,6 +662,9 @@ function _run_campaign_earned(f, seeds::Vector, features::OuterRouteFeatures,
     if n == 1 || (locals == 1 && pool_cap < _min_pool_workers(pool, slots))
         return run_monte_carlo(f, MonteCarloSpec(seeds=seeds, threads=1, fail_fast=fail_fast))
     end
+    # Slots round up across workers (6 workers of 11 slots for 64 cores), so the pool can
+    # hold a few more samples than there are cores; the cores it uses are capped by the budget.
+    _note_pool_cores((held > 0 || route === :process) ? min(pool_cap * slots, n, usable_core_budget()) : 0, nthreads)
     if _starts_on_warm_pool(route, pool_cap, _pool_startup_estimate(pool, pool_cap), _min_pool_workers(pool, slots))
         # The static runner reads `threads` as concurrent samples and converts
         # back to workers itself.

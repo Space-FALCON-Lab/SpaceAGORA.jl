@@ -93,3 +93,12 @@ end
     @test SpaceAGORA.adopt_process_workers!(pool, [7, 9]) == [7, 9]
     @test SpaceAGORA.adopt_process_workers!(pool, [9, 11]) == [7, 9, 11]   # idempotent on 9
 end
+
+@testset "a sample records the garbage-collection time it spent" begin
+    quiet = SCamp._run_monte_carlo_sample(x -> x, 1, 1)
+    @test quiet.success && 0.0 <= quiet.gc_s <= quiet.elapsed_s
+    collecting = SCamp._run_monte_carlo_sample(x -> (GC.gc(); x), 2, 1)
+    @test collecting.gc_s > 0.0
+    failed = SCamp._run_monte_carlo_sample(x -> error("boom"), 3, 1)
+    @test !failed.success && isfinite(failed.gc_s)
+end

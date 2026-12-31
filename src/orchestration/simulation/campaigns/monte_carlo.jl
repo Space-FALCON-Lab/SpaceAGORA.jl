@@ -504,9 +504,16 @@ single thread with no worthwhile pool, runs serially. Start Julia with threads
 
 ```julia
 result = run_monte_carlo(1:100) do seed
-    run_simulation(make_config_for_seed(seed); return_solution=true)
+    sol = run_simulation(make_config_for_seed(seed); return_solution=true)
+    (seed=seed, retcode=sol.retcode, final_state=sol.u[end])
 end
 ```
+
+The result holds every sample's return value until the campaign ends, so return
+only the fields you need. A sample that returns the whole `run_simulation` result
+keeps that sample's solution history in memory. If you need only the end state,
+pass `save_trajectory=false` (see `run_simulation`) so the solver keeps just the
+first and last state; without `return_solution=true` no solution is returned.
 
 The `parallel` and `threads` keywords were removed. They are still accepted: they
 are ignored, with a one-time warning. `MonteCarloSpec` fixes the worker count

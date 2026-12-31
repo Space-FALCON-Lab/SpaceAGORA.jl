@@ -26,7 +26,9 @@ function _orbit_rows_errors(
 )
     # The anchor epochs are the elapsed times the callback lands on exactly, on the saved rows' time axis.
     anchor_times = [a.elapsed_s for a in _scenario_state_anchors(cfg)]
-    extrema = _extract_extrema_series(results_df, args.environment_model.planet, cfg.orbit_altitude_mode; anchor_times_s=anchor_times)
+    extrema = _extract_extrema_series(results_df, args.environment_model.planet, cfg.orbit_altitude_mode;
+        anchor_times_s=anchor_times,
+        ephemerides_model=args.environment_model.ephemerides_model, et_start=_run_et_start(args))
     tele_peri = _load_telemetry_curve(cfg.telemetry_peri_path, max_points)
     tele_apo = _load_telemetry_curve(cfg.telemetry_apo_path, max_points)
     peri_bias = get(bias_by_event, "peri", 0.0)
@@ -84,16 +86,22 @@ function _orbit_rows_errors(
     return [peri_summary, apo_summary], [peri_errors, apo_errors]
 end
 
+# Geodetic altitude needs the planet-fixed frame at the sample's epoch `et`, taken
+# from `ephemerides_model`, never from `planet.L_PI`: that matrix belongs to a solve.
 @inline function _telemetry_altitude_km(
     pos_m::SVector{3, Float64},
     vel_mps::SVector{3, Float64},
     planet,
-    altitude_mode::Symbol
+    altitude_mode::Symbol;
+    ephemerides_model=nothing,
+    et::Union{Nothing, Float64}=nothing
 )::Float64
     if altitude_mode == :vacuum
         return (norm(pos_m) - planet.Rp_e) * 1e-3
     elseif altitude_mode == :oblate
-        pos_p, _ = r_intor_p!(pos_m, vel_mps, planet)
+        (ephemerides_model === nothing || et === nothing) &&
+            throw(ArgumentError("altitude_mode=:oblate needs ephemerides_model and the epoch et of the sample"))
+        pos_p, _ = r_intor_p!(pos_m, vel_mps, planet, et, ephemerides_model)
         return rtolatlong(pos_p, planet)[1] * 1e-3
     end
     throw(ArgumentError("Unsupported altitude_mode='$altitude_mode' in telemetry altitude calculation"))
@@ -114,7 +122,8 @@ function _time_aligned_rows_errors(
             cfg.extrema_min_separation_s;
             speed_kmps=tele_speed_kmps
         )
-        sim_extrema = _extract_extrema_series(results_df, args.environment_model.planet, cfg.orbit_altitude_mode)
+        sim_extrema = _extract_extrema_series(results_df, args.environment_model.planet, cfg.orbit_altitude_mode;
+            ephemerides_model=args.environment_model.ephemerides_model, et_start=_run_et_start(args))
         peri_bias = get(bias_by_event, "peri", 0.0)
         apo_bias = get(bias_by_event, "apo", 0.0)
         peri_speed_bias = get(bias_by_event, "peri_speed", 0.0)
@@ -197,7 +206,8 @@ function _time_aligned_rows_errors(
             SVector{3, Float64}(sim_x_m[i], sim_y_m[i], sim_z_m[i]),
             SVector{3, Float64}(sim_vx_mps[i], sim_vy_mps[i], sim_vz_mps[i]),
             args.environment_model.planet,
-            cfg.orbit_altitude_mode
+            cfg.orbit_altitude_mode;
+            ephemerides_model=args.environment_model.ephemerides_model, et=_run_et_start(args) + sim_time[i]
         )
     end
     sim_altitude_km .+= get(bias_by_event, "altitude_time", 0.0)

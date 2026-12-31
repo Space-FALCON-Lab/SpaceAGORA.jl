@@ -3,6 +3,7 @@ module TelemetryLoadingTests
 using Test
 using SpaceAGORA
 using DataFrames
+using CSV
 using StaticArrays
 using LinearAlgebra
 
@@ -78,7 +79,8 @@ end
         sc1_pos_1=[rp, rp + 1e4, rp + 2e4, rp + 1e4, rp, rp + 1e4, rp + 2e4], sc1_pos_2=zeros(n), sc1_pos_3=zeros(n),
         sc1_vel_1=[-5.0, 5.0, 5.0, -5.0, -5.0, 5.0, 5.0], sc1_vel_2=fill(3.0e3, n), sc1_vel_3=zeros(n))
     vac = TV._extract_extrema_series(df, planet, :vacuum)
-    obl = TV._extract_extrema_series(df, planet, :oblate)
+    obl = TV._extract_extrema_series(df, planet, :oblate;
+        ephemerides_model=SM.SimpleEphemeridesModel(), et_start=0.0)
     @test length(obl.peri.altitude) == length(vac.peri.altitude) >= 1
     @test all(isfinite, obl.peri.altitude)
     @test obl.peri.time_s == vac.peri.time_s && obl.apo.time_s == vac.apo.time_s   # same events, altitude only differs
@@ -246,6 +248,47 @@ end
             @test err isa ArgumentError && occursin(msg, err.msg)
         end
         @test_throws ArgumentError TV._load_time_aligned_telemetry(_time_aligned_cfg(p; cart...), 1)
+    end
+end
+
+# Regression: the planet a run was given is never written by the run (every
+# constructor call returns a planet of its own frame), so apsis altitudes taken
+# from `planet.L_PI` after the solve were computed with a zero frame and came out
+# about one planet radius low. The extractor rotates each saved row at its own epoch.
+@testset "oblate apsis altitudes after a solve on a fresh planet" begin
+    planet = SM.make_no_gram_planet(:earth)
+    rp_alt, ra_alt = 400.0e3, 1500.0e3
+    root = SM.Link(root=true, m=500.0, ref_area=12.0)
+    ic = SM.InitialCondition(ra=planet.Rp_e + ra_alt, rp=planet.Rp_e + rp_alt,
+                             i=53.0, ω=0.0, Ω=10.0, ν=0.0)
+    sc = SM.SpacecraftModel(SM.Joint[], [root], root, true, 500.0, 0.0, root.inertia, 0, 0, ic, 1)
+    ephemerides = SM.SimpleEphemeridesModel()
+    period = 2pi * sqrt(((2 * planet.Rp_e + rp_alt + ra_alt) / 2)^3 / planet.μ)
+    mktempdir() do dir
+        args = TV.make_example_config(
+            planet=planet, spacecraft=sc, mission_time=2.2 * period,
+            initial_time=SM.InitialTime(year=2020, month=1, day=1),
+            dynamic_effectors=(SM.InverseSquaredGravityModel(),), ephemerides_model=ephemerides,
+            results=true, verbose=false, results_directory=dir,
+            solver_config=SM.SolverConfig(solver_mode=:tsit5, maxiters=100_000))
+        SpaceAGORA.run_simulation(args; isolate_state=false, save_fields=TV._save_fields_for_study())
+        # The planet a scorer holds need not be the one the solve wrote: a fresh one has no frame.
+        planet = SM.make_no_gram_planet(:earth)
+        @test all(iszero, planet.L_PI)
+        df = CSV.read(joinpath(dir, "simulation_results.csv"), DataFrame)
+
+        # Geodetic and spherical altitude differ by less than the planet's ~21 km flattening.
+        ex = TV._extract_extrema_series(df, planet, :oblate;
+            ephemerides_model=ephemerides, et_start=TV._run_et_start(args))
+        ref = TV._extract_extrema_series(df, planet, :vacuum)
+        @test length(ex.peri.altitude) == length(ref.peri.altitude) >= 2
+        @test ex.peri.altitude ≈ ref.peri.altitude atol = 25.0
+        @test ex.apo.altitude ≈ ref.apo.altitude atol = 25.0
+        @test all(isapprox.(ex.peri.altitude, rp_alt * 1e-3; atol=25.0))
+        @test all(isapprox.(ex.apo.altitude, ra_alt * 1e-3; atol=25.0))
+
+        # Without a frame source the oblate altitude is an error, not a zero position.
+        @test_throws ArgumentError TV._extract_extrema_series(df, planet, :oblate)
     end
 end
 

@@ -19,6 +19,11 @@ end
     return lowercase(strip(planet_name)) == "earth" ? _EARTH_FALLBACK_BODY_FIXED_FRAME : nothing
 end
 
+# The run's start in the ephemerides model's seconds past J2000, the epoch that
+# `time = 0` of the saved rows refers to.
+_run_et_start(args)::Float64 = SimulationModel.EphemeridesModels.ephemerides_epoch_seconds(
+    args.environment_model.ephemerides_model, args.initial_time)
+
 function _initial_time_et(initial_time::InitialTime)::Float64
     utc = @sprintf(
         "%04d-%02d-%02dT%02d:%02d:%09.6f",
@@ -66,9 +71,14 @@ _j2000_to_planet_fixed_state(planet_name::String, et::Float64, r_m::SVector{3, F
 end
 
 """
-    _extract_extrema_series(df, planet, altitude_mode; anchor_times_s=Float64[])
+    _extract_extrema_series(df, planet, altitude_mode; anchor_times_s=Float64[],
+                            ephemerides_model=nothing, et_start=nothing)
 
 Periapsis and apoapsis series of the saved rows `df` (`time` in elapsed seconds).
+The `:oblate` altitude rotates each row into the planet-fixed frame at that row's
+own epoch, `et_start + time`, under `ephemerides_model`; both keywords are required
+there. The planet's `L_PI` is not used: it belongs to a solve and holds that solve's
+last frame, or zeros on a planet that never ran.
 `anchor_times_s` are the elapsed times at which state anchors were applied, on the
 same axis as `df.time`. An apsis whose bracketing row interval `[t[i], t[i+1])`
 contains an anchor time is kept with NaN `altitude`, `time_s` and `speed_kmps`,
@@ -78,7 +88,8 @@ The scorer drops the NaN events and counts them in `n_excluded_discontinuity`; o
 an axis that is not one event per integer orbit that count is of telemetry
 points, not of events.
 """
-function _extract_extrema_series(df::DataFrame, planet, altitude_mode::Symbol; anchor_times_s::AbstractVector{<:Real}=Float64[])
+function _extract_extrema_series(df::DataFrame, planet, altitude_mode::Symbol; anchor_times_s::AbstractVector{<:Real}=Float64[],
+                                 ephemerides_model=nothing, et_start=nothing)
     x = _require_column(df, ["sc1_pos_1", "sc1_position_1"], "position-x")
     y = _require_column(df, ["sc1_pos_2", "sc1_position_2"], "position-y")
     z = _require_column(df, ["sc1_pos_3", "sc1_position_3"], "position-z")
@@ -101,8 +112,8 @@ function _extract_extrema_series(df::DataFrame, planet, altitude_mode::Symbol; a
         @inbounds for i in eachindex(r)
             pos_i = SVector{3, Float64}(x[i], y[i], z[i])
             vel_i = SVector{3, Float64}(vx[i], vy[i], vz[i])
-            pos_p, _ = r_intor_p!(pos_i, vel_i, planet)
-            alt_km[i] = rtolatlong(pos_p, planet)[1] * 1e-3
+            alt_km[i] = _telemetry_altitude_km(pos_i, vel_i, planet, :oblate;
+                ephemerides_model=ephemerides_model, et=et_start === nothing ? nothing : et_start + t[i])
         end
     else
         throw(ArgumentError("Unsupported altitude_mode='$altitude_mode' in _extract_extrema_series"))

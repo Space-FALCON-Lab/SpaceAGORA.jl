@@ -522,6 +522,11 @@ function _build_time_aligned_reference(
     )
 end
 
+# The 48hr and CYG04 time axes count from 2025-06-06T00:00:00 UTC; the altitude
+# channel needs that epoch to rotate each sample into the Earth-fixed frame.
+_cygnss_epoch_et() = SM.ephemerides_epoch_seconds(SM.SpiceEphemeridesModel(),
+    SM.InitialTime(year=2025, month=6, day=6, hour=0, minute=0, second=0.0))
+
 function _build_cygnss_48hr_reference(outdir::String, stem::String)
     df = DataFrame(Arrow.Table(_CYGNSS_48HR_TELEMETRY_FEATHER))
     @test nrow(df) > 0
@@ -561,7 +566,9 @@ function _build_cygnss_48hr_reference(outdir::String, stem::String)
             SVector{3, Float64}(x_km[i], y_km[i], z_km[i]) .* 1.0e3,
             SVector{3, Float64}(vx_kmps[i], vy_kmps[i], vz_kmps[i]) .* 1.0e3,
             planet,
-            :oblate
+            :oblate;
+            ephemerides_model=SM.SpiceEphemeridesModel(),
+            et=_cygnss_epoch_et() + t_rel[i]
         ) for i in eachindex(t_rel)
     ]
 
@@ -655,7 +662,9 @@ function _build_cygnss_96hr_reference(outdir::String, stem::String)
             SVector{3, Float64}(x_km[i], y_km[i], z_km[i]) .* 1.0e3,
             SVector{3, Float64}(vx_kmps[i], vy_kmps[i], vz_kmps[i]) .* 1.0e3,
             planet,
-            :oblate
+            :oblate;
+            ephemerides_model=SM.SpiceEphemeridesModel(),
+            et=TV._initial_time_et(series.initial_time) + t_rel[i]
         ) for i in eachindex(x_km)
     ]
 
@@ -733,7 +742,9 @@ function _build_cygnss_cyg04_96hr_inertial_reference(outdir::String, stem::Strin
             SVector{3, Float64}(x_km[i], y_km[i], z_km[i]) .* 1.0e3,
             SVector{3, Float64}(0.0, 0.0, 0.0),
             planet,
-            :oblate
+            :oblate;
+            ephemerides_model=SM.SpiceEphemeridesModel(),
+            et=_cygnss_epoch_et() + t_abs[i]
         ) for i in eachindex(x_km)
     ]
 

@@ -346,9 +346,9 @@ end
     @test (four.workers, four.slots) == (4, 1)
 end
 
-# The memory cap and the caller's limit each bind alone, are equal, or neither
-# binds. When memory binds the pool keeps the cores' concurrency as hybrid
-# workers; a caller's limit stays the number of concurrent samples, even when
+# The memory cap and the caller's limit each bind alone, both bind, are equal, or
+# neither binds. When memory binds the pool keeps the allowed concurrency (cores
+# or caller's limit) as hybrid workers; a caller's limit stays the number of concurrent samples, even when
 # memory allows exactly that many.
 @testset "the layout tells a memory bound from a caller's limit that equals it" begin
     T > 1 || return
@@ -384,6 +384,10 @@ end
         # not raise it to the cores.
         w, s = layout(limit=6, memory_workers=6)
         @test w * s == 6
+        # Both bind, memory tighter: 6 processes hold the caller's 8 samples,
+        # not the cores' 12.
+        w, s = layout(limit=8, memory_workers=6)
+        @test w <= 6 && w * s == 8
         # Neither binds: the cores' 12.
         w, s = layout(limit=nothing, memory_workers=100)
         @test w * s == 12

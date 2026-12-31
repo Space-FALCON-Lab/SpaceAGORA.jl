@@ -64,11 +64,9 @@ Requirements and behavior:
 - A single run may use fewer threads than you gave Julia: a solve that takes more
   than a few seconds tries thread counts while it runs and keeps the fastest.
   The search costs up to a few percent of the solve and does not change results.
-- Give Julia one collector thread for every eight threads, and never fewer than
-  two: `julia --threads=64 --gcthreads=8`, or `julia --threads=8 --gcthreads=2`.
-  Julia's own default is one collector thread per compute thread, which slows
-  runs that allocate a lot on many threads. SpaceAGORA cannot change this once
-  Julia is running.
+- Garbage-collector threads are Julia's own default. To change them, start
+  Julia with `--gcthreads=N` or set `JULIA_NUM_GC_THREADS=N`; SpaceAGORA does
+  not set either.
 - The policy's decisions apply only for the duration of the call. Nothing is
   left in the process environment afterwards, also when the run throws or when
   several runs overlap on different tasks.
@@ -204,10 +202,8 @@ Each process worker is started with `--threads=1` unless the pool was grown
 with `threads_per_worker=T`, so it does not share the coordinator's Julia
 thread pool, and thread-based parallelism inside a worker's own
 `run_simulation` call does not depend on how many process workers are active.
-Each worker also gets `--gcthreads=max(2, T ÷ 8)`, so its collector threads are
-one eighth of its compute threads and never fewer than two. If you set
-`JULIA_NUM_GC_THREADS` in the environment, SpaceAGORA passes no `--gcthreads`
-flag and your value applies to every worker.
+Workers get no `--gcthreads` flag, so Julia's default applies to them, and
+`JULIA_NUM_GC_THREADS` in the environment applies to every worker.
 With `T > 1` (a processes-by-threads hybrid) every worker runs up to `T`
 samples of a campaign at once, one per thread. The router never sets `T`: a
 caller pre-starts the pool, for example

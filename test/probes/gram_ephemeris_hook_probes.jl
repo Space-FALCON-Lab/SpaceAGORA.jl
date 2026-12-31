@@ -31,7 +31,10 @@ function takes_spice_lock(call)
     return blocked
 end
 
+# The sampled table (SPACEAGORA_GRAM_EPHEMERIS_TABLE) answers every epoch and is not bit-identical, so the
+# epoch-cache checks below run with it off and the table has its own checks after them.
 @testset "injected ephemeris: lock-free hits, same values as the uncached computation" begin
+  withenv("SPACEAGORA_GRAM_EPHEMERIS_TABLE" => "off") do
     SpaceAGORA.TelemetryVerification._planet_from_name("earth")
     start = SM.InitialTime(year=2020, month=1, day=1, hour=0, minute=0, second=0.0)
     model = EM.GRAMAtmosphereModel(planet_name="earth", initial_time=start)
@@ -71,6 +74,37 @@ end
         SM.Planets._SPICE_KERNEL_POOL_GENERATION[] += UInt(1)
         @test takes_spice_lock(() -> hook("earth", initial, 105.0, 1.0, 2.0))
     end
+  end
+end
+
+@testset "sampled epoch table: close to CSPICE, exact at nodes, no lock on a built span" begin
+    SpaceAGORA.TelemetryVerification._planet_from_name("earth")
+    start = SM.InitialTime(year=2020, month=1, day=1, hour=0, minute=0, second=0.0)
+    initial = EM.GRAMAtmosphereModel(planet_name="earth", initial_time=start).core.initial_time
+    hook = GRAMSuite._GRAM_EPHEMERIS_STATE_FN[]
+    exact(t) = withenv("SPACEAGORA_GRAM_EPHEMERIS_TABLE" => "off", "SPACEAGORA_GRAM_EPHEMERIS_CACHE" => "off") do
+        hook("earth", initial, t, 10.0, 20.0)
+    end
+    angle_gap(a, b) = (d = abs(a - b); min(d, abs(d - 360.0)))
+    # A span boundary (1800 s), a node, and times that wander across several spans and a day.
+    for t in (0.0, 30.0, 1800.0, 1799.999, 3600.5, 86_399.7, 123_456.789)
+        a = hook("earth", initial, t, 10.0, 20.0)
+        b = exact(t)
+        @test angle_gap(a[2], b[2]) < 1e-8      # solar longitude, deg
+        @test abs(a[3] - b[3]) < 1e-8           # subsolar latitude, deg
+        @test angle_gap(a[4], b[4]) < 1e-8      # subsolar longitude, deg
+        @test abs(a[5] - b[5]) < 1e-12          # orbital radius, au
+        @test a[6] == b[6] && a[8] == b[8]      # light time and seconds per sol are constants
+        @test abs(a[1] - b[1]) < 1e-9 || abs(abs(a[1] - b[1]) - 24.0) < 1e-9   # solar time, h
+    end
+    for t in (0.0, 30.0, 1800.0, 3600.0)        # node epochs come back as CSPICE returned them
+        @test hook("earth", initial, t, 10.0, 20.0) == exact(t)
+    end
+    hook("earth", initial, 100.0, 1.0, 2.0)     # builds the span [0, 1800)
+    @test !takes_spice_lock(() -> hook("earth", initial, 777.7, 30.0, 40.0))
+    @test takes_spice_lock(() -> hook("earth", initial, 5400.5, 30.0, 40.0))   # a span not built yet
+    @test_throws ArgumentError withenv(() -> hook("earth", initial, 5.0, 1.0, 2.0),
+                                       "SPACEAGORA_GRAM_EPHEMERIS_TABLE" => "maybe")
 end
 
 # The hook leaves oneWayLightTime at 0 instead of calling SPICE's ltime. GRAM skips its own

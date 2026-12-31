@@ -384,10 +384,130 @@ function _gram_body_ephemeris(naif_name::String, et::Float64)::NTuple{6, Float64
     end
 end
 
+# ---------------------------------------------------------------------------
+# Sampled epoch table
+#
+# Each density call of each sample asks for the ephemeris at its own epoch, and a
+# Runge-Kutta stage is a new epoch, so the one-entry cache above misses on almost
+# every call of an independent sample and the miss runs three CSPICE calls under
+# the process-wide SPICE lock (about 15 us per call, held ~40% of a six-thread
+# solve). The quantities vary slowly: the table samples them from CSPICE once
+# per `_GRAM_TABLE_STEP_S` for the whole process and the lookup interpolates with a
+# cubic, so samples that share a start epoch also share the table and a lookup
+# takes no lock. The values are NOT bit-identical to the exact CSPICE ones (they
+# differ by the interpolation error, ~1e-10 deg at the 30 s step);
+# SPACEAGORA_GRAM_EPHEMERIS_TABLE=off restores the exact path.
+# ---------------------------------------------------------------------------
+
+const _GRAM_TABLE_STEP_S = 30.0
+const _GRAM_TABLE_SPAN_S = 1800.0
+const _GRAM_TABLE_NODES = round(Int, _GRAM_TABLE_SPAN_S / _GRAM_TABLE_STEP_S) + 5
+
+# Nodes of one span, with the two nodes before it and two after it, so every query
+# in the span has the four-node window around it. Angles are unwrapped.
+struct _GramTableChunk
+    longitude_sun::NTuple{_GRAM_TABLE_NODES, Float64}
+    subsolar_lat::NTuple{_GRAM_TABLE_NODES, Float64}
+    subsolar_lon::NTuple{_GRAM_TABLE_NODES, Float64}
+    radius_au::NTuple{_GRAM_TABLE_NODES, Float64}
+end
+mutable struct _GramTable
+    const generation::UInt
+    const start::NTuple{6, Float64}
+    const et0::Float64
+    @atomic chunks::Dict{Int, _GramTableChunk}
+end
+mutable struct _GramTableSlot
+    @atomic table::Union{Nothing, _GramTable}
+end
+const _GRAM_TABLE_SLOTS = Dict{String, _GramTableSlot}(
+    name => _GramTableSlot(nothing) for name in keys(_GRAM_SECONDS_PER_SOL)
+)
+
+@inline function _gram_ephemeris_table_enabled()::Bool
+    raw = lowercase(strip(get(ENV, "SPACEAGORA_GRAM_EPHEMERIS_TABLE", "on")))
+    raw in ("on", "1", "true", "yes") && return true
+    raw in ("off", "0", "false", "no") && return false
+    throw(ArgumentError(
+        "Unsupported SPACEAGORA_GRAM_EPHEMERIS_TABLE='$raw'. Use one of: on, off."
+    ))
+end
+
+function _unwrap_degrees(values::Vector{Float64})::Vector{Float64}
+    for i in 2:length(values)
+        values[i] += 360.0 * round((values[i - 1] - values[i]) / 360.0)
+    end
+    return values
+end
+
+# Computed under the SPICE lock; the chunk is immutable once published.
+function _gram_table_chunk(naif_name::String, et0::Float64, k::Int)::_GramTableChunk
+    first_t = k * _GRAM_TABLE_SPAN_S - 2 * _GRAM_TABLE_STEP_S
+    ls = Vector{Float64}(undef, _GRAM_TABLE_NODES)
+    lat = similar(ls); lon = similar(ls); rad = similar(ls)
+    for i in 1:_GRAM_TABLE_NODES
+        v = _gram_body_ephemeris_uncached(naif_name, et0 + first_t + (i - 1) * _GRAM_TABLE_STEP_S)
+        ls[i], lat[i], lon[i], rad[i] = v[1], v[2], v[3], v[4]
+    end
+    return _GramTableChunk(
+        NTuple{_GRAM_TABLE_NODES, Float64}(_unwrap_degrees(ls)), NTuple{_GRAM_TABLE_NODES, Float64}(lat),
+        NTuple{_GRAM_TABLE_NODES, Float64}(_unwrap_degrees(lon)), NTuple{_GRAM_TABLE_NODES, Float64}(rad),
+    )
+end
+
+@inline function _lagrange4_uniform(v::NTuple{N, Float64}, j::Int, s::Float64)::Float64 where {N}
+    # Nodes j..j+3 sit at -1, 0, 1, 2; the query is at s in [0, 1) after node j+1.
+    return (-s * (s - 1.0) * (s - 2.0) * v[j] / 6.0 +
+            (s + 1.0) * (s - 1.0) * (s - 2.0) * v[j + 1] / 2.0 -
+            (s + 1.0) * s * (s - 2.0) * v[j + 2] / 2.0 +
+            (s + 1.0) * s * (s - 1.0) * v[j + 3] / 6.0)
+end
+
+function _gram_table_ephemeris(naif_name::String, initial_time, el_time::Float64)::NTuple{6, Float64}
+    start = (Float64(initial_time.year), Float64(initial_time.month), Float64(initial_time.day),
+        Float64(initial_time.hour), Float64(initial_time.minute), Float64(initial_time.second))
+    slot = _GRAM_TABLE_SLOTS[naif_name]
+    generation = SpaceAGORA.SimulationModel.Planets._SPICE_KERNEL_POOL_GENERATION[]
+    table = @atomic :acquire slot.table
+    if table === nothing || table.generation != generation || table.start !== start
+        et0 = _gram_et0(_gram_utc_string(initial_time))
+        table = _GramTable(generation, start, et0, Dict{Int, _GramTableChunk}())
+        @atomic :release slot.table = table
+    end
+    k = floor(Int, el_time / _GRAM_TABLE_SPAN_S)
+    chunk = get(@atomic(:acquire, table.chunks), k, nothing)
+    if chunk === nothing
+        lock(_tl(:spice_ephemeris)) do
+            current = @atomic :acquire table.chunks
+            chunk = get(current, k, nothing)
+            if chunk === nothing
+                chunk = _gram_table_chunk(naif_name, table.et0, k)
+                grown = copy(current)
+                grown[k] = chunk
+                @atomic :release table.chunks = grown
+            end
+        end
+    end
+    # Node i sits at k*SPAN + (i - 3)*STEP, so the query lies between nodes m+3 and m+4
+    # and the window starts one node before that.
+    x = (el_time - k * _GRAM_TABLE_SPAN_S) / _GRAM_TABLE_STEP_S
+    m = clamp(floor(Int, x), 0, _GRAM_TABLE_NODES - 6)
+    j = m + 2
+    u = x - m
+    ls = mod(_lagrange4_uniform(chunk.longitude_sun, j, u), 360.0)
+    lat = _lagrange4_uniform(chunk.subsolar_lat, j, u)
+    lon = mod(_lagrange4_uniform(chunk.subsolar_lon, j, u), 360.0)
+    rad = _lagrange4_uniform(chunk.radius_au, j, u)
+    return (ls, lat, lon, rad, 0.0, _GRAM_SECONDS_PER_SOL[naif_name])
+end
+
 # The epoch-level ephemeris of `naif_name` at `el_time` after `initial_time`.
 # The common case, the same epoch as the previous query under unchanged kernels,
 # is answered without a lock.
 function _gram_epoch_ephemeris(naif_name::String, initial_time, el_time::Float64)::NTuple{6, Float64}
+    if isfinite(el_time) && 0.0 <= el_time < 1.0e9 && _gram_ephemeris_table_enabled()
+        return _gram_table_ephemeris(naif_name, initial_time, el_time)
+    end
     if _gram_ephemeris_cache_enabled()
         # Keyed by value, not by the InitialTime object: callers hand over either
         # GRAMSuite's or SpaceAGORA's type, and a held mutable one could change.

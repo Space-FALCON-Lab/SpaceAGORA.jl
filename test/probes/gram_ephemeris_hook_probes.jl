@@ -97,7 +97,7 @@ end
         @test a[6] == b[6] && a[8] == b[8]      # light time and seconds per sol are constants
         @test abs(a[1] - b[1]) < 1e-9 || abs(abs(a[1] - b[1]) - 24.0) < 1e-9   # solar time, h
     end
-    for t in (0.0, 30.0, 1800.0, 3600.0)        # node epochs come back as CSPICE returned them
+    for t in (0.0, 1800.0, 3600.0)              # span edges are nodes at any spacing and come back as CSPICE returned them
         @test hook("earth", initial, t, 10.0, 20.0) == exact(t)
     end
     hook("earth", initial, 100.0, 1.0, 2.0)     # builds the span [0, 1800)
@@ -105,6 +105,21 @@ end
     @test takes_spice_lock(() -> hook("earth", initial, 5400.5, 30.0, 40.0))   # a span not built yet
     @test_throws ArgumentError withenv(() -> hook("earth", initial, 5.0, 1.0, 2.0),
                                        "SPACEAGORA_GRAM_EPHEMERIS_TABLE" => "maybe")
+end
+
+@testset "table spacing follows the measured error" begin
+    SpaceAGORA.TelemetryVerification._planet_from_name("earth")
+    start = SM.InitialTime(year=2020, month=1, day=1, hour=0, minute=0, second=0.0)
+    initial = EM.GRAMAtmosphereModel(planet_name="earth", initial_time=start).core.initial_time
+    EXT = Base.get_extension(SpaceAGORA, :SpaceAGORAGRAMSuiteExt)
+    et0 = EXT._gram_et0(EXT._gram_utc_string(initial))
+    step(target) = lock(() -> EXT._gram_table_step("EARTH", et0; target_rel=target), SpaceAGORA.RuntimeServices.SPICE_LOCK)
+    @test step(1.0e-12) in EXT._GRAM_TABLE_SPAN_S ./ EXT._GRAM_TABLE_SPLITS
+    @test step(1.0e-3) == EXT._GRAM_TABLE_SPAN_S                 # a loose target keeps the coarsest spacing
+    # A target below CSPICE's own noise cannot be met by finer nodes; the rule stops where
+    # halving no longer helps instead of falling to the finest spacing.
+    @test step(1.0e-30) >= step(1.0e-12) / 2^6
+    @test step(1.0e-12) == step(1.0e-12)                          # deterministic: processes agree on the table
 end
 
 # The hook leaves oneWayLightTime at 0 instead of calling SPICE's ltime. GRAM skips its own

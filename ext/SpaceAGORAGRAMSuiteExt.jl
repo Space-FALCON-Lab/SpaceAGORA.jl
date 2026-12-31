@@ -392,29 +392,32 @@ end
 # every call of an independent sample and the miss runs three CSPICE calls under
 # the process-wide SPICE lock (about 15 us per call, held ~40% of a six-thread
 # solve). The quantities vary slowly: the table samples them from CSPICE once
-# per `_GRAM_TABLE_STEP_S` for the whole process and the lookup interpolates with a
+# at a spacing chosen from the quantities' own fourth differences
+# (`_gram_table_step`), for the whole process, and the lookup interpolates with a
 # cubic, so samples that share a start epoch also share the table and a lookup
 # takes no lock. The values are NOT bit-identical to the exact CSPICE ones (they
-# differ by the interpolation error, ~1e-10 deg at the 30 s step);
+# differ by the interpolation error, about 1e-10 deg, CSPICE's own noise level);
 # SPACEAGORA_GRAM_EPHEMERIS_TABLE=off restores the exact path.
 # ---------------------------------------------------------------------------
 
-const _GRAM_TABLE_STEP_S = 30.0
 const _GRAM_TABLE_SPAN_S = 1800.0
-const _GRAM_TABLE_NODES = round(Int, _GRAM_TABLE_SPAN_S / _GRAM_TABLE_STEP_S) + 5
+# Node spacings tried, coarsest first: the span split into this many intervals.
+const _GRAM_TABLE_SPLITS = (1, 2, 4, 8, 15, 30, 60)
+const _GRAM_TABLE_TARGET_REL = 1.0e-12
 
 # Nodes of one span, with the two nodes before it and two after it, so every query
 # in the span has the four-node window around it. Angles are unwrapped.
 struct _GramTableChunk
-    longitude_sun::NTuple{_GRAM_TABLE_NODES, Float64}
-    subsolar_lat::NTuple{_GRAM_TABLE_NODES, Float64}
-    subsolar_lon::NTuple{_GRAM_TABLE_NODES, Float64}
-    radius_au::NTuple{_GRAM_TABLE_NODES, Float64}
+    longitude_sun::Vector{Float64}
+    subsolar_lat::Vector{Float64}
+    subsolar_lon::Vector{Float64}
+    radius_au::Vector{Float64}
 end
 mutable struct _GramTable
     const generation::UInt
     const start::NTuple{6, Float64}
     const et0::Float64
+    const step_s::Float64
     @atomic chunks::Dict{Int, _GramTableChunk}
 end
 mutable struct _GramTableSlot
@@ -440,22 +443,50 @@ function _unwrap_degrees(values::Vector{Float64})::Vector{Float64}
     return values
 end
 
-# Computed under the SPICE lock; the chunk is immutable once published.
-function _gram_table_chunk(naif_name::String, et0::Float64, k::Int)::_GramTableChunk
-    first_t = k * _GRAM_TABLE_SPAN_S - 2 * _GRAM_TABLE_STEP_S
-    ls = Vector{Float64}(undef, _GRAM_TABLE_NODES)
-    lat = similar(ls); lon = similar(ls); rad = similar(ls)
-    for i in 1:_GRAM_TABLE_NODES
-        v = _gram_body_ephemeris_uncached(naif_name, et0 + first_t + (i - 1) * _GRAM_TABLE_STEP_S)
-        ls[i], lat[i], lon[i], rad[i] = v[1], v[2], v[3], v[4]
-    end
-    return _GramTableChunk(
-        NTuple{_GRAM_TABLE_NODES, Float64}(_unwrap_degrees(ls)), NTuple{_GRAM_TABLE_NODES, Float64}(lat),
-        NTuple{_GRAM_TABLE_NODES, Float64}(_unwrap_degrees(lon)), NTuple{_GRAM_TABLE_NODES, Float64}(rad),
-    )
+# Worst error estimate of the cubic interpolation over `target` at node spacing `step_s`,
+# from the fourth difference of five exact nodes around `et`: the cubic's error between
+# the middle nodes is at most 3/128 times the fourth difference. Angles are compared
+# with `target_rel * 360` degrees, the radius with `target_rel` of its own value.
+function _gram_table_error_ratio(naif_name::String, et::Float64, step_s::Float64, target_rel::Float64)::Float64
+    v = [_gram_body_ephemeris_uncached(naif_name, et + (i - 3) * step_s) for i in 1:5]
+    d4(q) = abs(q[1] - 4q[2] + 6q[3] - 4q[4] + q[5])
+    angles = (_unwrap_degrees([x[1] for x in v]), [x[2] for x in v], _unwrap_degrees([x[3] for x in v]))
+    ratio = maximum(3 / 128 * d4(q) / (target_rel * 360.0) for q in angles)
+    radius = [x[4] for x in v]
+    return max(ratio, 3 / 128 * d4(radius) / (target_rel * abs(radius[3])))
 end
 
-@inline function _lagrange4_uniform(v::NTuple{N, Float64}, j::Int, s::Float64)::Float64 where {N}
+# The coarsest node spacing whose error estimate meets the target, or the coarsest one
+# beyond which halving the spacing no longer cuts the estimate in half, which means the
+# estimate is CSPICE's own evaluation noise and finer nodes buy nothing. Taken at the
+# start epoch so every process of a campaign builds the same table; the quantities are
+# periodic and their derivatives do not drift over a mission. Run under the SPICE lock.
+function _gram_table_step(naif_name::String, et0::Float64; target_rel::Float64=_GRAM_TABLE_TARGET_REL)::Float64
+    previous = Inf
+    for (i, splits) in enumerate(_GRAM_TABLE_SPLITS)
+        step_s = _GRAM_TABLE_SPAN_S / splits
+        ratio = _gram_table_error_ratio(naif_name, et0, step_s, target_rel)
+        ratio <= 1.0 && return step_s
+        i > 1 && ratio > previous / 2 && return _GRAM_TABLE_SPAN_S / _GRAM_TABLE_SPLITS[i - 1]
+        previous = ratio
+    end
+    return _GRAM_TABLE_SPAN_S / last(_GRAM_TABLE_SPLITS)
+end
+
+# Computed under the SPICE lock; the chunk is immutable once published.
+function _gram_table_chunk(naif_name::String, et0::Float64, step_s::Float64, k::Int)::_GramTableChunk
+    n = round(Int, _GRAM_TABLE_SPAN_S / step_s) + 5
+    first_t = k * _GRAM_TABLE_SPAN_S - 2 * step_s
+    ls = Vector{Float64}(undef, n)
+    lat = similar(ls); lon = similar(ls); rad = similar(ls)
+    for i in 1:n
+        v = _gram_body_ephemeris_uncached(naif_name, et0 + first_t + (i - 1) * step_s)
+        ls[i], lat[i], lon[i], rad[i] = v[1], v[2], v[3], v[4]
+    end
+    return _GramTableChunk(_unwrap_degrees(ls), lat, _unwrap_degrees(lon), rad)
+end
+
+@inline function _lagrange4_uniform(v::Vector{Float64}, j::Int, s::Float64)::Float64
     # Nodes j..j+3 sit at -1, 0, 1, 2; the query is at s in [0, 1) after node j+1.
     return (-s * (s - 1.0) * (s - 2.0) * v[j] / 6.0 +
             (s + 1.0) * (s - 1.0) * (s - 2.0) * v[j + 1] / 2.0 -
@@ -471,7 +502,8 @@ function _gram_table_ephemeris(naif_name::String, initial_time, el_time::Float64
     table = @atomic :acquire slot.table
     if table === nothing || table.generation != generation || table.start !== start
         et0 = _gram_et0(_gram_utc_string(initial_time))
-        table = _GramTable(generation, start, et0, Dict{Int, _GramTableChunk}())
+        step_s = lock(() -> _gram_table_step(naif_name, et0), _tl(:spice_ephemeris))
+        table = _GramTable(generation, start, et0, step_s, Dict{Int, _GramTableChunk}())
         @atomic :release slot.table = table
     end
     k = floor(Int, el_time / _GRAM_TABLE_SPAN_S)
@@ -481,17 +513,17 @@ function _gram_table_ephemeris(naif_name::String, initial_time, el_time::Float64
             current = @atomic :acquire table.chunks
             chunk = get(current, k, nothing)
             if chunk === nothing
-                chunk = _gram_table_chunk(naif_name, table.et0, k)
+                chunk = _gram_table_chunk(naif_name, table.et0, table.step_s, k)
                 grown = copy(current)
                 grown[k] = chunk
                 @atomic :release table.chunks = grown
             end
         end
     end
-    # Node i sits at k*SPAN + (i - 3)*STEP, so the query lies between nodes m+3 and m+4
+    # Node i sits at k*SPAN + (i - 3)*step, so the query lies between nodes m+3 and m+4
     # and the window starts one node before that.
-    x = (el_time - k * _GRAM_TABLE_SPAN_S) / _GRAM_TABLE_STEP_S
-    m = clamp(floor(Int, x), 0, _GRAM_TABLE_NODES - 6)
+    x = (el_time - k * _GRAM_TABLE_SPAN_S) / table.step_s
+    m = clamp(floor(Int, x), 0, length(chunk.longitude_sun) - 6)
     j = m + 2
     u = x - m
     ls = mod(_lagrange4_uniform(chunk.longitude_sun, j, u), 360.0)

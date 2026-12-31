@@ -452,6 +452,9 @@ end
             mars_epochs = (mars_et - 180.0, mars_et, mars_et + 180.0)
             mars_frames = [pxform("J2000", "IAU_MARS", et) for et in mars_epochs]
 
+            # Each constructor call returns a planet of its own frame, so equality is by constants.
+            same_planet(a, b) = typeof(a) === typeof(b) &&
+                all(f -> f === :L_PI || isequal(getfield(a, f), getfield(b, f)), fieldnames(typeof(a)))
             constructors = (mars=Mars, titan=Titan, moon=Moon)
             for order in ((:mars, :titan, :moon), (:titan, :mars, :moon),
                           (:moon, :titan, :mars))
@@ -463,7 +466,7 @@ end
                         # Check immediately after every constructor. A later
                         # constructor must not conceal a transient broken pool.
                         if haskey(made, :mars)
-                            @test Mars("", SPICE_PATH) === made[:mars]
+                            @test same_planet(Mars("", SPICE_PATH), made[:mars])
                             for (et, expected) in zip(mars_epochs, mars_frames)
                                 @test pxform("J2000", "IAU_MARS", et) == expected
                                 @test SimulationModel.ephemerides_frame_lpi(
@@ -472,13 +475,13 @@ end
                             end
                         end
                         if haskey(made, :titan)
-                            @test Titan("", SPICE_PATH) === made[:titan]
+                            @test same_planet(Titan("", SPICE_PATH), made[:titan])
                             for (et, expected) in zip(titan_epochs, titan_frames)
                                 @test pxform("J2000", "IAU_TITAN", et) == expected
                             end
                         end
                         if haskey(made, :moon)
-                            @test Moon("", SPICE_PATH) === made[:moon]
+                            @test same_planet(Moon("", SPICE_PATH), made[:moon])
                             for frame in ("IAU_MOON", "MOON_PA_DE421")
                                 for (et, expected) in zip(moon_epochs, moon_frames[frame])
                                     @test pxform("J2000", frame, et) == expected
@@ -502,7 +505,7 @@ end
                     @test !(abspath(pck10) in planets_owner._FURNISHED_KERNELS)
                     kernel_count = ktotal("ALL")
                     for _ in 1:3, name in (:mars, :titan, :moon)
-                        @test getproperty(constructors, name)("", SPICE_PATH) === made[name]
+                        @test same_planet(getproperty(constructors, name)("", SPICE_PATH), made[name])
                     end
                     @test ktotal("ALL") == kernel_count
                 end

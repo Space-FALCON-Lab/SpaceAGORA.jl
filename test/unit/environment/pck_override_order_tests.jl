@@ -28,6 +28,7 @@ module PCKOrderFixture
     _furnsh_mars_pck(dir) = _furnsh_required(dir, "pck/pck00011.tpc")
     _spice_backed_planet_kwargs(_) = (;)
     _gm_or_fallback(_) = 0.0
+    _planet_with_own_frame(planet) = planet
     function furnsh(path)
         push!(calls, path)
         push!(loaded, path)

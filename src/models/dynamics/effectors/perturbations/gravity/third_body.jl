@@ -50,7 +50,21 @@ const _HARMONICS_MODEL_CACHE = Dict{Tuple{Int64, Int64, String, Symbol, Bool, Sy
     gm_m3s2::Union{Nothing, Float64}, include_central::Bool, planet::AbstractPlanet,
 )
     return (L, M, coefficients_file, coefficient_normalization, coefficients_normalized,
-            j2_source, reference_radius_m, gm_m3s2, include_central, objectid(planet))
+            j2_source, reference_radius_m, gm_m3s2, include_central, _planet_constants_key(planet))
+end
+
+# The planet constructors hand every caller a planet of its own, which differs from the
+# others only in `L_PI`, a frame a run overwrites at every step and the model never reads.
+# The model is keyed by the constants it reads, not by the planet's identity, so
+# Monte Carlo samples that each build their own planet still share one parsed model.
+@inline function _planet_constants_key(planet::T)::UInt where {T <: AbstractPlanet}
+    h = hash(T)
+    for i in 1:fieldcount(T)
+        name = fieldname(T, i)
+        (name === :L_PI || name === :topography_workspace) && continue
+        h = hash(getfield(planet, i), h)
+    end
+    return h
 end
 
 """

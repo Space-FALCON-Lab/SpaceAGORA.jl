@@ -1151,7 +1151,7 @@ function run_simulation(
     # Last among the per-step callbacks, so that its timing spans their work. Added
     # to a vector: a CallbackSet built from another would hold them in a tuple,
     # whose type changes with their number.
-    solve_width = _solve_width_callback(p)
+    solve_width = _solve_width_callback(p; reuse_derivative=solver_mode === :tsit5)
     solve_width === nothing || (callbacks = CallbackSet(callbacks.continuous_callbacks,
         push!(collect(Any, callbacks.discrete_callbacks), solve_width)))
     # Last, after every wrapper: building a CallbackSet from another flattens it

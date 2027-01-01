@@ -256,7 +256,7 @@ function get_callbacks(
     else
         (
             impact_callback,
-            update_planet_frame_callback(),
+            update_planet_frame_callback(; reuse_derivative=solver_mode === :tsit5),
         )
     end
     # First among the discrete callbacks that follow: later ones read the synced shadow entries.

@@ -200,15 +200,21 @@ end
 # The callback that searches the arms, or `nothing` when this run does not.
 # It starts when the solver does: by then the pre-solve calibration is skipped (see
 # `_prepare_run_execution_policy!`). It ends with each solve, restoring the budget and plan
-# the run had and closing the step log.
-function _solve_width_callback(p)
+# the run had and closing the step log. With `reuse_derivative` (a Tsit5 solve), the
+# callback leaves the derivative the solver computed at the end of a step for the
+# next step whenever the planet-frame callback does (`update_planet_frame_callback`):
+# this callback changes only the thread budget and the route, which never change a
+# force, so it would otherwise keep that derivative from being reused.
+function _solve_width_callback(p; reuse_derivative::Bool=false)
     _solve_width_eligible(p) || return nothing
     sb = p.shared_buffers
+    reuse = Ref(false)
     holder = Ref{Union{Nothing, SolveWidthHook}}(nothing)
     path = strip(_engine_env_get_with_env_fallback("SPACEAGORA_SOLVE_WIDTH_LOG", ""))
     (isempty(path) || isfile(path)) || write(path, "t,wall_ns,gc_ns,nf,kind,budget,sampled,route\n")
     function initialize(cb, u, t, integrator)
         PP = SimulationModel.ParallelPolicy
+        reuse[] = reuse_derivative && SimulationModel.SimulationCallbacks._rhs_cannot_read_planet_lpi(p)
         saved_override = sb.rhs_plan_override[]
         (saved_override !== nothing && saved_override.mode === :serial) && return nothing
         full = PP.effective_inner_thread_budget()
@@ -243,7 +249,12 @@ function _solve_width_callback(p)
         holder[] = nothing
         return nothing
     end
-    affect!(integrator) = (hook = holder[]; hook === nothing || hook(integrator); nothing)
+    function affect!(integrator)
+        hook = holder[]
+        hook === nothing || hook(integrator)
+        reuse[] && DiffEqBase.derivative_discontinuity!(integrator, false)
+        return nothing
+    end
     return DiscreteCallback((u, t, integrator) -> true, affect!; initialize, finalize, save_positions=(false, false))
 end
 

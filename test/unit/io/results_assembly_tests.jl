@@ -261,3 +261,16 @@ end
     end
     @test checked > 300
 end
+
+# Arrow's `length` override for `Tables.Columns` (io_outputs.jl) must not change
+# what a wide table writes or reads back.
+@testset "a wide table round-trips through Arrow" begin
+    wide = DataFrame(("c$(i)" => Float64[i, 2i, 3i] for i in 1:2000)...)
+    mktempdir() do dir
+        path = joinpath(dir, "wide.feather")
+        Arrow.write(path, wide)
+        back = DataFrame(Arrow.Table(path); copycols=true)
+        @test names(back) == names(wide)
+        @test back == wide
+    end
+end

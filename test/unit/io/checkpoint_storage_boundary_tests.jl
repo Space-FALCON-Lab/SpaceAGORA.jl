@@ -96,3 +96,14 @@ end
         @test_throws EOFError storage._hash_checkpoint_rows!(context, path, 0, length(bytes) + 1)
     end
 end
+
+@testset "the file checksum equals the SHA stdlib digest" begin
+    storage = CheckpointStorageBoundaryFixture.IOSerialization
+    mktempdir() do root
+        for bytes in (UInt8[], collect(codeunits("abc")), rand(UInt8, 3 * 1024 * 1024 + 17))
+            path = joinpath(root, "input.bin")
+            write(path, bytes)
+            @test storage._sha256_hex(path) == bytes2hex(sha256(bytes))
+        end
+    end
+end

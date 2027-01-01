@@ -74,6 +74,18 @@ end
         @test CB._save_latitude_deg(1, u, t, integrator)[1] == rad2deg(rhs.lat_rad)
         @test CB._save_longitude_deg(1, u, t, integrator)[1] == rad2deg(rhs.lon_rad)
     end
+
+    # One snapshot computes the geodetic fields together, and each column equals
+    # its getter called alone, for any subset and order of the three fields.
+    alone = [CB.GeodeticColumn(1, k)(u, 7.3, integrator) for k in 1:3]
+    field(name, k) = CB.SaveField(name, CB.GeodeticColumn(1, k); per_satellite=true)
+    all_three = [field(:altitude, 1), field(:latitude_deg, 2), field(:longitude_deg, 3)]
+    snapshot = CB._save_snapshot(all_three, u, 7.3, integrator)
+    @test [snapshot[:altitude], snapshot[:latitude_deg], snapshot[:longitude_deg]] == alone
+    reordered = CB._save_snapshot([field(:longitude_deg, 3), field(:altitude, 1)], u, 7.3, integrator)
+    @test reordered[:longitude_deg] == alone[3] && reordered[:altitude] == alone[1]
+    @test CB._save_snapshot([field(:latitude_deg, 2)], u, 7.3, integrator)[:latitude_deg] == alone[2]
+    @test length(unique(objectid.((snapshot[:altitude], snapshot[:latitude_deg], snapshot[:longitude_deg])))) == 3
 end
 
 end # module

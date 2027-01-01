@@ -66,6 +66,7 @@ function abp_configuration(
     with_panel::Bool=false,
     density_model=EM_ABP.ExponentialAtmosphereModel(planet),
     per_link_atmosphere::Bool=false,
+    wind::Bool=false,
 )
     effectors = (
         InverseSquaredJ2GravityModel(),
@@ -84,7 +85,7 @@ function abp_configuration(
         environment_model=EnvironmentModel(
             planet=planet, EI=120.0, density_model=density_model,
             thermal_model=MaxwellianHeat(thermal_accomodation_factor=1.0, planet=planet),
-            topography=false, wind=false,
+            topography=false, wind=wind,
             # No SPICE: a fresh checkout has no kernels, and neither the aero
             # wrench nor the exponential atmosphere needs an ephemeris.
             ephemerides_model=SimpleEphemeridesModel(),
@@ -173,6 +174,85 @@ end
 const ABP_MULTITHREADED = Threads.nthreads() > 1
 
 # ── Testsets ─────────────────────────────────────────────────────────────────
+
+# A model with no batch method of its own, so `getDensityBatch!` answers it with
+# the generic loop over this scalar method. `Safe` is the declaration the engine
+# reads before it runs queries for different spacecraft at the same time. The
+# model records which threads queried it and how many queries overlapped.
+struct ProbeDensity{Safe} <: SM_ABP.AbstractDensityModel
+    lock::ReentrantLock
+    threads::Set{Int}
+    active::Threads.Atomic{Int}
+    peak::Threads.Atomic{Int}
+end
+ProbeDensity{S}() where {S} = ProbeDensity{S}(ReentrantLock(), Set{Int}(), Threads.Atomic{Int}(0), Threads.Atomic{Int}(0))
+EM_ABP.density_batch_is_scalar_loop(::ProbeDensity) = true
+SM_ABP.SimulationCallbacks.concurrency(::ProbeDensity{true}) = SM_ABP.SimulationCallbacks.PerSpacecraft()
+
+function EM_ABP.getDensity(m::ProbeDensity, h::Float64, lat::Float64, lon::Float64, el_time::Float64, wind::Bool, p)
+    now = Threads.atomic_add!(m.active, 1) + 1
+    Threads.atomic_max!(m.peak, now)
+    lock(() -> push!(m.threads, Threads.threadid()), m.lock)
+    for _ in 1:2000
+        Threads.atomic_max!(m.peak, m.active[])
+    end
+    # Zero beyond 500 km, where a real model's table ends.
+    rho = h > 500e3 ? 0.0 : 1e-9 * exp(-h / 5e4) * (1.0 + 0.1 * sin(lat) + 0.01 * el_time)
+    T = 200.0 + 1e-4 * h + lon
+    out = (rho, T, SVector{3, Float64}(0.1 * lat, lon, 1e-6 * h))
+    Threads.atomic_sub!(m.active, 1)
+    return out
+end
+
+# Thread-safe, with a batch method of its own and no opt-in: the batch must
+# answer it at every thread count.
+struct BatchOwnerDensity <: SM_ABP.AbstractDensityModel
+    batch_calls::Threads.Atomic{Int}
+end
+BatchOwnerDensity() = BatchOwnerDensity(Threads.Atomic{Int}(0))
+SM_ABP.SimulationCallbacks.concurrency(::BatchOwnerDensity) = SM_ABP.SimulationCallbacks.PerSpacecraft()
+EM_ABP.getDensity(::BatchOwnerDensity, h::Float64, lat::Float64, lon::Float64, t::Float64, wind::Bool, p) =
+    (1.0, 2.0, SVector{3, Float64}(3.0, 4.0, 5.0))
+function EM_ABP.getDensityBatch!(
+    rhos::AbstractVector{Float64}, Ts::AbstractVector{Float64}, winds::AbstractVector{SVector{3, Float64}},
+    m::BatchOwnerDensity, hs::AbstractVector{<:Real}, lats::AbstractVector{<:Real}, lons::AbstractVector{<:Real},
+    el_time::Union{Float64, AbstractVector{<:Real}}, wind::Bool, p::params) where params
+    Threads.atomic_add!(m.batch_calls, 1)
+    for i in eachindex(hs)
+        rhos[i] = 10.0 + hs[i]
+        Ts[i] = 20.0
+        winds[i] = SVector{3, Float64}(30.0, 40.0, 50.0)
+    end
+    return nothing
+end
+
+# What `_prefill_environment_samples!` leaves in the shared buffers for `model`
+# at an inner thread budget of `budget`. At a budget of one the constellation is
+# answered by one getDensityBatch! call.
+function abp_prefill_atmosphere(model, n_sats::Int, budget::Int; wind::Bool)
+    args = abp_configuration(Earth(), n_sats; density_model=model, wind=wind)
+    p = ODEParams(n_sats=n_sats, args=args)
+    SE_ABP._initialize_save_cache_buffers!(p)
+    SE_ABP._initialize_heat_rate_buffers!(p)
+    u = SE_ABP.build_initial_conditions(args)
+    env = vcat(abp_env("flat", budget), [
+        "SPACEAGORA_DENSITY_CALLBACK_PARALLEL" => "auto",
+        "SPACEAGORA_DENSITY_CALLBACK_THREAD_THRESHOLD" => "1",
+    ])
+    withenv_plan(env...) do
+        SE_ABP._prefill_environment_samples!(p, 3.0, u.sc; atmosphere=true)
+    end
+    sb = p.shared_buffers
+    return (
+        rho=copy(sb.densities[1:n_sats]), T=copy(sb.temperatures[1:n_sats]),
+        wind=copy(sb.winds[1:n_sats]), t=copy(sb.density_sample_t[1:n_sats]),
+    )
+end
+
+abp_same_buffers(a, b) =
+    abp_count_mismatches(a.rho, b.rho) + abp_count_mismatches(a.T, b.T) +
+    abp_count_mismatches(a.t, b.t) +
+    abp_count_mismatches(reinterpret(Float64, a.wind), reinterpret(Float64, b.wind))
 
 @testset "aerodynamic and density batching" begin
 
@@ -325,6 +405,82 @@ end
         end
     end
     @test mismatches == 0
+end
+
+
+@testset "density_batch_is_scalar_loop is opt-in" begin
+    planet = Earth()
+    for model in (
+        NoAtmosphereModel(), EM_ABP.ExponentialAtmosphereModel(planet),
+        EM_ABP.PiecewiseExponentialAtmosphereModel([0.0, 100e3], [1.2], [8.5e3]),
+        EM_ABP.PolynomialFitAtmosphereModel(planet), EM_ABP.ConstantDensityModel(density_kg_m3=1e-12, temperature_k=200.0),
+        BatchOwnerDensity(),
+    )
+        @test !EM_ABP.density_batch_is_scalar_loop(model)
+    end
+    @test EM_ABP.density_batch_is_scalar_loop(EM_ABP.NRLMSISE00AtmosphereModel())
+end
+
+@testset "NRLMSISE-00 is declared thread-safe only with a settled index source" begin
+    CB_ABP = SM_ABP.SimulationCallbacks
+    @test CB_ABP.density_model_threadsafe(EM_ABP.NRLMSISE00AtmosphereModel())
+    @test CB_ABP.density_model_threadsafe(EM_ABP.NRLMSISE00AtmosphereModel(use_space_indices=true))
+    @test !CB_ABP.density_model_threadsafe(
+        EM_ABP.NRLMSISE00AtmosphereModel(use_space_indices=true, space_indices_force_download=true))
+    @test !CB_ABP.density_model_threadsafe(
+        EM_ABP.NRLMSISE00AtmosphereModel(index_provider=(instant) -> (150.0, 150.0, 4.0)))
+end
+
+@testset "a generic-fallback model is queried per spacecraft only where it may be threaded" begin
+    CB_ABP = SM_ABP.SimulationCallbacks
+    args = abp_configuration(Earth(), 4)
+    env = CB_ABP._callback_env_config(ODEParams(n_sats=4, args=args))
+    nrl = EM_ABP.NRLMSISE00AtmosphereModel()
+    @test CB_ABP._density_queries_thread_per_spacecraft(nrl, env)
+    @test CB_ABP._density_queries_thread_per_spacecraft(ProbeDensity{true}(), env)
+    @test !CB_ABP._density_queries_thread_per_spacecraft(ProbeDensity{false}(), env)
+    # A user's index provider is arbitrary code, so it is not declared.
+    @test !CB_ABP._density_queries_thread_per_spacecraft(
+        EM_ABP.NRLMSISE00AtmosphereModel(index_provider=(instant) -> (150.0, 150.0, 4.0)), env)
+    @test !CB_ABP._density_queries_thread_per_spacecraft(EM_ABP.ExponentialAtmosphereModel(Earth()), env)
+    @test !CB_ABP._density_queries_thread_per_spacecraft(NoAtmosphereModel(), env)
+    # Declared thread-safe, but it has a batch method of its own and did not opt in.
+    @test !CB_ABP._density_queries_thread_per_spacecraft(BatchOwnerDensity(), env)
+end
+
+@testset "per-spacecraft queries of a generic-fallback model match the batch bit for bit" begin
+    n_sats = 32
+    budget = max(1, min(4, Threads.nthreads()))
+    for wind in (false, true), make in (() -> ProbeDensity{true}(), () -> EM_ABP.NRLMSISE00AtmosphereModel())
+        batch = abp_prefill_atmosphere(make(), n_sats, 1; wind=wind)
+        model = make()
+        threaded = abp_prefill_atmosphere(model, n_sats, budget; wind=wind)
+        @test abp_same_buffers(batch, threaded) == 0
+        @test all(==(3.0), threaded.t)
+        wind || @test all(iszero, threaded.wind)
+        if model isa ProbeDensity && budget > 1
+            @test length(model.threads) > 1
+        end
+    end
+    # The fixture must reach both branches of the model.
+    probe = abp_prefill_atmosphere(ProbeDensity{true}(), n_sats, 1; wind=true)
+    @test any(iszero, probe.rho) && any(!iszero, probe.rho)
+end
+
+@testset "a thread-safe model with its own batch is answered by it at several threads" begin
+    model = BatchOwnerDensity()
+    out = abp_prefill_atmosphere(model, 32, max(1, min(4, Threads.nthreads())); wind=true)
+    @test model.batch_calls[] == 1
+    @test all(>(10.0), out.rho)
+end
+
+@testset "a model not declared thread-safe never runs on two threads" begin
+    model = ProbeDensity{false}()
+    serial = abp_prefill_atmosphere(ProbeDensity{false}(), 32, 1; wind=true)
+    threaded = abp_prefill_atmosphere(model, 32, max(1, min(4, Threads.nthreads())); wind=true)
+    @test abp_same_buffers(serial, threaded) == 0
+    @test length(model.threads) == 1
+    @test model.peak[] == 1
 end
 
 end # testset "aerodynamic and density batching"

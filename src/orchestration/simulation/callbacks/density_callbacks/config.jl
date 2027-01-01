@@ -302,6 +302,26 @@ concurrency(::EnvironmentModels._NativeFreeSnapshotModel) = PerSpacecraft()
 concurrency(::EnvironmentModels.GRAMAtmosphereModel) = PerSpacecraft()
 concurrency(::EnvironmentModels.GRAMAtmosphereModelSurrogate) = PerSpacecraft()
 
+# A query builds its own state and reads shared data only (constants and the
+# space-weather tables, whose lazy load is locked). A user's index provider is
+# arbitrary code, and a built-in provider with `force_download` set re-initializes
+# the tables on its first query, so only the settled built-in sources are
+# declared; the first query clears the flag and later decisions thread.
+concurrency(m::EnvironmentModels.NRLMSISE00AtmosphereModel) =
+    (m.index_provider === nothing ||
+     (m.index_provider isa EnvironmentModels.NRLMSISE00SpaceIndicesProvider && !m.index_provider.force_download)) ?
+        PerSpacecraft() : Serial()
+
+# Whether a constellation sharing `model` is better answered query by query in
+# the threaded per-spacecraft regions than by one `getDensityBatch!` call: the
+# batch would be a serial loop over the scalar `getDensity` the model says is
+# worth spreading, and the model may run on several threads. The vacuum GRAM
+# cache changes what a per-spacecraft query returns, so it keeps the batch.
+@inline function _density_queries_thread_per_spacecraft(model, env::CallbackEnvConfig)::Bool
+    env.vacuum_gram_cache_enabled && return false
+    return EnvironmentModels.density_batch_is_scalar_loop(model) && density_model_threadsafe(model)
+end
+
 @inline _is_gram_density_model(model)::Bool =
     model isa EnvironmentModels.GRAMAtmosphereModel ||
     model isa EnvironmentModels.GRAMAtmosphereModelSurrogate

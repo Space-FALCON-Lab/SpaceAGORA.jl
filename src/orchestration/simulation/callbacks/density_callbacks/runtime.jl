@@ -440,7 +440,11 @@ function get_density_callback(num_sats::Int, effectors::Tuple, args::SimulationC
         use_gram_isolated_pool = false
         if _density_batch_enabled(cb_env, num_sats)
             batch_model = _density_batch_model_for_callback(density_models, fallback_density_model, num_sats)
-            if !(batch_model === nothing) && !_gram_track_cache_enabled(cb_env.gram_track_cache, batch_model)
+            # A model without a batch method of its own would be answered by a
+            # serial loop inside getDensityBatch!, which the per-spacecraft
+            # region below can thread once it has measured the work.
+            if !(batch_model === nothing) && !_gram_track_cache_enabled(cb_env.gram_track_cache, batch_model) &&
+               !_density_queries_thread_per_spacecraft(batch_model, cb_env)
                 use_batch = true
             end
         end

@@ -2868,6 +2868,13 @@ function _prefill_environment_samples!(p, t::Float64, sc_state; atmosphere::Bool
     # _uniform_light_density_model); everything else keeps the per-spacecraft
     # sample inside the loop.
     uniform_model = (atmosphere && !batch_atmosphere) ? _uniform_light_density_model(p, num_sats) : nothing
+    # A shared model with no batch method of its own would be answered by a serial
+    # loop; its queries run inside the region below instead, one per spacecraft.
+    threaded_queries = uniform_model !== nothing && worker_allotment > 1 &&
+        SimulationModel.SimulationCallbacks._density_queries_thread_per_spacecraft(
+            uniform_model, SimulationModel.SimulationCallbacks._callback_env_config(p))
+    wind_on = SimulationModel.EnvironmentModels._environment_wind_enabled(p)
+    sb = p.shared_buffers
     per_sat_atmosphere = atmosphere && !batch_atmosphere && uniform_model === nothing
     # With scoped effectors, a spacecraft no atmosphere-consuming effector acts on
     # is not sampled here, as the per-satellite route does not sample it.
@@ -2884,6 +2891,16 @@ function _prefill_environment_samples!(p, t::Float64, sc_state; atmosphere::Bool
                 planet_lat[sat_idx] = planet_frame.lat_rad
                 planet_lon[sat_idx] = planet_frame.lon_rad
             end
+            if threaded_queries
+                # The generic getDensityBatch! body for this one spacecraft.
+                rho, T, wind_vec = SimulationModel.EnvironmentModels._density_scalar_for_batch(
+                    uniform_model, planet_frame.alt_m, planet_frame.lat_rad, planet_frame.lon_rad, t, wind_on, p)
+                @inbounds begin
+                    sb.densities[sat_idx] = rho
+                    sb.temperatures[sat_idx] = T
+                    sb.winds[sat_idx] = wind_vec
+                end
+            end
             if per_sat_atmosphere && _atmosphere_wanted(scopes, sat_idx)
                 _sample_atmosphere_from_planet_frame(sc_view, planet_frame, p, sat_idx, t; write_buffers=true)
             end
@@ -2891,7 +2908,8 @@ function _prefill_environment_samples!(p, t::Float64, sc_state; atmosphere::Bool
     end
 
     if uniform_model !== nothing
-        _fill_uniform_light_atmosphere!(p, t, num_sats, uniform_model, planet_alt, planet_lat, planet_lon)
+        _fill_uniform_light_atmosphere!(p, t, num_sats, uniform_model, planet_alt, planet_lat, planet_lon;
+                                        queried=threaded_queries)
     end
 
     if batch_atmosphere

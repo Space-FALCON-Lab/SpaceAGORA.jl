@@ -355,8 +355,11 @@ end
     f = process_features(18)
     # No per-spacecraft term, so the coordinator-level cap that the tuning's
     # default once folded in equals the workload's memory cap (the measured case).
-    per = PP.worker_memory_estimate_bytes()
+    # Fixed: by default the estimate is this process's resident set, which moves
+    # between the test's own reads of it and shifts the available memory's rounding.
+    per = 2 << 30
     layout(; limit, memory_workers) = withenv(
+        "SPACEAGORA_PERF_WORKER_MEMORY_GB" => "2",
         "SPACEAGORA_CORE_BUDGET" => "12",
         "SPACEAGORA_MEMORY_BUDGET_GB" => "1048576",
         "SPACEAGORA_GRAM_SAT_MEMORY_MB" => "0",

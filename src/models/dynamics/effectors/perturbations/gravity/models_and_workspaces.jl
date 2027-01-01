@@ -281,6 +281,19 @@ end
     return HarmonicsScratchWorkspace(A, diag, zeros(Float64, L + 4), zeros(Float64, L + 4))
 end
 
+# Identity of a harmonics model for workspace maps and the prefill window.
+# `objectid` of the model itself hashes every field of the immutable struct (about
+# 200 ns); `objectid` of its coefficient matrix is an address. Every model is built
+# by the one constructor in third_body.jl, which allocates `C` fresh for each
+# distinct model and shares the whole model object between equal requests, so two
+# models that can be in use together never share a `C`. `C` stays alive as long
+# as the model, so the key cannot repeat while the model is in use. The
+# process-wide batch pool outlives models, and a new `C` may reuse a dead one's
+# address; that is harmless because `_harmonics_pool_fits` checks the degree and
+# order the workspace was built for, and a workspace holds nothing else of the
+# model.
+@inline _harmonics_model_key(model::GravitationalHarmonicsModel)::UInt = UInt(objectid(model.C))
+
 @inline function _harmonics_workspace_for_sat!(
     model::GravitationalHarmonicsModel,
     param::ODEParams,
@@ -300,7 +313,7 @@ end
         sat_entry::Dict{UInt, HarmonicsScratchWorkspace}
     end
 
-    key = objectid(model)
+    key = _harmonics_model_key(model)
     workspace = get(sat_map, key, nothing)
     if workspace === nothing
         workspace = _make_harmonics_scratch_workspace(model)
@@ -380,7 +393,7 @@ function _make_harmonics_batch_workspace(model::GravitationalHarmonicsModel, bat
     )
 end
 
-# Per-worker workspace pools, keyed by objectid(model).
+# Per-worker workspace pools, keyed by `_harmonics_model_key(model)`.
 #
 # Each model owns a short list of pools (oldest first), one per (workers, rows)
 # shape that has been asked for, and a request is served by the newest pool that
@@ -453,7 +466,7 @@ function _get_harmonics_batch_pool(
     n_workers::Int,
     batch_size::Int,
 )::Vector{HarmonicsBatchWorkspace}
-    key = objectid(model)
+    key = _harmonics_model_key(model)
     hit = _find_harmonics_pool(get(@atomic(_HARMONICS_BATCH_POOL.d), key, nothing), model, n_workers, batch_size)
     hit === nothing || return hit
     return lock(_HARMONICS_BATCH_POOL_LOCK) do

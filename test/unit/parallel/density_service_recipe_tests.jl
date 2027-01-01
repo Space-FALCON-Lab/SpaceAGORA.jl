@@ -14,6 +14,13 @@ sent(recipe) = SpaceAGORA.SimulationModel.SimulationCallbacks._gram_process_reci
 const CB = SpaceAGORA.SimulationModel.SimulationCallbacks
 const EM = SpaceAGORA.SimulationModel.EnvironmentModels
 
+# The RHS prefill gate checks that the run is unfrozen before it looks at the
+# recipe, so a probe of the recipe check has to be unfrozen.
+const UNFROZEN_PREFILL_ENV = ("SPACEAGORA_GRAM_TRACK_CACHE" => "off", "SPACEAGORA_VACUUM_GRAM_CACHE" => "off",
+                              "SPACEAGORA_DENSITY_FREEZE_PER_STEP" => "off")
+unfrozen_prefill_probe(model) = (args=(environment_model=(density_model=model,),),
+                                 shared_buffers=(density_models=EM.GRAMAtmosphereModel[],))
+
 # Stand-ins make construction settings observable without GRAM or native assets.
 # These tests cover configuration isolation, not native random-stream equality.
 recipe(; seed=17) = Dict{Symbol, Any}(
@@ -340,7 +347,9 @@ batch(kwargs; hs=[11.0, 12.0, 13.0]) = PP.density_batch_remote(
                     @test length(ctx.builds) == before + 1
                     @test rho == fill(-1.0, 4) && temp == fill(-2.0, 4)
                     # The RHS prefill gate declines the remembered recipe up front.
-                    @test !CB._rhs_density_service_candidate((args=(environment_model=(density_model=model,),),), 4)
+                    withenv_plan(UNFROZEN_PREFILL_ENV...) do
+                        @test !CB._rhs_density_service_candidate(unfrozen_prefill_probe(model), 4)
+                    end
 
                     # A changed configuration is a new key and is tried once more.
                     ctx.warmup_fail[] = false
@@ -397,8 +406,10 @@ batch(kwargs; hs=[11.0, 12.0, 13.0]) = PP.density_batch_remote(
                     @test !CB._gram_process_pool_batch_eval!(rho, temp, winds, raw,
                         [11.0], [0.0], [0.0], 0.0, true, nothing)
                 end
-                # No callback cache fields exist: the recipe guard precedes them.
-                @test !CB._rhs_density_service_candidate((args=(environment_model=(density_model=raw,),),), 1)
+                # The run is unfrozen, so only the recipe guard can decline it.
+                withenv_plan(UNFROZEN_PREFILL_ENV...) do
+                    @test !CB._rhs_density_service_candidate(unfrozen_prefill_probe(raw), 1)
+                end
             end
             @test isempty(ctx.builds)
             @test PP.density_process_pool().workers == existing

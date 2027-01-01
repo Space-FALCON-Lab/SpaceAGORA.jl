@@ -13,6 +13,8 @@
 # their own add their time to the next one's rent. After as many worker samples
 # as workers have finished, the mixed allocation's rate over one more round is
 # compared with the threads-only rate, and the pool is withdrawn if it is slower.
+# That comparison exists only for a campaign that began on threads: a pool
+# started at once has no threads-only rate to beat (see below).
 #
 # On a Julia with the threaded-inference GC bug (`_threaded_inference_bug`,
 # julia#59861, 1.12.0 to 1.12.4) no process runs more than
@@ -22,11 +24,12 @@
 # processes. On a fixed Julia the router sizes the pool by `_fixed_julia_workers`
 # instead (fewer processes, several threads each, when that is cheaper), still
 # within memory (see `_campaign_layout`). When the route rule prefers
-# processes and the pool is cold, the pool starts at once beside the
-# coordinator's samples, since waiting for a first sample only delays it (a
-# first sample took 35-40 s on trx50 and the start another 66 s), provided it
-# can join: the queue is longer than its start, at an assumed rate of one
-# sample per startup per thread.
+# processes and the pool is cold, the pool starts at once, since waiting for a
+# first sample only delays it (a first sample took 35-40 s on trx50 and the
+# start another 66 s), provided it can join: the queue is longer than its start,
+# at an assumed rate of one sample per startup per thread. The coordinator runs
+# no sample until the pool joins (`allowed_locals` is 0), so no threads-only rate
+# is ever measured, the rate stays 0, and the comparison always keeps the pool.
 #
 # Why measure rather than rule: Plan A measured the pool 1.2x to 12x faster
 # than threads on every campaign row (warm pool), and the 12-thread workstation
@@ -333,8 +336,10 @@ function _earned_step!(d::_EarnedDispatch, start_pool)
             d.threads_rate = rate
             start_pool(remaining, rate) && (d.phase = :starting)
         elseif d.phase === :starting && d.done[] >= d.first_check
-            # A pool started at once still needs the threads' own rate for the
-            # comparison; the last one measured before it joins stands.
+            # A pool started from the threads phase leaves the threads running, so
+            # their rate is refreshed for the comparison; the last one measured
+            # before it joins stands. A pool started at once never gets here: no
+            # thread sample finishes while it starts, so its rate stays 0.
             d.threads_rate = _threads_rate(d, Base.n_avail(d.jobs))
         elseif d.phase === :joined && d.worker_done[] >= length(d.workers)
             # Each worker's first sample carries its compilation; the comparison
@@ -444,9 +449,9 @@ _joined_locals(locals::Int, route::Symbol, caller_sized::Bool)::Int =
 # the guess of one sample per thread per startup, halved by `_JOIN_MARGIN`,
 # started 40 workers for 56 queued samples, and the 8 left over ran as a second
 # wave (164.7 s against 92.6 s for a warm 64x1 pool). A worker that finds the
-# queue empty costs only its start, on a core the coordinator does not use, and
-# the compare step withdraws it. A warm pool (zero startup) is handled by the
-# static runner, not here.
+# queue empty just ends: it costs only its start, on a core the coordinator
+# does not use, and nothing waits on it. A warm pool (zero startup) is handled
+# by the static runner, not here.
 _workers_at_once(n::Int, locals::Int, startup_s::Float64, slots::Int, pool_cap::Int)::Int =
     startup_s > 0.0 && n > locals ? min(pool_cap, cld(n - locals, slots)) : 0
 

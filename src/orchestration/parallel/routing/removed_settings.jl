@@ -97,6 +97,9 @@ const _REMOVED_ENV_VARS = [
     "SPACEAGORA_RHS_CALIBRATE_SWEEP_NS_FLOOR",
     "SPACEAGORA_RHS_CALIBRATE_REVERIFY_SHARE",
     "SPACEAGORA_RHS_CALIBRATE_MIN_SOLVE_S",
+    # The per-region width search (it lost to the static routes).
+    "SPACEAGORA_RHS_REGION_WIDTH",
+    "SPACEAGORA_RHS_REGION_WIDTH_TRACE",
 ]
 
 const _REMOVED_ENV_LOCK = ReentrantLock()

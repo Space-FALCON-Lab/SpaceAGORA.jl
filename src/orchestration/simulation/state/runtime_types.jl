@@ -28,7 +28,7 @@ export ODEParams, Mission, InitialParameters
 export SaveCache, SaveData
 export SRPSunEphemerisCache, NBodyEphemerisCache, PlanetFrameEphemerisCache, SpiceRuntimeCounters, SpiceRhsMemo
 export GramTrackCache, VacuumPredictedGRAMCache, DensityQueryMemo, GramDensityPerturbationState, AeroScratchWorkspace, NBodyScratchWorkspace, HarmonicsScratchWorkspace
-export PolicyDecisionEnvConfig, GramTrackCacheConfig, CallbackEnvConfig, RhsPlanEnvConfig, RhsRegionTuner, SpinBarrierTuner
+export PolicyDecisionEnvConfig, GramTrackCacheConfig, CallbackEnvConfig, RhsPlanEnvConfig, SpinBarrierTuner
 export AbstractPolicyContext
 export GNCScopeSlot, GNCRunScopes
 export RhsEffectorDecision, RhsExecutionPlan
@@ -392,22 +392,6 @@ export RhsEffectorDecision, RhsExecutionPlan
         return out
     end
 
-    # Width chosen for one parallel region of the RHS (see _rhs_region in
-    # dynamics_rhs.jl): the widths tried so far, the fastest, how many calls
-    # have run since the last search, and the width the latest call ran at.
-    mutable struct RhsRegionTuner
-        allotment::Int
-        width::Int
-        best_width::Int
-        best_ns::Float64
-        full_ns::Float64
-        samples::Vector{Int64}
-        searching::Bool
-        calls::Int
-        last_width::Int
-    end
-    RhsRegionTuner(allotment::Int) = RhsRegionTuner(allotment, allotment, allotment, Inf, Inf, Int64[], true, 0, allotment)
-
     # Spin-barrier choice under SPACEAGORA_HARMONICS_BATCH_SPIN_BARRIER=auto (see
     # _spin_barrier_observe! in dynamics_rhs.jl): the arm the next RHS call runs,
     # the settled choice, and the probe that compares the two in place.
@@ -615,10 +599,6 @@ export RhsEffectorDecision, RhsExecutionPlan
         # inside their per-spacecraft work. Set once per solve (setup.jl).
         interlink_per_spacecraft::Base.RefValue{Bool} = Ref(false)
         rhs_harmonics_batch_pool::Base.RefValue{Any} = Ref{Any}(nothing)
-        # Per-region width search, on only under the adaptive policy and only
-        # once the pre-solve calibration is done (execution.jl).
-        rhs_region_tuning::Base.RefValue{Bool} = Ref(false)
-        rhs_region_tuners::Dict{Symbol, RhsRegionTuner} = Dict{Symbol, RhsRegionTuner}()
         spin_barrier_tuner::SpinBarrierTuner = SpinBarrierTuner()
         # Per-satellite atmosphere presence flag, maintained by get_drag_state_callback.
         # The timestamp is NaN until the callback has staged a value for a known
@@ -649,16 +629,6 @@ export RhsEffectorDecision, RhsExecutionPlan
         # same reason as rhs_width_trial. Callback regions note what they ran into
         # it, and plan lookup caps allotments at its current budget.
         solve_width::Base.RefValue{Any} = Ref{Any}(nothing)
-        # Widest inner split the native lock admits for this solve, or
-        # `typemax(Int)` for "no constraint observed".
-        #
-        # A plain Int, computed once per solve, because the alternative is
-        # asking RuntimeServices for occupancy on the hot path -- and that
-        # answer is behind the very lock whose contention is being measured, so
-        # reading it per call would add an acquisition per RHS evaluation to
-        # avoid acquisitions. Written after calibration, which performs enough
-        # real RHS evaluations to be a representative window.
-        rhs_width_ceiling::Base.RefValue{Int} = Ref{Int}(typemax(Int))
         # Whether the adaptation gate fired for this run: the workload has a
         # concretely-typed single-effector tuple, so there is nothing to adapt.
         # Set once at setup; read by the calibration sweep, which must not spend

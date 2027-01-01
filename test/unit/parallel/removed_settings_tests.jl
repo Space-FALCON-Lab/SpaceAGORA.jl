@@ -63,6 +63,17 @@ end
     end
 end
 
+@testset "a removed per-region width search setting warns, naming it" begin
+    RS_PR._reset_removed_warnings!()
+    names = ("SPACEAGORA_RHS_REGION_WIDTH", "SPACEAGORA_RHS_REGION_WIDTH_TRACE")
+    rs_set(names...) do
+        warned = only(rs_warnings(RS_PR.warn_removed_env_once))
+        for name in names
+            @test occursin(name, warned)
+        end
+    end
+end
+
 @testset "a removed minimum thread budget warns, naming it" begin
     RS_PR._reset_removed_warnings!()
     names = ("SPACEAGORA_AUTO_THREAD_MIN_BUDGET", "SPACEAGORA_DENSITY_CALLBACK_AUTO_THREAD_MIN_BUDGET",

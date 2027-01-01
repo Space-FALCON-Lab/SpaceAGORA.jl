@@ -114,7 +114,6 @@ if !isdefined(@__MODULE__, :_solver_policy_mode)
     const _effector_parallel_mode = SimulationEngine._effector_parallel_mode
     const _effector_thread_threshold = SimulationEngine._effector_thread_threshold
     const _effector_max_threads = SimulationEngine._effector_max_threads
-    const _effector_long_mission_threshold_s = SimulationEngine._effector_long_mission_threshold_s
     const _effector_cost_ns_per_item_default = SimulationEngine._effector_cost_ns_per_item_default
     const _effector_cost_ema_alpha = SimulationEngine._effector_cost_ema_alpha
     const _effector_work_ns_per_worker_threshold = SimulationEngine._effector_work_ns_per_worker_threshold
@@ -139,7 +138,6 @@ if !isdefined(@__MODULE__, :_solver_policy_mode)
     const _checkpoint_directory = SimulationEngine._checkpoint_directory
     const _checkpoint_paths = SimulationEngine._checkpoint_paths
     const _clear_ephemeris_reuse_cache! = SimulationEngine._clear_ephemeris_reuse_cache!
-    const _effector_long_orbit_threshold = SimulationEngine._effector_long_orbit_threshold
     const _ephemeris_reuse_enabled = SimulationEngine._ephemeris_reuse_enabled
     const _ephemeris_reuse_max_entries = SimulationEngine._ephemeris_reuse_max_entries
     const _ephemeris_reuse_store! = SimulationEngine._ephemeris_reuse_store!

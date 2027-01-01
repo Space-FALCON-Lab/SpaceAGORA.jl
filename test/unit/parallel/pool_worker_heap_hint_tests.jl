@@ -215,32 +215,30 @@ end
     end
 end
 
-@testset "_worker_gc_threads_flag: max(2, threads / 8), user JULIA_NUM_GC_THREADS wins" begin
-    withenv("JULIA_NUM_GC_THREADS" => nothing) do
-        for (threads, gc) in ((1, 2), (8, 2), (16, 2), (24, 3), (64, 8))
-            @test PWH._worker_gc_threads_flag(threads) == "--gcthreads=$(gc)"
-        end
-        @test "--gcthreads=3" in PWH._process_worker_exeflags(Base.active_project(), 4, 24).exec
-    end
-    withenv("JULIA_NUM_GC_THREADS" => "3") do
-        @test PWH._worker_gc_threads_flag(24) === nothing
-        cmd = PWH._process_worker_exeflags(Base.active_project(), 4, 24)
-        @test !any(a -> startswith(a, "--gcthreads"), cmd.exec)
-    end
-end
-
-# A real worker: the flag takes effect, and the user's variable survives
-# addprocs' env= keyword (which adds to, not replaces, the inherited environment).
+# A real worker: it gets Julia's default collector threads (what a plain process
+# with the same thread count gets), and the user's variable survives addprocs'
+# env= keyword (which adds to, not replaces, the inherited environment).
 @testset "pool worker collector threads (real worker)" begin
     project = Base.active_project()
-    for (envval, expected) in ((nothing, 2), ("3", 3))
-        withenv("JULIA_NUM_GC_THREADS" => envval) do
-            ids = PWH._spawn_process_workers(1, project, 1, 1)
+    julia_default(threads) = parse(Int, read(
+        `$(Base.julia_cmd()) --startup-file=no --threads=$threads -e "print(Threads.ngcthreads())"`, String))
+    for threads in (1, 4)
+        withenv("JULIA_NUM_GC_THREADS" => nothing) do
+            ids = PWH._spawn_process_workers(1, project, 1, threads)
             try
-                @test Distributed.remotecall_fetch(Threads.ngcthreads, only(ids)) == expected
+                @test !any(a -> startswith(a, "--gcthreads"), PWH._process_worker_exeflags(project, 1, threads).exec)
+                @test Distributed.remotecall_fetch(Threads.ngcthreads, only(ids)) == julia_default(threads)
             finally
                 Distributed.rmprocs(ids)
             end
+        end
+    end
+    withenv("JULIA_NUM_GC_THREADS" => "3") do
+        ids = PWH._spawn_process_workers(1, project, 1, 1)
+        try
+            @test Distributed.remotecall_fetch(Threads.ngcthreads, only(ids)) == 3
+        finally
+            Distributed.rmprocs(ids)
         end
     end
 end

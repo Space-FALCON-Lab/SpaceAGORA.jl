@@ -272,10 +272,8 @@ function with_control_forecast_worker(f,snapshot::ControlForecastSnapshot;packag
     pathsep=Sys.iswindows() ? ";" : ":"
     worker_env=collect(snapshot.environment)
     push!(worker_env,"JULIA_LOAD_PATH"=>join(["@";filter(!=("@"),LOAD_PATH)],pathsep))
-    gc_flag=parentmodule(@__MODULE__).ParallelProcess._worker_gc_threads_flag(1)
-    gc_flags=gc_flag===nothing ? String[] : [gc_flag]
     workers=_parallel_profiles_module().with_unpinned_caller() do
-        Distributed.addprocs(1;exeflags=`--startup-file=no --project=$(dirname(project)) --threads=1 $gc_flags`,
+        Distributed.addprocs(1;exeflags=`--startup-file=no --project=$(dirname(project)) --threads=1`,
             env=worker_env)
     end
     worker=only(workers)

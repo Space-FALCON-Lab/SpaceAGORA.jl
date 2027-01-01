@@ -135,6 +135,9 @@ function ppc_mode_specs()::Dict{String, PPCModeSpec}
             allow_inner_with_outer=true
         ),
         # `predictive` with only the pre-solve plan sweep turned off.
+        # This and every other adaptive mode except `predictive` and the `notuner`
+        # modes used to turn on the per-region width search, which no longer
+        # exists, so new runs are not directly comparable with older records.
         "predictive_nocalib" => PPCModeSpec(
             name="predictive_nocalib",
             profile="R7",
@@ -151,43 +154,7 @@ function ppc_mode_specs()::Dict{String, PPCModeSpec}
             allow_inner_with_outer=true,
             calibrate="off"
         ),
-        # `predictive_nocalib` (calibration off) with the per-region width tuner also off.
-        "predictive_nocalib_notuner" => PPCModeSpec(
-            name="predictive_nocalib_notuner",
-            profile="R7",
-            backend="auto",
-            outer_active=true,
-            policy_adaptive=true,
-            rhs_batch="auto",
-            density="auto",
-            control="auto",
-            thermal="auto",
-            multibody="auto",
-            effector="auto",
-            scheduler="static",
-            allow_inner_with_outer=true,
-            calibrate="off",
-            extra_env=["SPACEAGORA_RHS_REGION_WIDTH" => "off"]
-        ),
-        # Full `predictive` (calibration on) with only the per-region width tuner off.
-        "predictive_notuner" => PPCModeSpec(
-            name="predictive_notuner",
-            profile="R7",
-            backend="auto",
-            outer_active=true,
-            policy_adaptive=true,
-            rhs_batch="auto",
-            density="auto",
-            control="auto",
-            thermal="auto",
-            multibody="auto",
-            effector="auto",
-            scheduler="static",
-            allow_inner_with_outer=true,
-            extra_env=["SPACEAGORA_RHS_REGION_WIDTH" => "off"]
-        ),
-        # The same configuration as `predictive_notuner` since the floor and the
-        # confirmation lost their settings; kept so earlier records and the
+        # The same configuration as `predictive`; kept so earlier records and the
         # Expanse scripts still resolve the name.
         "predictive_notuner_confirm" => PPCModeSpec(
             name="predictive_notuner_confirm",
@@ -202,26 +169,7 @@ function ppc_mode_specs()::Dict{String, PPCModeSpec}
             multibody="auto",
             effector="auto",
             scheduler="static",
-            allow_inner_with_outer=true,
-            extra_env=["SPACEAGORA_RHS_REGION_WIDTH" => "off"]
-        ),
-        # `predictive` with the region width tuner auto. The sweep_ns floor and
-        # the confirmation it used to differ in can no longer be switched.
-        "predictive_legacy" => PPCModeSpec(
-            name="predictive_legacy",
-            profile="R7",
-            backend="auto",
-            outer_active=true,
-            policy_adaptive=true,
-            rhs_batch="auto",
-            density="auto",
-            control="auto",
-            thermal="auto",
-            multibody="auto",
-            effector="auto",
-            scheduler="static",
-            allow_inner_with_outer=true,
-            extra_env=["SPACEAGORA_RHS_REGION_WIDTH" => "auto"]
+            allow_inner_with_outer=true
         ),
         (("force_" * key) => PPCModeSpec(
             name="force_" * key, profile="R7", backend="auto", outer_active=true,
@@ -318,13 +266,6 @@ function ppc_mode_env_pairs(
     if outer_active && mode.backend == "threads" && outer_tasks > 1 &&
        !haskey(merged, "SPACEAGORA_INNER_THREAD_BUDGET")
         put!("SPACEAGORA_INNER_THREAD_BUDGET", string(max(1, fld(Threads.nthreads(), outer_tasks))))
-    end
-    # The library defaults under the adaptive policy are now region-width tuner
-    # off (what `predictive` measures).
-    # Every other adaptive mode keeps its earlier meaning by pinning the former
-    # defaults here; its own extra_env below still wins.
-    if mode.policy_adaptive && mode.name != "predictive"
-        put!("SPACEAGORA_RHS_REGION_WIDTH", "auto")
     end
     for (k, v) in mode.extra_env
         put!(k, v)

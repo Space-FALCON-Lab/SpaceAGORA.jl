@@ -199,55 +199,21 @@ end
     @test ppc_warmup_columns(0.0, ()).warmup_rhs_plan_source == "none"
 end
 
-@testset "predictive_nocalib differs from predictive in RHS calibration and the pinned former defaults" begin
+@testset "predictive_nocalib differs from predictive only in RHS calibration" begin
     specs = ppc_mode_specs()
     cfg = PPCConfig(process_workers=4)
     env(m) = Dict(ppc_mode_env_pairs(specs[m], cfg))
     a, b = env("predictive"), env("predictive_nocalib")
     @test b["SPACEAGORA_RHS_CALIBRATE"] == "off"
     @test a["SPACEAGORA_RHS_CALIBRATE"] == "auto"
-    legacy = ("SPACEAGORA_RHS_REGION_WIDTH",)
-    @test !any(haskey(a, k) for k in legacy)   # `predictive` runs on the library defaults
-    @test b["SPACEAGORA_RHS_REGION_WIDTH"] == "auto"   # nocalib keeps its earlier meaning
-    @test foldl(delete!, ("SPACEAGORA_RHS_CALIBRATE", legacy...); init=copy(b)) ==
-          delete!(copy(a), "SPACEAGORA_RHS_CALIBRATE")
+    @test delete!(copy(b), "SPACEAGORA_RHS_CALIBRATE") == delete!(copy(a), "SPACEAGORA_RHS_CALIBRATE")
 end
 
-@testset "predictive_notuner turns the tuner off" begin
+@testset "predictive_notuner_confirm is the same configuration as predictive" begin
     specs = ppc_mode_specs()
     cfg = PPCConfig(process_workers=4)
     env(m) = Dict(ppc_mode_env_pairs(specs[m], cfg))
-    a, b = env("predictive"), env("predictive_notuner")
-    @test b["SPACEAGORA_RHS_REGION_WIDTH"] == "off"
-    @test !haskey(b, "SPACEAGORA_RHS_CALIBRATE_CONFIRM")   # confirmation has no setting
-    @test !haskey(b, "SPACEAGORA_RHS_CALIBRATE_SWEEP_NS_FLOOR")   # the floor has no setting
-    @test b["SPACEAGORA_RHS_CALIBRATE"] == "auto"
-    @test delete!(copy(b), "SPACEAGORA_RHS_REGION_WIDTH") == a
-end
-
-@testset "predictive_nocalib_notuner differs from predictive_nocalib only in the region width tuner" begin
-    specs = ppc_mode_specs()
-    cfg = PPCConfig(process_workers=4)
-    env(m) = Dict(ppc_mode_env_pairs(specs[m], cfg))
-    a, b = env("predictive_nocalib"), env("predictive_nocalib_notuner")
-    @test b["SPACEAGORA_RHS_REGION_WIDTH"] == "off"
-    @test a["SPACEAGORA_RHS_REGION_WIDTH"] == "auto"
-    @test b["SPACEAGORA_RHS_CALIBRATE"] == "off"
-    @test merge(b, Dict("SPACEAGORA_RHS_REGION_WIDTH" => "auto")) == a
-end
-
-@testset "predictive_notuner_confirm and predictive_legacy are explicit and bracket predictive" begin
-    specs = ppc_mode_specs()
-    cfg = PPCConfig(process_workers=4)
-    env(m) = Dict(ppc_mode_env_pairs(specs[m], cfg))
-    a, c, l = env("predictive_notuner"), env("predictive_notuner_confirm"), env("predictive_legacy")
-    @test c["SPACEAGORA_RHS_REGION_WIDTH"] == "off"
-    @test l["SPACEAGORA_RHS_REGION_WIDTH"] == "auto"
-    # legacy is the former notuner-less arm: same env as predictive_notuner but for the tuner
-    @test merge(l, Dict("SPACEAGORA_RHS_REGION_WIDTH" => "off")) == a
-    # `predictive` (library defaults) equals notuner_confirm once those values are made explicit
-    p = env("predictive")
-    @test merge(p, Dict("SPACEAGORA_RHS_REGION_WIDTH" => "off")) == c
+    @test env("predictive_notuner_confirm") == env("predictive")
 end
 
 end # module

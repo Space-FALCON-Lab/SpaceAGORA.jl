@@ -120,30 +120,9 @@ function _pool_worker_heap_size_hint(pool_size::Int)::Union{Nothing, String}
     return _format_heap_size_hint(_default_pool_worker_heap_hint_bytes(pool_size))
 end
 
-"""
-    _worker_gc_threads_flag(threads::Int)::Union{Nothing, String}
-
-The `--gcthreads` argument for a worker process with `threads` compute
-threads: `max(2, threads ÷ 8)`, so collector threads are 1/8 of the compute
-threads and never fewer than two. This applies to every execution plan (lab
-decision, 2026-12-27); the profiling that motivated it is in the first-solve
-GC-thread runs of the no-fixed-rules policy study.
-
-If the user has set `JULIA_NUM_GC_THREADS`, return `nothing` so no flag is
-added: the variable reaches workers through the inherited environment, and an
-explicit `--gcthreads` would override it, so omitting the flag is what lets the
-user's setting win.
-"""
-function _worker_gc_threads_flag(threads::Int)::Union{Nothing, String}
-    isempty(strip(get(ENV, "JULIA_NUM_GC_THREADS", ""))) || return nothing
-    return "--gcthreads=$(max(2, threads ÷ 8))"
-end
-
 @inline function _process_worker_exeflags(project_path::AbstractString, pool_size::Int=1,
                                            threads::Int=1)::Cmd
     flags = String["--threads=$(threads)", "--startup-file=no", "--project=$(project_path)"]
-    gc_flag = _worker_gc_threads_flag(threads)
-    gc_flag === nothing || push!(flags, gc_flag)
     hint = _pool_worker_heap_size_hint(pool_size)
     hint === nothing || push!(flags, "--heap-size-hint=$(hint)")
     return Cmd(flags)

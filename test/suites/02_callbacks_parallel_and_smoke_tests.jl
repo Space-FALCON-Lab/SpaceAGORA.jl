@@ -2213,7 +2213,16 @@ end
             res_cat = SimulationCampaigns.run_monte_carlo(
                 x -> x, 1:n_seeds; route_features=odd_features
             )
-            @test res_cat.threads == expected_workers
+            # The route depends on the machine's cores and memory. On processes,
+            # `threads` counts the pool's workers and the coordinator's own samples.
+            @test res_cat.route in (:threads, :process)
+            if res_cat.route === :process
+                pool = SimulationCampaigns.campaign_process_pool()
+                @test !isempty(pool.workers)
+                @test res_cat.threads == length(pool.workers) + res_cat.local_slots
+            else
+                @test res_cat.threads == expected_workers
+            end
         end
 
         # ── threads=:auto constellation ensemble ──────────────────────────────

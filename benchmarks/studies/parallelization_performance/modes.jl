@@ -135,6 +135,9 @@ function ppc_mode_specs()::Dict{String, PPCModeSpec}
             allow_inner_with_outer=true
         ),
         # `predictive` with only the pre-solve plan sweep turned off.
+        # This and every other adaptive mode except `predictive` and the `notuner`
+        # modes used to turn on the per-region width search, which no longer
+        # exists, so new runs are not directly comparable with older records.
         "predictive_nocalib" => PPCModeSpec(
             name="predictive_nocalib",
             profile="R7",

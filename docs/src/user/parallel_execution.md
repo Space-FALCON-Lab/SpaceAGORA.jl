@@ -66,7 +66,8 @@ Requirements and behavior:
   The search costs up to a few percent of the solve and does not change results.
 - Garbage-collector threads are Julia's own default. To change them, start
   Julia with `--gcthreads=N` or set `JULIA_NUM_GC_THREADS=N`; SpaceAGORA does
-  not set either.
+  not set either. Julia's default can slow solves that allocate a lot on many
+  threads, so a lower `--gcthreads` is worth trying there.
 - The policy's decisions apply only for the duration of the call. Nothing is
   left in the process environment afterwards, also when the run throws or when
   several runs overlap on different tasks.

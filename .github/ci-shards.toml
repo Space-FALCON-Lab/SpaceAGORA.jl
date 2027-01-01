@@ -166,7 +166,6 @@ default_weight = { other = 1.2 }
 "unit:parallel/earned_dispatch_tests.jl" = 0.05
 "unit:parallel/gram_memory_model_tests.jl" = 0.02
 "unit:parallel/gram_process_earned_start_tests.jl" = 0.03
-"unit:parallel/lock_width_cap_tests.jl" = 0.02
 "unit:parallel/machine_topology_tests.jl" = 0.02
 "unit:parallel/mixed_dispatch_tests.jl" = 0.02
 "unit:parallel/native_lock_stats_tests.jl" = 0.01
@@ -426,7 +425,6 @@ grid = 1.00
 "unit:parallel/gram_memory_model_tests.jl" = 0.04
 "unit:parallel/gram_process_earned_start_tests.jl" = 0.09
 "unit:parallel/harmonics_pool_per_solve_tests.jl" = 0.03
-"unit:parallel/lock_width_cap_tests.jl" = 0.00
 "unit:parallel/machine_topology_tests.jl" = 0.02
 "unit:parallel/mixed_dispatch_tests.jl" = 0.02
 "unit:parallel/native_lock_stats_tests.jl" = 0.01

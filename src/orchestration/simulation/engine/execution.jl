@@ -541,6 +541,17 @@ written for that same saved time.
     return (times[idxs], data[idxs])
 end
 
+# The solution's callbacks keep `saved_values` reachable after the run, so rows
+# that the results tables already hold are released here. A checkpointed run keeps
+# its own copies in `checkpoint_saved_data` and the backbone mode its own buffers;
+# both are left alone, as are the times, which tables may be built from.
+function _release_saved_rows!(saved_values, checkpoint_active::Bool, solver_mode::Symbol)
+    (checkpoint_active || solver_mode == :gravity_backbone_split) && return nothing
+    empty!(saved_values.saveval)
+    sizehint!(saved_values.saveval, 0)
+    return nothing
+end
+
 function _save_simulation_results_if_enabled!(
     args,
     solver_mode::Symbol,
@@ -581,6 +592,7 @@ function _save_simulation_results_if_enabled!(
     if args.simulation_settings.results_layout === :long
         tables = _build_long_results_tables(results_times, results_data, save_fields_resolved, args)
         sink === nothing || (sink[] = tables)
+        _release_saved_rows!(saved_values, checkpoint_active, solver_mode)
         csv_paths = (spacecraft=nothing, run=nothing)
         schedule_files = nothing
         if write_files && args.simulation_settings.results
@@ -594,10 +606,13 @@ function _save_simulation_results_if_enabled!(
     if sink !== nothing
         long_tables = _build_long_results_tables(results_times, results_data, save_fields_resolved, args)
         sink[] = long_tables
-        _WIDE_TABLE_WANTED[] || (write_files && args.simulation_settings.results) ||
+        if !(_WIDE_TABLE_WANTED[] || (write_files && args.simulation_settings.results))
+            _release_saved_rows!(saved_values, checkpoint_active, solver_mode)
             return (; csv_path=nothing, table=long_tables.spacecraft, schedule_files=nothing)
+        end
     end
     results_df = _build_results_dataframe(results_times, results_data, save_fields_resolved, args)
+    _release_saved_rows!(saved_values, checkpoint_active, solver_mode)
     csv_path = nothing
     schedule_files = nothing
     if write_files && args.simulation_settings.results

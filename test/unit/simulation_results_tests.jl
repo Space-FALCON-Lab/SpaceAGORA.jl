@@ -3,6 +3,7 @@ module SimulationResultsTests
 using Test
 using CSV
 using DataFrames
+using DiffEqCallbacks: SavedValues
 using Logging
 using Serialization
 using StaticArrays
@@ -457,6 +458,35 @@ end
         @test collect(ends.u[end]) == collect(full.u[end])
         @test ends.retcode == full.retcode
         @test ends.stats.naccept == full.stats.naccept
+    end
+end
+
+@testset "saved rows are released once the returned table holds them" begin
+    mktempdir() do dir
+        args = _results_test_config(results=false, dir=dir)
+        fields = [SaveField(:mass, (u, t, integrator) -> [0.0]; per_satellite=true)]
+        make_saved() = begin
+            saved = SavedValues(Float64, SimulationModel.SaveData)
+            for (t, m) in ((0.0, 10.0), (1.0, 11.0), (2.0, 12.0))
+                push!(saved.t, t)
+                push!(saved.saveval, SimulationModel.SaveData(:mass => [m]))
+            end
+            return saved
+        end
+        save!(saved, checkpoint_active::Bool=false) = SpaceAGORA.SimulationEngine._save_simulation_results_if_enabled!(
+            args, :tsit5, checkpoint_active, fields, saved, Float64[], SimulationModel.SaveData[],
+            Float64[], SimulationModel.SaveData[], nothing; return_table=true, write_files=false)
+
+        saved = make_saved()
+        result = save!(saved)
+        @test result.table.sc1_mass == [10.0, 11.0, 12.0]
+        @test isempty(saved.saveval)
+        @test saved.t == [0.0, 1.0, 2.0]
+
+        # A checkpointed run keeps its rows and saves from its own copies.
+        kept = make_saved()
+        save!(kept, true)
+        @test length(kept.saveval) == 3
     end
 end
 

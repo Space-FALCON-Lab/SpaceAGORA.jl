@@ -404,8 +404,9 @@ function _earned_join!(d::_EarnedDispatch, f, workers::Int, slots_per_worker::In
         end
         # The remainder at decision time is stale by the start's duration.
         slots = pool.threads_per_worker
-        active = ids[1:min(workers, length(ids), cld(Base.n_avail(d.jobs), slots))]
-        remote = slots > 1 ? _spawn_on_worker(runner, slots) : runner
+        remaining = Base.n_avail(d.jobs)
+        active = ids[1:min(workers, length(ids), cld(remaining, slots))]
+        remote = slots > 1 ? _spawn_on_worker(runner, _samples_per_worker(remaining, length(active), slots)) : runner
         caching_pool = CachingPool(repeat(active, slots))
         d.caching_pool = caching_pool
         d.workers = active

@@ -205,16 +205,16 @@ thread pool, and thread-based parallelism inside a worker's own
 `run_simulation` call does not depend on how many process workers are active.
 Workers get no `--gcthreads` flag, so Julia's default applies to them, and
 `JULIA_NUM_GC_THREADS` in the environment applies to every worker.
-With `T > 1` (a processes-by-threads hybrid) every worker runs up to `T` samples
-of a campaign at once, one per thread. Each sample is given its share of the
-worker's threads, so samples in one worker do not compete for them. The router
-never sets `T`: a caller pre-starts the pool, for example
+With `T > 1` (a processes-by-threads hybrid) every worker runs up to `T`
+samples of a campaign at once, one per thread. The samples a worker holds at
+once divide its threads between them. The router never sets `T`: a
+caller pre-starts the pool, for example
 `ensure_process_workers!(campaign_process_pool(), 16; threads_per_worker=4)`,
 and later calls without the keyword keep that value. A pool has one thread
 count; asking for a different one on a non-empty pool is an `ArgumentError`
 until `shutdown_process_pool!`. A campaign that uses a non-default SPICE kernel
-directory, or a mission around another body whose kernels are not in the default
-set, must furnish its own kernels on the pool's workers before
+directory, or a mission around another body whose kernels are not in the
+default set, must furnish its own kernels on the pool's workers before
 dispatching, for example with `remotecall_wait` on the ids that
 `ensure_process_workers!` returns.
 

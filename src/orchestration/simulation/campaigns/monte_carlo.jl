@@ -258,12 +258,16 @@ _make_dispatch_runner(f) = (index, seed) -> _run_monte_carlo_sample(f, index, se
 
 # A remote call runs on the worker's first thread. On a multi-threaded worker
 # each sample is spawned so that concurrent samples occupy the other threads, and
-# told its share of them: the worker's threads over the `slots` samples it runs at
-# once. The coordinator's split does not reach another process, so the share is
+# told its share of them: the worker's threads over the `running` samples it holds
+# at once. The coordinator's split does not reach another process, so the share is
 # worked out on the worker, when the sample runs.
-_spawn_on_worker(run_sample, slots::Int) = (index, seed) -> with_outer_split_share(split_share(slots)) do
+_spawn_on_worker(run_sample, running::Int) = (index, seed) -> with_outer_split_share(split_share(running)) do
     fetch(Base.Threads.@spawn run_sample(index, seed))
 end
+
+# The most samples one worker runs at once. The worker pool hands out its slots in
+# turn over the workers, so fewer samples than slots are spread evenly over them.
+_samples_per_worker(samples::Int, workers::Int, slots::Int)::Int = clamp(cld(samples, max(1, workers)), 1, slots)
 
 """
     _run_monte_carlo_mixed(f, seeds, spec, worker_ids, local_slots;
@@ -342,7 +346,8 @@ function _run_monte_carlo_mixed(
     stop_requested = Base.Threads.Atomic{Bool}(false)
     # Both classes run the same callable; only how it is reached differs.
     run_sample = _make_dispatch_runner(f)
-    remote_sample = slots_per_worker > 1 ? _spawn_on_worker(run_sample, slots_per_worker) : run_sample
+    remote_sample = slots_per_worker > 1 ?
+        _spawn_on_worker(run_sample, _samples_per_worker(length(seeds), length(worker_ids), slots_per_worker)) : run_sample
     pool = worker_runner === nothing && !isempty(worker_ids) ?
         CachingPool(repeat(worker_ids, slots_per_worker)) : nothing
     if pool !== nothing && (err = _runner_unreadable(worker_ids, remote_sample)) !== nothing

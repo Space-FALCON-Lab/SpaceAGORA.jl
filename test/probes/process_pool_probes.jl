@@ -122,10 +122,11 @@ end
             @test_throws ArgumentError ensure_process_workers!(hybrid, 2; threads_per_worker=3)
             @test_throws ArgumentError ensure_process_workers!(ProcessPool(_WP_REPO_ROOT), 1; threads_per_worker=0)
 
-            budgets = SCamp._run_monte_carlo_process(
+            budget(seeds) = [x.value for x in SCamp._run_monte_carlo_process(
                 _ -> SpaceAGORA.SimulationModel.ParallelPolicy.effective_inner_thread_budget(),
-                collect(1:4), spec, hybrid.workers; slots_per_worker=hybrid.threads_per_worker)
-            @test all(x -> x.value == 1, budgets)   # 2 threads, 2 samples at once
+                seeds, spec, hybrid.workers[1:1]; slots_per_worker=hybrid.threads_per_worker)]
+            @test budget([1, 2]) == [1, 1]   # two samples share the worker's 2 threads
+            @test budget([1]) == [2]         # one has both
 
             run(single); run(hybrid)   # compile outside the timed comparison
             serial = run(single)

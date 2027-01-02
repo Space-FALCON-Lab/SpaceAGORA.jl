@@ -484,7 +484,7 @@ finishes(tasks; seconds=30.0) = timedwait(() -> all(istaskdone, tasks), seconds)
     run = SC._make_dispatch_runner(x -> x)
     tasks = [Threads.@spawn SC._earned_consume!(d, run, :local, k, true, () -> nothing) for k in 1:2]
     sleep(0.1)
-    d.stop[] = true
+    SC._stop!(d)
     @test finishes(tasks)
 end
 
@@ -503,6 +503,56 @@ end
     @test !d.workers_open[]
     @test d.allowed_locals[] == d.locals
     @test !d.kept
+end
+
+# Parked coordinator tasks wait on a signal, so a missed one shows as a timeout here.
+function parked_locals(d, n; fail_fast=false)
+    run = SC._make_dispatch_runner(x -> 2x)
+    tasks = [Threads.@spawn SC._earned_consume!(d, run, :local, k, fail_fast, () -> nothing) for k in 1:n]
+    sleep(0.1)
+    return tasks
+end
+
+@testset "parked threads wake when the allowed count is raised" begin
+    d = SC._EarnedDispatch(collect(1:6), 2)
+    d.allowed_locals[] = 0
+    tasks = parked_locals(d, 2)
+    @test !any(istaskdone, tasks) && all(isnothing, d.samples)
+    SC._set_allowed_locals!(d, 1)
+    @test timedwait(() -> !any(isnothing, d.samples), 30.0) === :ok   # ordinal 1 drains the queue
+    @test finishes(tasks)
+    @test [s.value for s in d.samples] == 2 .* (1:6)
+end
+
+@testset "parked threads end when another consumer drains the queue" begin
+    d = SC._EarnedDispatch(collect(1:6), 2)
+    d.allowed_locals[] = 0
+    d.live_feeders[] = 1
+    tasks = parked_locals(d, 2)
+    feeder = Threads.@spawn SC._earned_consume!(d, SC._make_dispatch_runner(x -> 2x), :worker, 1, false, () -> nothing)
+    @test finishes([feeder; tasks])
+    @test [s.value for s in d.samples] == 2 .* (1:6)
+end
+
+@testset "parked threads take the queue when the last feeder returns with samples queued" begin
+    d = SC._EarnedDispatch(collect(1:6), 2)
+    d.allowed_locals[] = 0
+    d.live_feeders[] = 1
+    d.workers_open[] = false                    # the feeder returns at once
+    tasks = parked_locals(d, 2)
+    feeder = Threads.@spawn SC._earned_consume!(d, SC._make_dispatch_runner(x -> 2x), :worker, 1, false, () -> nothing)
+    @test finishes([feeder; tasks])
+    @test [s.value for s in d.samples] == 2 .* (1:6)
+end
+
+@testset "a join that throws restores the coordinator's layout width" begin
+    d = SC._EarnedDispatch(collect(1:6), 2)
+    d.allowed_locals[] = 0
+    tasks = parked_locals(d, 2)
+    @test_logs (:warn, r"process-pool worker failed") SC._earned_join!(d, x -> 2x, "not a worker count")
+    @test finishes(tasks)
+    @test [s.value for s in d.samples] == 2 .* (1:6)
+    @test d.phase === :final
 end
 
 @testset "a sample error from a feeder is a sample failure, not a pool failure" begin

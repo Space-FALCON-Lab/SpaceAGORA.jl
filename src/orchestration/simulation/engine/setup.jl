@@ -1637,7 +1637,13 @@ end
     # The flat-route floor gates this for the same reason it gates the
     # single-harmonics branch: below it the batched sweep has too few
     # spacecraft to pay for the flat route's slot and state buffers.
-    if budget <= 1 && active_sats > 1 && active_sats >= flat_min_sats &&
+    #
+    # A campaign sample runs this route on one worker at any budget, so the work
+    # gates below, which ask whether several workers pay off, do not apply to it.
+    # They read the cost measured during the solve, and a cheap stack then left
+    # the route that calibration had timed for one about twice as slow.
+    one_worker = budget <= 1 || (outer_active && !env.harmonics_batch_allow_with_outer)
+    if one_worker && active_sats > 1 && active_sats >= flat_min_sats &&
        _rhs_flat_supported(env, dynamic_effectors) &&
        _rhs_all_prepass_effectors(dynamic_effectors)
         return (

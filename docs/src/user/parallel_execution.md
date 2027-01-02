@@ -206,7 +206,8 @@ thread pool, and thread-based parallelism inside a worker's own
 Workers get no `--gcthreads` flag, so Julia's default applies to them, and
 `JULIA_NUM_GC_THREADS` in the environment applies to every worker.
 With `T > 1` (a processes-by-threads hybrid) every worker runs up to `T`
-samples of a campaign at once, one per thread. The router never sets `T`: a
+samples of a campaign at once, one per thread. The samples a worker holds at
+once divide its threads between them. The router never sets `T`: a
 caller pre-starts the pool, for example
 `ensure_process_workers!(campaign_process_pool(), 16; threads_per_worker=4)`,
 and later calls without the keyword keep that value. A pool has one thread

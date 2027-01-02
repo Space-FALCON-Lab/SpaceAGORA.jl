@@ -216,6 +216,7 @@ mutable struct _EarnedDispatch
     const started_ns::UInt64
     const join_cap::Int      # most coordinator samples beside a joined pool
     const lock::ReentrantLock
+    const wake::Base.Threads.Condition   # on `lock`; parked coordinator tasks wait on it
     # Guarded by `lock` from here on.
     phase::Symbol            # :threads, :starting, :joined, :compare, :final
     threads_rate::Float64    # samples per second, threads only
@@ -230,6 +231,7 @@ end
 
 function _EarnedDispatch(seeds::Vector, locals::Int; first_check::Int=locals, join_cap::Int=locals)
     jobs = Channel{Tuple{Int, Any}}(length(seeds))
+    dlock = ReentrantLock()
     for (index, seed) in enumerate(seeds)
         put!(jobs, (index, seed))
     end
@@ -238,11 +240,47 @@ function _EarnedDispatch(seeds::Vector, locals::Int; first_check::Int=locals, jo
         jobs, Vector{Union{Nothing, MonteCarloSampleResult}}(nothing, length(seeds)), locals, first_check,
         Base.Threads.Atomic{Int}(locals), Base.Threads.Atomic{Bool}(true),
         Base.Threads.Atomic{Bool}(false), Base.Threads.Atomic{Int}(0), Base.Threads.Atomic{Int}(0),
-        Base.Threads.Atomic{Int}(0), time_ns(), join_cap, ReentrantLock(),
+        Base.Threads.Atomic{Int}(0), time_ns(), join_cap, dlock, Base.Threads.Condition(dlock),
         :threads, 0.0, UInt64(0), 0, Int[], Task[], nothing, false, false)
 end
 
 @inline _seconds_since(ns::UInt64)::Float64 = (time_ns() - ns) / 1.0e9
+
+# Every change to what a parked coordinator task waits on goes through here or
+# `_wake_locals!`, under the lock the waiters check it with.
+_wake_locals!(d::_EarnedDispatch) = lock(() -> notify(d.wake), d.lock)
+
+function _set_allowed_locals!(d::_EarnedDispatch, n::Int)
+    lock(d.lock) do
+        d.allowed_locals[] = n
+        notify(d.wake)
+    end
+    return nothing
+end
+
+function _stop!(d::_EarnedDispatch)
+    lock(d.lock) do
+        d.stop[] = true
+        notify(d.wake)
+    end
+    return nothing
+end
+
+# Waits until `ordinal` may run; false when the task should end instead (queue
+# drained, or a fail-fast stop).
+function _park_local!(d::_EarnedDispatch, ordinal::Int, fail_fast::Bool)::Bool
+    lock(d.lock)
+    try
+        while ordinal > d.allowed_locals[]
+            isready(d.jobs) || return false
+            fail_fast && d.stop[] && return false
+            wait(d.wake)
+        end
+    finally
+        unlock(d.lock)
+    end
+    return true
+end
 
 # A feeder's remote call throws only for a transport or worker failure (a
 # killed worker, a closure that cannot be deserialized there): the sample
@@ -253,7 +291,7 @@ function _pool_failed!(d::_EarnedDispatch, err)
     lock(d.lock) do
         d.phase = :final
         d.kept = false
-        d.allowed_locals[] = d.locals
+        _set_allowed_locals!(d, d.locals)
         if d.workers_open[]
             d.workers_open[] = false
             @warn "A process-pool worker failed; the campaign continues on threads." exception=err
@@ -269,7 +307,7 @@ function _earned_consume!(d::_EarnedDispatch, run, class::Symbol, ordinal::Int, 
     finally
         if class === :worker && Base.Threads.atomic_sub!(d.live_feeders, 1) == 1 && isready(d.jobs)
             # No feeder is left to drain the queue, so parked threads must.
-            d.allowed_locals[] = d.locals
+            _set_allowed_locals!(d, d.locals)
         end
     end
     return nothing
@@ -279,12 +317,9 @@ function _earned_consume_loop!(d::_EarnedDispatch, run, class::Symbol, ordinal::
     while true
         fail_fast && d.stop[] && return nothing
         if class === :local
-            # ponytail: a parked thread polls; use a Condition if it shows in profiles.
-            while ordinal > d.allowed_locals[]
-                isready(d.jobs) || return nothing
-                fail_fast && d.stop[] && return nothing
-                sleep(0.02)
-            end
+            # Parked tasks wait on a signal: 8 polling tasks made each later sample of a
+            # 64-sample Odyssey campaign on workers 4% slower (14.24 s to 14.83 s).
+            ordinal > d.allowed_locals[] && !_park_local!(d, ordinal, fail_fast) && return nothing
         else
             d.workers_open[] || return nothing
         end
@@ -293,6 +328,7 @@ function _earned_consume_loop!(d::_EarnedDispatch, run, class::Symbol, ordinal::
         catch
             return nothing
         end
+        isready(d.jobs) || _wake_locals!(d)
         index, seed = job
         pool_failed = false
         sample = try
@@ -307,7 +343,7 @@ function _earned_consume_loop!(d::_EarnedDispatch, run, class::Symbol, ordinal::
         Base.Threads.atomic_add!(d.done, 1)
         class === :worker && !pool_failed && Base.Threads.atomic_add!(d.worker_done, 1)
         if fail_fast && !sample.success
-            d.stop[] = true
+            _stop!(d)
             return nothing
         end
         pool_failed && return nothing
@@ -353,7 +389,7 @@ function _earned_step!(d::_EarnedDispatch, start_pool)
             d.kept = rate * _POOL_KEEP_MARGIN >= d.threads_rate
             if !d.kept
                 d.workers_open[] = false
-                d.allowed_locals[] = d.locals
+                _set_allowed_locals!(d, d.locals)
             end
             _dispatch_trace_enabled() && println(
                 "[earned] compare mixed_rate=$(round(rate; digits=3))/s " *
@@ -365,7 +401,18 @@ function _earned_step!(d::_EarnedDispatch, start_pool)
     return nothing
 end
 
-function _earned_join!(d::_EarnedDispatch, f, workers::Int, slots_per_worker::Int, features::OuterRouteFeatures,
+# Whatever the join throws, the parked coordinator tasks must not wait for a
+# pool that is not coming.
+function _earned_join!(d::_EarnedDispatch, args...)
+    try
+        _earned_join_pool!(d, args...)
+    catch err
+        _pool_failed!(d, (err, catch_backtrace()))
+    end
+    return nothing
+end
+
+function _earned_join_pool!(d::_EarnedDispatch, f, workers::Int, slots_per_worker::Int, features::OuterRouteFeatures,
                        tuning::OuterRouteTuning, fail_fast::Bool, step)
     pool = campaign_process_pool()
     grows = length(pool.workers) < workers
@@ -382,7 +429,7 @@ function _earned_join!(d::_EarnedDispatch, f, workers::Int, slots_per_worker::In
         @warn "The process pool could not start; the campaign continues on threads." exception=(err, catch_backtrace())
         lock(d.lock) do
             d.phase = :final
-            d.allowed_locals[] = d.locals
+            _set_allowed_locals!(d, d.locals)
         end
         return nothing
     end
@@ -399,7 +446,7 @@ function _earned_join!(d::_EarnedDispatch, f, workers::Int, slots_per_worker::In
                 "[earned] pool discarded: the queue was empty when $(length(ids)) workers were ready " *
                 "startup=$(round(_seconds_since(t0); digits=2))s")
             d.phase = :final
-            d.allowed_locals[] = d.locals
+            _set_allowed_locals!(d, d.locals)
             return nothing
         end
         # The remainder at decision time is stale by the start's duration.
@@ -410,7 +457,7 @@ function _earned_join!(d::_EarnedDispatch, f, workers::Int, slots_per_worker::In
         caching_pool = CachingPool(repeat(active, slots))
         d.caching_pool = caching_pool
         d.workers = active
-        d.allowed_locals[] = min(d.join_cap, ParallelProfiles.mixed_local_slots(features, tuning, length(active); slots_per_worker=slots))
+        _set_allowed_locals!(d, min(d.join_cap, ParallelProfiles.mixed_local_slots(features, tuning, length(active); slots_per_worker=slots)))
         d.phase = :joined
         _dispatch_trace_enabled() && println(
             "[earned] pool joined workers=$(length(active)) locals=$(d.allowed_locals[]) " *

@@ -45,8 +45,8 @@ end
     inside_outer_split() -> Bool
 
 Whether the current process is already inside an enclosing outer split: a
-campaign's threaded split or a `Distributed` worker process (a process split;
-pool workers run one sample at a time on `--threads=1`). A nested run or
+campaign's threaded split or a `Distributed` worker process (a process split; a
+pool worker runs as many samples at once as it has threads). A nested run or
 campaign yields to the enclosing split, so the thread budget the split declared
 is not allocated a second time. A forced plan can declare the same for a run no
 campaign wraps.

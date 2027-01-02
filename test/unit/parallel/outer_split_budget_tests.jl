@@ -57,6 +57,24 @@ end
     @test !outside
 end
 
+@testset "samples on a multi-thread pool worker see their share of its threads" begin
+    n = Base.Threads.nthreads()
+    probe = (_index, _seed) -> (budget = PPol.effective_inner_thread_budget(), outer = PPol.outer_parallel_active())
+    withenv_plan("SPACEAGORA_INNER_THREAD_BUDGET" => nothing) do
+        for slots in (1, 2, n)
+            # What the worker calls for each sample it runs beside `slots - 1` others.
+            view = SCamp._spawn_on_worker(probe, slots)(1, 1)
+            @test view.outer
+            @test view.budget == max(1, fld(n, slots))
+        end
+        @test !PPol.outer_parallel_active()
+    end
+    # A narrower budget set by hand still wins.
+    withenv_plan("SPACEAGORA_INNER_THREAD_BUDGET" => "1") do
+        @test SCamp._spawn_on_worker(probe, 1)(1, 1).budget == 1
+    end
+end
+
 @testset "run_monte_carlo(threads=N) samples see fld(nthreads, N)" begin
     n = Base.Threads.nthreads()
     probe = seed -> (budget = PPol.effective_inner_thread_budget(),

@@ -407,7 +407,7 @@ function _earned_join!(d::_EarnedDispatch, args...)
     try
         _earned_join_pool!(d, args...)
     catch err
-        _pool_failed!(d, err)
+        _pool_failed!(d, (err, catch_backtrace()))
     end
     return nothing
 end

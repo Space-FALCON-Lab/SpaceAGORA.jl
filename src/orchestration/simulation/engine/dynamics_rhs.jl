@@ -1405,6 +1405,44 @@ function _spin_barrier_finish_solve!(t::SimulationModel.SpinBarrierTuner, key::T
     return nothing
 end
 
+_sleep_polyester_worker(p::Ptr{UInt})::Nothing = (ThreadingUtilities._sleep(p); nothing)
+
+# Puts to sleep the Polyester workers that no `@batch` holds. Otherwise they poll for
+# about 14 ms after their last batch.
+#
+# `ThreadingUtilities.sleep_all_tasks` may not be used here: it overwrites the job of
+# every worker in the process. A worker that another solve has just launched then
+# sleeps instead of running its slice, and that solve's `@batch` returns as if the
+# slice were done, with the old values left in the derivative. Here the workers are
+# reserved first, as `@batch` reserves them, so a worker is never in both hands. While
+# they are held, another solve's `@batch` gets fewer workers or runs serially, which
+# does not change its results.
+function _sleep_idle_polyester_workers!()::Nothing
+    TU = ThreadingUtilities
+    sleep_job = @cfunction(_sleep_polyester_worker, Cvoid, (Ptr{UInt},))
+    # One mask of worker ids per 64 workers; asking for every worker gives the free ones.
+    _, reserved = Polyester.request_threads(Threads.nthreads())
+    try
+        for stage in (:sleep, :wait), (word, mask) in enumerate(reserved)
+            while !iszero(mask)
+                worker = 64 * (word - 1) + trailing_zeros(mask) + 1
+                mask &= mask - one(mask)
+                if stage === :sleep
+                    job = TU.taskpointer(worker)
+                    TU.store!(job, sleep_job, sizeof(UInt))
+                    # A worker in any state but SPIN sleeps already.
+                    TU._atomic_cas_cmp!(job, TU.SPIN, TU.TASK)
+                else
+                    TU.wait(worker)
+                end
+            end
+        end
+    finally
+        Polyester.free_threads!(reserved)
+    end
+    return nothing
+end
+
 function _spin_barrier_set_arm!(p, t::SimulationModel.SpinBarrierTuner, on::Bool)::Nothing
     t.on == on && return nothing
     t.on = on
@@ -1414,7 +1452,7 @@ function _spin_barrier_set_arm!(p, t::SimulationModel.SpinBarrierTuner, on::Bool
     if on
         # Polyester's workers poll for about 14 ms after their last batch, and the new
         # spinners cannot start on those threads until they stop.
-        Polyester.ThreadingUtilities.sleep_all_tasks()
+        _sleep_idle_polyester_workers!()
     else
         SimulationModel.ParallelPolicy.release_spin_barrier_pool!(:rhs_harmonics_batch)
     end

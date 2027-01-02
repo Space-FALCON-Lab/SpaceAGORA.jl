@@ -317,7 +317,14 @@ and keeps each kind in the order below.
    does nothing after initialization.
 2. Impact (continuous), for every spacecraft except touchdown spacecraft and
    externally propagated ones.
-3. The planet-frame update.
+3. The planet-frame update. In a Tsit5 run whose right-hand side calls only the
+   package's own components (`_rhs_cannot_read_planet_lpi`), it, like the
+   solve-width search at the end of the order, declares no change to the
+   derivative, so a step with no other firing callback starts from the
+   derivative of the last stage of the step before. Every callback that changes
+   what the right-hand side reads must therefore declare it: one that says
+   nothing counts as a change, and a callback that says `false` must leave the
+   run's components exactly as they were.
 4. The external-propagation sync, when a spacecraft is propagated externally.
    The discrete callbacks after it read the synced entries.
 5. The hardware's run-state start (`get_run_state_callbacks` in

@@ -461,11 +461,13 @@ native-GRAM configuration is eligible.
 """
 @inline function _rhs_density_service_candidate(p, num_sats::Int; auto_process::Bool=false)::Bool
     num_sats > 0 || return false
-    # Model checks first: they are field reads, and this runs every RHS call,
-    # while the pool switch parses ENV.
+    # Field reads first: this runs every RHS call, while the pool switch parses
+    # ENV and the failure check locks and looks up a recipe. None of those has a
+    # side effect, so a run that is frozen or holds per-satellite state skips them.
     model = p.args.environment_model.density_model
     model isa EnvironmentModels.GRAMAtmosphereModel || return false
     model.constructor_kwargs === nothing && return false
+    _rhs_gram_prefill_unfrozen(p) || return false
     _gram_process_pool_enabled(auto_process) || return false
     # Same wind-history rule the batch evaluator applies, checked here so a
     # run whose winds exclude the service does not stage a batch every RHS.
@@ -473,7 +475,7 @@ native-GRAM configuration is eligible.
         _gram_process_pool_mode(), EnvironmentModels._environment_wind_enabled(p), model
     ) && return false
     ParallelProcess.density_service_failed(_gram_process_recipe(model)) && return false
-    return _rhs_gram_prefill_unfrozen(p)
+    return true
 end
 
 # What every batched per-stage GRAM route (service or in-process pool) needs

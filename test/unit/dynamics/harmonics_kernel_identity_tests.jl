@@ -417,6 +417,26 @@ end
     end
 end
 
+# The workspace maps and the prefill window tell models apart by a cheap key.
+@testset "Harmonics models get their own workspaces under a cheap key" begin
+    planet = SM_HKI.Earth()
+    model_a = GravitationalHarmonicsModel(8, 8, HKI_GRAVITY_FILE, planet)
+    model_b = GravitationalHarmonicsModel(10, 6, HKI_GRAVITY_FILE, planet)
+    model_c = GravitationalHarmonicsModel(8, 8, HKI_GRAVITY_FILE, planet; gm_m3s2=model_a.gm_m3s2 * 1.001)
+    @test GravitationalHarmonicsModel(8, 8, HKI_GRAVITY_FILE, planet) === model_a
+    keys = [PERT_HKI._harmonics_model_key(m) for m in (model_a, model_b, model_c)]
+    @test length(unique(keys)) == 3
+    @test PERT_HKI._harmonics_model_key(model_a) == keys[1]
+    @test (@allocated PERT_HKI._harmonics_model_key(model_a)) == 0 skip=!_HKI_ALLOC_CHECKS
+
+    p = SM_HKI.ODEParams(n_sats=1, args=hki_configuration(planet, 1, 8, 8))
+    workspace(m) = PERT_HKI._harmonics_workspace_for_sat!(m, p, 1)
+    @test workspace(model_a) === workspace(model_a)
+    @test workspace(model_a) !== workspace(model_b)
+    @test workspace(model_a) !== workspace(model_c)
+    @test length(workspace(model_b).diag) == model_b.L + 4
+end
+
 # This file calls the RHS outside a solve, which leaves thread pools in the
 # global scope (helpers/global_pools.jl).
 include(joinpath(@__DIR__, "..", "..", "helpers", "global_pools.jl"))

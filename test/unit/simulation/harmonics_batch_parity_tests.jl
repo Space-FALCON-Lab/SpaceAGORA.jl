@@ -133,12 +133,12 @@ end
         PERT_HBP._get_harmonics_batch_pool(model_b, 4, 64)
         PERT_HBP.harmonics_batch_pool_restore!(snap)
         now = PERT_HBP.harmonics_batch_pool_snapshot()
-        @test now[objectid(model_a)] == [pool_a]
+        @test now[PERT_HBP._harmonics_model_key(model_a)] == [pool_a]
         @test length(pool_a) == 2 && size(pool_a[1].A, 1) == 16
         # (Compared against the snapshot rather than for absence: objectid keys can
         # be reused by a later model after GC, so a stale entry from an earlier
         # test may legitimately share model_b's key.)
-        @test get(now, objectid(model_b), nothing) === get(snap, objectid(model_b), nothing)
+        @test get(now, PERT_HBP._harmonics_model_key(model_b), nothing) === get(snap, PERT_HBP._harmonics_model_key(model_b), nothing)
         @test keys(now) == keys(snap)
     finally
         PERT_HBP.harmonics_batch_pool_restore!(snap0)
@@ -171,7 +171,7 @@ end
         for b in (10, 40, 160, 640, 2560, 10240)
             PERT_HBP._get_harmonics_batch_pool(model, 2, b)
         end
-        @test length(PERT_HBP.harmonics_batch_pool_snapshot()[objectid(model)]) <= maxshapes
+        @test length(PERT_HBP.harmonics_batch_pool_snapshot()[PERT_HBP._harmonics_model_key(model)]) <= maxshapes
         # Per-solve cached reference honors the same fit rule.
         ref = Ref{Any}(nothing)
         p1 = PERT_HBP._get_harmonics_batch_pool_cached!(ref, model, 2, 100)

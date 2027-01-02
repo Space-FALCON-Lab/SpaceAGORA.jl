@@ -38,10 +38,11 @@ end
 @inline function _prefilled_harmonics_force(effector, p, sat_idx::Int)
     p === nothing && return nothing
     model_id, eff_idx = p.shared_buffers.rhs_harmonics_prefill[]
-    # `objectid` of a harmonics model costs about 200 ns, paid per spacecraft per
-    # RHS call, so the scalar path (no prefill published) must not reach it.
+    # The key of a harmonics model is cheap but not free, and it is paid per
+    # spacecraft per RHS call, so the scalar path (no prefill published) must not
+    # reach it.
     _harmonics_prefill_published(model_id) || return nothing
-    model_id == objectid(effector) || return nothing
+    model_id == _PERTURBATION_EFFECTORS._harmonics_model_key(effector) || return nothing
     forces = p.shared_buffers.rhs_harmonics_prefill_forces[]
     return @inbounds SVector{3, Float64}(forces[1, eff_idx, sat_idx], forces[2, eff_idx, sat_idx], forces[3, eff_idx, sat_idx])
 end
@@ -2012,7 +2013,7 @@ function _prefill_harmonics_model!(model, eff_idx::Int, n_effectors::Int, p, t::
     lpi = _PERTURBATION_EFFECTORS._harmonics_lpi_at!(model, p, p.shared_buffers.et_start[] + t)
     pool = _PERTURBATION_EFFECTORS._get_harmonics_batch_pool_cached!(p.shared_buffers.rhs_harmonics_batch_pool, model, 1, n_items)
     _PERTURBATION_EFFECTORS._harmonics_flat_batch_kernel!(forces, eff_idx, model, sc_state, work_items, 1, n_items, lpi, pool[1])
-    p.shared_buffers.rhs_harmonics_prefill[] = (objectid(model), eff_idx)
+    p.shared_buffers.rhs_harmonics_prefill[] = (_PERTURBATION_EFFECTORS._harmonics_model_key(model), eff_idx)
     return true
 end
 
@@ -2350,7 +2351,7 @@ function _accumulate_dynamic_effectors_flat_slots!(
     _ensure_rhs_effector_cost_model!(p.shared_buffers, n_effectors)
 
     needs_state_sample = if partition === nothing
-        any(_wrench_method_available, dynamic_effectors) ||
+        _any_effector(_wrench_method_available, dynamic_effectors) ||
             _has_any_batchable_effector(dynamic_effectors)
     else
         _partition_needs_state_sample(dynamic_effectors, partition)

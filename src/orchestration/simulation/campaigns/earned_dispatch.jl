@@ -401,6 +401,27 @@ function _earned_step!(d::_EarnedDispatch, start_pool)
     return nothing
 end
 
+# With `stay`, the task keeps the caller's thread.
+_launch(f, stay::Bool) = stay ? Base.@async(f()) : Base.Threads.@spawn(f())
+
+# One feeder per entry of `ordinals`. Feeders only wait for replies, and spread over
+# the thread pool they kept about 10 cores busy in the coordinator beside 64 workers
+# (trx50, 8,192 samples of about 0.5 s: 106.0 s against 102.2 s on one thread). They
+# are spread when the coordinator runs samples too, because a sample holds up every
+# task that is tied to its thread. The coordinator's count rises later only when the
+# pool is withdrawn or no feeder is left, and then a feeder takes no new sample.
+function _start_feeders!(d::_EarnedDispatch, run, runner, ordinals, fail_fast::Bool, step)
+    stay = d.allowed_locals[] == 0
+    fallback = (index, seed) -> fetch(Base.Threads.@spawn runner(index, seed))
+    d.live_feeders[] = length(ordinals)
+    for ordinal in ordinals
+        push!(d.pool_tasks, _launch(stay) do
+            _earned_consume!(d, run, :worker, ordinal, fail_fast, step; fallback)
+        end)
+    end
+    return nothing
+end
+
 # Whatever the join throws, the parked coordinator tasks must not wait for a
 # pool that is not coming.
 function _earned_join!(d::_EarnedDispatch, args...)
@@ -461,11 +482,8 @@ function _earned_join_pool!(d::_EarnedDispatch, f, workers::Int, slots_per_worke
         _dispatch_trace_enabled() && println(
             "[earned] pool joined workers=$(length(active)) locals=$(d.allowed_locals[]) " *
             "startup=$(round(_seconds_since(t0); digits=2))s remaining=$(Base.n_avail(d.jobs))")
-        d.live_feeders[] = length(active) * slots
-        for (ordinal, _) in enumerate(active), _ in 1:slots
-            run = (index, seed) -> remotecall_fetch(remote, caching_pool, index, seed)
-            push!(d.pool_tasks, Base.Threads.@spawn _earned_consume!(d, run, :worker, ordinal, fail_fast, step; fallback=runner))
-        end
+        run = (index, seed) -> remotecall_fetch(remote, caching_pool, index, seed)
+        _start_feeders!(d, run, runner, repeat(eachindex(active); inner=slots), fail_fast, step)
     end
     return nothing
 end
@@ -513,7 +531,8 @@ function _dispatch_earned(f, seeds::Vector, locals::Int, pool_cap::Int,
     local step
     launch = workers -> begin
         _POOL_RENT_S[] = 0.0
-        Base.Threads.@spawn _earned_join!(d, f, workers, slots, features, tuning, fail_fast, step)
+        # Started at once, the pool is all the caller waits for, so it starts on its thread.
+        _launch(() -> _earned_join!(d, f, workers, slots, features, tuning, fail_fast, step), start_now)
     end
     start_pool = (remaining, rate) -> begin
         pool_cap >= _min_pool_workers(pool, slots) || return false

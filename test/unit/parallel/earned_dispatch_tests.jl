@@ -545,6 +545,37 @@ end
     @test [s.value for s in d.samples] == 2 .* (1:6)
 end
 
+@testset "feeders share the caller's thread when the coordinator runs no sample" begin
+    d = SC._EarnedDispatch(collect(1:40), 2)
+    d.allowed_locals[] = 0
+    threads = zeros(Int, 40)
+    run = (index, seed) -> (sleep(0.001); threads[index] = Threads.threadid(); SC._make_dispatch_runner(x -> 2x)(index, seed))
+    caller = fetch(Threads.@spawn begin
+        SC._start_feeders!(d, run, run, 1:8, false, () -> nothing)
+        finishes(d.pool_tasks)
+        Threads.threadid()
+    end)
+    @test [s.value for s in d.samples] == 2 .* (1:40)
+    @test unique(threads) == [caller]
+end
+
+@testset "feeders go on while a coordinator sample holds the thread they started from" begin
+    Threads.nthreads() > 1 || return
+    d = SC._EarnedDispatch(collect(1:40), 2)
+    d.allowed_locals[] = 1                      # the joined share beside the pool
+    run = (index, seed) -> (sleep(0.001); SC._make_dispatch_runner(x -> 2x)(index, seed))
+    drained = fetch(Threads.@spawn begin
+        SC._start_feeders!(d, run, run, 1:8, false, () -> nothing)
+        t0 = time()
+        while d.done[] < 40 && time() - t0 < 20.0    # a sample that never yields
+            ccall(:jl_cpu_pause, Cvoid, ()); GC.safepoint()
+        end
+        d.done[] == 40
+    end)
+    @test drained
+    @test finishes(d.pool_tasks)
+end
+
 @testset "a join that throws restores the coordinator's layout width" begin
     d = SC._EarnedDispatch(collect(1:6), 2)
     d.allowed_locals[] = 0

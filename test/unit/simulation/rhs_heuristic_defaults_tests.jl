@@ -92,12 +92,16 @@ rhd_env(budget::Int, extra...) = vcat(Pair{String, Union{Nothing, String}}[
     "SPACEAGORA_RHS_BATCH_PARALLEL" => nothing,
 ], collect(Pair{String, Union{Nothing, String}}, extra))
 
-function rhd_plan(n_sats::Int, budget::Int, extra...; aero::Bool=false, effectors=nothing)
+function rhd_plan(n_sats::Int, budget::Int, extra...; aero::Bool=false, effectors=nothing, measured_cost_ns=nothing)
     args = rhd_config(n_sats; aero=aero, effectors=effectors)
     p = SE_RHD.ODEParams(n_sats=n_sats, args=args)
     SE_RHD._initialize_heat_rate_buffers!(p)
     SE_RHD._initialize_harmonics_workspace_buffers!(p)
     SE_RHD._initialize_save_cache_buffers!(p)
+    if measured_cost_ns !== nothing
+        p.shared_buffers.effector_cost_ns_per_item[] = measured_cost_ns
+        p.shared_buffers.effector_cost_samples[] = 1_000_000
+    end
     return withenv_plan(rhd_env(budget, extra...)...) do
         SE_RHD._rhs_execution_plan(args, p, args.dynamics_model.dynamic_effectors, n_sats)
     end
@@ -174,6 +178,24 @@ end
     plan = rhd_plan(64, max(2, min(8, Threads.nthreads())), "SPACEAGORA_OUTER_PARALLEL_ACTIVE" => "1")
     @test plan.mode == :flat_constellation_effector_queue
     @test plan.allotment == 1
+end
+
+@testset "a campaign sample keeps the one-worker flat route when its forces measure cheap" begin
+    # The plan is taken again during the solve with the measured cost, and must
+    # stay the one calibration timed at the start, when no cost was known.
+    if Threads.nthreads() < 2
+        @test_skip "needs julia --threads>=2 to reach a budget of two"
+    else
+        outer = "SPACEAGORA_OUTER_PARALLEL_ACTIVE" => "1"
+        for cost in (nothing, 1.0)
+            plan = rhd_plan(64, 2, outer; aero=true, measured_cost_ns=cost)
+            @test plan.mode == :flat_constellation_effector_queue
+            @test plan.allotment == 1
+        end
+        # Outside a campaign the route may use several workers, so the work gate still applies.
+        @test rhd_plan(256, 2; aero=true).mode == :flat_constellation_effector_queue
+        @test rhd_plan(256, 2; aero=true, measured_cost_ns=1.0).mode == :satellite_batch
+    end
 end
 
 @testset "harmonics plus aerodynamics takes the same floor" begin

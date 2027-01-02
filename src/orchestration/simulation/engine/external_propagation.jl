@@ -157,7 +157,9 @@ owned spacecraft; unsupported actuation; a guidance, navigation or control rate 
 and the continuous events that would evaluate shadow entries (touchdown, orbit-count and entry-end
 termination, atmosphere-interface crossings).
 """
-function _validate_external_propagators!(args, solver_mode::Symbol)
+# Run-once, not specialized on the configuration type (see `_validate_run_models!` in setup.jl).
+Base.@nospecializeinfer function _validate_external_propagators!(args, solver_mode::Symbol)
+    @nospecialize
     eps = _external_propagators(args)
     isempty(eps) && return nothing
     EP = SimulationModel.ExternalPropagation
@@ -289,7 +291,8 @@ function (service::ExternalPhysicalForceService)(pos, vel, t::Real)
     return acceleration
 end
 
-function _bind_external_force_services!(p, u)
+Base.@nospecializeinfer function _bind_external_force_services!(p, u)
+    @nospecialize
     EP = SimulationModel.ExternalPropagation
     for (k, ep) in enumerate(_external_propagators(p.args))
         _external_capabilities(ep).configured_forces || continue
@@ -375,7 +378,8 @@ function _check_external_checkpoint_state(args, checkpoint)
     return entry
 end
 
-function _restore_external_checkpoint_state!(p, entry, u, t::Float64)
+Base.@nospecializeinfer function _restore_external_checkpoint_state!(p, entry, u, t::Float64)
+    @nospecialize
     entry === nothing && return nothing
     EP = SimulationModel.ExternalPropagation
     for (k, saved) in enumerate(entry.owners)
@@ -405,7 +409,8 @@ function _periodic_control_rates(args)
 end
 
 """Build the run's external runtimes from the initial state `u0` and the per-satellite owner tables."""
-function _initialize_external_runtimes!(p, u0)
+Base.@nospecializeinfer function _initialize_external_runtimes!(p, u0)
+    @nospecialize
     args = p.args
     buffers = p.shared_buffers
     n_sats = length(args.dynamics_model.spacecraft)

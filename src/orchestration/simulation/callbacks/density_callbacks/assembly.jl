@@ -203,7 +203,9 @@ function _guidance_callbacks_in_phase(guidance_callbacks, guidance_models, befor
 end
 
 # The GNC phase of the run's callbacks, in the order they apply at one time.
-function _gnc_phase_callbacks(num_sats::Int, args::SimulationConfiguration)
+# Run-once, not specialized on the configuration type (see `_validate_run_models!` in setup.jl).
+Base.@nospecializeinfer function _gnc_phase_callbacks(num_sats::Int, args::SimulationConfiguration)
+    @nospecialize
     # Sensors sample before navigation reads them at the same time.
     callbacks = _append_callbacks((), get_sensor_callbacks(num_sats, args))
     callbacks = _append_callbacks(callbacks, get_navigation_callbacks(num_sats, args))
@@ -230,7 +232,7 @@ end
 # change the two together. `solver_mode` is the mode the run solves with:
 # `run_simulation` passes its own; by default it is resolved from `args` the same
 # way (`args.solver_config`, or the environment when that is `nothing`).
-function get_callbacks(
+Base.@nospecializeinfer function get_callbacks(
     num_sats::Int,
     effectors::Tuple,
     args::SimulationConfiguration;
@@ -241,6 +243,7 @@ function get_callbacks(
     record_saved_values::Bool=false,
     solver_mode::Symbol=CallbackServices._run_solver_config(args).solver_mode
 )::CallbackSet
+    @nospecialize
     save_fields_resolved = _resolve_save_fields(save_fields, args)
     backbone_mode = solver_mode === :gravity_backbone_split
     touchdown_specs = _touchdown_specs(args, num_sats)

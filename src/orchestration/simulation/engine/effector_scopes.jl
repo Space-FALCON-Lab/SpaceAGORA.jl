@@ -77,7 +77,9 @@ effectors and an `EffectorScopes` table. A scope that names every spacecraft is
 the same as none. Idempotent: a configuration that already holds a table is
 checked and returned.
 """
-function _resolve_effector_scopes(args)
+# Run-once, not specialized on the configuration type (see `_validate_run_models!` in setup.jl).
+Base.@nospecializeinfer function _resolve_effector_scopes(args)
+    @nospecialize
     model = args.dynamics_model
     entries = model.dynamic_effectors
     spacecraft = model.spacecraft
@@ -157,7 +159,8 @@ function _atmosphere_mask(effectors::Tuple, masks, n::Int)
 end
 
 # Refusals that depend on the whole run, for a run with a scope table.
-function _check_scoped_run(args, effectors::Tuple, table)
+Base.@nospecializeinfer function _check_scoped_run(args, effectors::Tuple, table)
+    @nospecialize
     spacecraft = args.dynamics_model.spacecraft
     n = length(spacecraft)
     scoped_positions = [j for j in eachindex(table.masks) if table.masks[j] !== nothing]

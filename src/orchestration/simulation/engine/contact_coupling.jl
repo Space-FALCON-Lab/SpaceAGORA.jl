@@ -5,7 +5,9 @@ function CLS.with_contact_model(args::SimulationConfiguration, model::CLS.Abstra
     return SimulationModel.SimConfig._with_configuration(args; contact_models=(model,))
 end
 
-function _contact_bodies(args)
+# Run-once, not specialized on the configuration type (see `_validate_run_models!` in setup.jl).
+Base.@nospecializeinfer function _contact_bodies(args)
+    @nospecialize
     sc = only(args.dynamics_model.spacecraft)
     bus=CLS.ContactBody(sc.dry_mass + sc.prop_mass, sc.inertia_tensor)
     arm=_robot_arm_coupling(args,1,0.0;run_start=true)
@@ -17,7 +19,8 @@ function _contact_bodies(args)
         for a in sc.attachments for b in a.model.bodies)...)
 end
 
-function _validate_contact_coupling!(args, solver_mode)
+Base.@nospecializeinfer function _validate_contact_coupling!(args, solver_mode)
+    @nospecialize
     isempty(args.contact_models) && return nothing
     length(args.contact_models) == 1 && only(args.contact_models) isa CLS.AbstractContactModel ||
         throw(ArgumentError("Contact coupling requires one AbstractContactModel."))
@@ -78,7 +81,8 @@ function _validate_contact_coupling!(args, solver_mode)
     return nothing
 end
 
-function _initialize_contact_runtime!(p, initial_state, owner)
+Base.@nospecializeinfer function _initialize_contact_runtime!(p, initial_state, owner)
+    @nospecialize
     isempty(p.args.contact_models) && return nothing
     _rhs_env_config(p).execution_mode in (:auto, :serial) ||
         throw(ArgumentError("Contact coupling refuses flat or parallel RHS execution modes."))

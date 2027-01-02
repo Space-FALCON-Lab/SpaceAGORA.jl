@@ -177,13 +177,15 @@ _rhs_calib_density_token(density_model)::String = string(nameof(typeof(density_m
 # and ran 18-51% behind the plan a fresh sweep would have chosen.
 #
 # Any value never used before invalidates everything written before it; the
-# date of the change is a convenient one. `2026-12-14` post-dates every store
+# date of the change is a convenient one. `2027-01-02` post-dates every store
+# whose "keep the default" verdict meant another default: a campaign sample now
+# stays on the one-worker batched route. `2026-12-14` had post-dated every store
 # whose final comparison used a fixed margin: those verdicts carry no error
 # probability (the confidence-interval rule's carries `CALIBRATION_DELTA`) and
 # must not be replayed. `2026-12-11` had post-dated every store written before
 # the once-per-step GRAM sampling default, the sampling-mode term and the exact
 # spacecraft bucket above 256.
-const _RHS_CALIB_CODE_TOKEN = "2026-12-14"
+const _RHS_CALIB_CODE_TOKEN = "2027-01-02"
 
 # Whether the RHS reads density frozen once per accepted step or samples it at
 # every stage. Native GRAM inside the RHS costs a lock-serialised query per

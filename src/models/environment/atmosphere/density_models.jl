@@ -1588,6 +1588,18 @@ function getDensityBatch!(
     return nothing
 end
 
+"""
+    density_batch_is_scalar_loop(model) -> Bool
+
+Whether [`getDensityBatch!`](@ref) of `model` is the generic loop over scalar
+`getDensity`, and one query costs enough to spread over threads. `false` unless a
+method says otherwise, so a model with a batch method of its own keeps it at
+every thread count. A model may opt in with
+`density_batch_is_scalar_loop(::MyModel) = true`.
+"""
+density_batch_is_scalar_loop(::AbstractDensityModel) = false
+density_batch_is_scalar_loop(::NRLMSISE00AtmosphereModel) = true
+
 function getDensity(model::PolynomialFitAtmosphereModel, h::Float64, lat::Float64, lon::Float64, el_time::Float64, wind::Bool, p::params)::Tuple{Float64, Float64, SVector{3, Float64}} where params
     rho = _polyfit_density(model, h)
     T = p.args.environment_model.planet.T_ref

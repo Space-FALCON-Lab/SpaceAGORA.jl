@@ -195,10 +195,13 @@ function _fill_uniform_light_atmosphere!(
     model,
     alts::AbstractVector{Float64},
     lats::AbstractVector{Float64},
-    lons::AbstractVector{Float64},
+    lons::AbstractVector{Float64};
+    queried::Bool=false,
 )::Nothing
     sb = p.shared_buffers
-    SimulationModel.getDensityBatch!(
+    # `queried`: the pre-sample region already asked the model for every
+    # spacecraft, with the scalar calls the batch would make.
+    queried || SimulationModel.getDensityBatch!(
         view(sb.densities, 1:num_sats),
         view(sb.temperatures, 1:num_sats),
         view(sb.winds, 1:num_sats),

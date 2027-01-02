@@ -37,10 +37,11 @@ end
 function _sha256_hex(path::String)::String
     bytes = open(read, path, "r")
     digest = Vector{UInt8}(undef, 32)
-    GC.@preserve bytes digest begin
+    result = GC.@preserve bytes digest begin
         @ccall libcrypto.SHA256(pointer(bytes)::Ptr{UInt8}, length(bytes)::Csize_t,
             pointer(digest)::Ptr{UInt8})::Ptr{UInt8}
     end
+    result == C_NULL && error("libcrypto could not compute the SHA-256 of $path.")
     return bytes2hex(digest)
 end
 

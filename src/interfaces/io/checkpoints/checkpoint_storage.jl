@@ -1,6 +1,7 @@
 module IOSerialization
 
 using SHA
+using OpenSSL_jll: libcrypto
 using TOML
 using Serialization
 using Dates
@@ -30,10 +31,18 @@ function _atomic_write_toml(path::String, dict)
     return _atomic_write_file(path, tmp -> open(io -> TOML.print(io, dict), tmp, "w"))
 end
 
+# libcrypto's SHA-256 is several times faster than the pure-Julia SHA stdlib on
+# the large result and checkpoint files; the digest is the same. The streaming
+# context below (SHA.update!) still uses the stdlib.
 function _sha256_hex(path::String)::String
-    open(path, "r") do io
-        return bytes2hex(SHA.sha256(read(io)))
+    bytes = open(read, path, "r")
+    digest = Vector{UInt8}(undef, 32)
+    result = GC.@preserve bytes digest begin
+        @ccall libcrypto.SHA256(pointer(bytes)::Ptr{UInt8}, length(bytes)::Csize_t,
+            pointer(digest)::Ptr{UInt8})::Ptr{UInt8}
     end
+    result == C_NULL && error("libcrypto could not compute the SHA-256 of $path.")
+    return bytes2hex(digest)
 end
 
 function _write_checkpoint!(args, t::Float64, u_state, checkpoint_schema_version;

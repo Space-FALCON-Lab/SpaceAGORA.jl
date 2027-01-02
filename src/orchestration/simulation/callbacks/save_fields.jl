@@ -142,38 +142,41 @@ end
     return rtolatlong(rp, planet, ephemerides_model)
 end
 
-@inline function _save_altitude(num_sats::Int, u, t, integrator)
+# Altitude, latitude and longitude of every spacecraft; the geodetic conversion is
+# the expensive part, so `_save_snapshot` runs it once for all three fields.
+function _geodetic_rows(num_sats::Int, u, t, integrator)
     planet = integrator.p.args.environment_model.planet
     et = integrator.p.shared_buffers.et_start[] + Float64(t)
     ephemerides_model = integrator.p.args.environment_model.ephemerides_model
-    altitudes = Vector{Float64}(undef, num_sats)
+    rows = Vector{SVector{3, Float64}}(undef, num_sats)
     @inbounds for i in 1:num_sats
-        altitudes[i] = _planet_lla(u, i, planet, et, ephemerides_model, integrator.p.shared_buffers)[1]
+        rows[i] = _planet_lla(u, i, planet, et, ephemerides_model, integrator.p.shared_buffers)
     end
-    return altitudes
+    return rows
 end
 
-@inline function _save_latitude_deg(num_sats::Int, u, t, integrator)
-    planet = integrator.p.args.environment_model.planet
-    et = integrator.p.shared_buffers.et_start[] + Float64(t)
-    ephemerides_model = integrator.p.args.environment_model.ephemerides_model
-    latitudes_deg = Vector{Float64}(undef, num_sats)
-    @inbounds for i in 1:num_sats
-        latitudes_deg[i] = rad2deg(_planet_lla(u, i, planet, et, ephemerides_model, integrator.p.shared_buffers)[2])
-    end
-    return latitudes_deg
+# One column of the geodetic rows: component 1 is the altitude, 2 the latitude
+# and 3 the longitude, the last two in degrees. Called alone it does its own
+# conversion, like any other save-field getter.
+struct GeodeticColumn
+    num_sats::Int
+    component::Int
 end
 
-@inline function _save_longitude_deg(num_sats::Int, u, t, integrator)
-    planet = integrator.p.args.environment_model.planet
-    et = integrator.p.shared_buffers.et_start[] + Float64(t)
-    ephemerides_model = integrator.p.args.environment_model.ephemerides_model
-    longitudes_deg = Vector{Float64}(undef, num_sats)
-    @inbounds for i in 1:num_sats
-        longitudes_deg[i] = rad2deg(_planet_lla(u, i, planet, et, ephemerides_model, integrator.p.shared_buffers)[3])
+function _geodetic_column(getter::GeodeticColumn, rows)
+    column = Vector{Float64}(undef, getter.num_sats)
+    @inbounds for i in 1:getter.num_sats
+        value = rows[i][getter.component]
+        column[i] = getter.component == 1 ? value : rad2deg(value)
     end
-    return longitudes_deg
+    return column
 end
+
+(getter::GeodeticColumn)(u, t, integrator) =
+    _geodetic_column(getter, _geodetic_rows(getter.num_sats, u, t, integrator))
+
+_save_latitude_deg(num_sats::Int, u, t, integrator) = GeodeticColumn(num_sats, 2)(u, t, integrator)
+_save_longitude_deg(num_sats::Int, u, t, integrator) = GeodeticColumn(num_sats, 3)(u, t, integrator)
 
 @inline function _save_heat_rate(num_sats::Int, u, t, integrator)
     heat_rates = Vector{Float64}(undef, num_sats)
@@ -762,9 +765,9 @@ function default_save_fields(args::SimulationConfiguration)
     fields = SaveField[
         SaveField(:position, (u, t, integrator) -> _save_positions(num_sats, u, t, integrator); per_satellite=true, column_prefix="pos"),
         SaveField(:velocity, (u, t, integrator) -> _save_velocities(num_sats, u, t, integrator); per_satellite=true, column_prefix="vel"),
-        SaveField(:altitude, (u, t, integrator) -> _save_altitude(num_sats, u, t, integrator); per_satellite=true),
-        SaveField(:latitude_deg, (u, t, integrator) -> _save_latitude_deg(num_sats, u, t, integrator); per_satellite=true),
-        SaveField(:longitude_deg, (u, t, integrator) -> _save_longitude_deg(num_sats, u, t, integrator); per_satellite=true),
+        SaveField(:altitude, GeodeticColumn(num_sats, 1); per_satellite=true),
+        SaveField(:latitude_deg, GeodeticColumn(num_sats, 2); per_satellite=true),
+        SaveField(:longitude_deg, GeodeticColumn(num_sats, 3); per_satellite=true),
         SaveField(:mass, (u, t, integrator) -> _save_mass(num_sats, u, t, integrator); per_satellite=true),
         SaveField(:wind, (u, t, integrator) -> _save_wind(num_sats, u, t, integrator); per_satellite=true),
         SaveField(:drag, (u, t, integrator) -> _save_drag(num_sats, u, t, integrator); per_satellite=true),
@@ -888,8 +891,19 @@ function _save_snapshot(save_fields, u, t, integrator)::SaveData
     sizehint!(snapshot, length(save_fields))
     # Direct calls (tests, output tools) may pass no integrator.
     integrator === nothing || (u = state_view(u, integrator.p))
+    # The geodetic fields share one conversion per snapshot. It is not kept
+    # between snapshots: an event save can repeat a time with another state.
+    geodetic_rows = nothing
     for field in save_fields
-        snapshot[field.name] = field.getter(u, t, integrator)
+        getter = field.getter
+        if getter isa GeodeticColumn
+            if geodetic_rows === nothing || length(geodetic_rows) != getter.num_sats
+                geodetic_rows = _geodetic_rows(getter.num_sats, u, t, integrator)
+            end
+            snapshot[field.name] = _geodetic_column(getter, geodetic_rows)
+        else
+            snapshot[field.name] = getter(u, t, integrator)
+        end
     end
     return snapshot
 end

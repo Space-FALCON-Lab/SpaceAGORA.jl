@@ -375,6 +375,13 @@ function _write_results_csv!(results_df::DataFrame, args)::String
     end
 end
 
+# Arrow.jl (2.8.1) walks `Tables.Columns(::ToArrowTable)` once per buffer, and the
+# generic `length` builds the column-name tuple each time; for thousands of columns
+# that tuple type is so large that writing a wide table is quadratic in the column
+# count. Counting the stored columns gives the same number without it. Remove this
+# method when Arrow.jl defines the same `length`.
+Base.length(columns::Arrow.Tables.Columns{Arrow.ToArrowTable}) = length(getfield(columns, :x).cols)
+
 # The link schedule's files: its CSV when `csv`, its feather file when `feather`.
 # Returns the paths written, `nothing` for a file not written.
 function _write_link_schedule!(schedule::DataFrame, args; csv::Bool, feather::Bool)

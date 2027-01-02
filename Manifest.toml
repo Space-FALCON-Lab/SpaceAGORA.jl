@@ -1376,9 +1376,9 @@ version = "2.2.2"
 
 [[deps.OrdinaryDiffEqMultirate]]
 deps = ["DiffEqBase", "FastBroadcast", "LinearAlgebra", "MuladdMacro", "OrdinaryDiffEqCore", "RecursiveArrayTools", "Reexport", "SciMLBase"]
-git-tree-sha1 = "4f944bbe765c136f78825de86c4d518e7fbe6ef5"
+git-tree-sha1 = "d434e6b685ef6b2067fb2822a7016da28debe699"
 uuid = "d4b830b4-ac80-426b-8507-16693d424963"
-version = "3.0.3"
+version = "3.0.5"
 
 [[deps.OrdinaryDiffEqNonlinearSolve]]
 deps = ["ADTypes", "ArrayInterface", "CommonSolve", "ConstructionBase", "DiffEqBase", "FastBroadcast", "FastClosures", "ForwardDiff", "LinearAlgebra", "LinearSolve", "MuladdMacro", "NonlinearSolve", "NonlinearSolveBase", "OrdinaryDiffEqCore", "OrdinaryDiffEqDifferentiation", "PreallocationTools", "RecursiveArrayTools", "SciMLBase", "SciMLOperators", "SciMLPublic", "SimpleNonlinearSolve", "SparseArrays", "StaticArraysCore"]

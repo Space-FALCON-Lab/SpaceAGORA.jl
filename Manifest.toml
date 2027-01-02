@@ -462,10 +462,10 @@ version = "7.21.6"
     Unitful = "1986cc42-f94f-5a68-af5c-568840ba703d"
 
 [[deps.DiffEqCallbacks]]
-deps = ["ConcreteStructs", "DataStructures", "DiffEqBase", "DifferentiationInterface", "LinearAlgebra", "Markdown", "PrecompileTools", "Random", "RecipesBase", "RecursiveArrayTools", "SciMLBase", "StaticArraysCore"]
-git-tree-sha1 = "dc3c0668779fd5783c075dab6ed53371eea12e8c"
+deps = ["ConcreteStructs", "DataStructures", "DiffEqBase", "DifferentiationInterface", "LinearAlgebra", "PrecompileTools", "Random", "RecipesBase", "RecursiveArrayTools", "SciMLBase", "StaticArraysCore"]
+git-tree-sha1 = "cc21f543ae66873af5622674ea68f112b3be6a88"
 uuid = "459566f4-90b8-5000-8ac3-15dfb0a30def"
-version = "4.19.6"
+version = "4.20.5"
 weakdeps = ["Functors"]
 
     [deps.DiffEqCallbacks.extensions]

@@ -123,7 +123,7 @@ function _solve_width_begin!(h::SolveWidthHook)
     h.active = count(identity, h.p.is_active)
     arm = h.trial.arms[h.trial.running]
     _solve_width_apply!(h, arm)
-    arm.count < h.full && Polyester.ThreadingUtilities.sleep_all_tasks()
+    arm.count < h.full && _sleep_idle_polyester_workers!()
     return nothing
 end
 
@@ -171,7 +171,7 @@ function (h::SolveWidthHook)(integrator)
     if next != ran
         _solve_width_apply!(h, next)
         # Idle Polyester workers spin on after a narrower budget and hide its gain.
-        next.count < ran.count && Polyester.ThreadingUtilities.sleep_all_tasks()
+        next.count < ran.count && _sleep_idle_polyester_workers!()
     end
     h.last_ns, h.last_gc, h.last_nf = time_ns(), Base.gc_time_ns(), nf
     return nothing
